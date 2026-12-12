@@ -12,7 +12,7 @@ dependency groups that `tox -e build` and `tox -e publish` install with `--only-
 `setuptools_scm`), which are resolved fresh into an isolated environment on every wheel build —
 see the coverage gaps below.
 
-**Last reviewed:** 2026-11-14
+**Last reviewed:** 2026-12-12
 
 ## Active suppressions
 
@@ -70,11 +70,14 @@ lock forward, recorded so the default is visibly "upgrade", not "suppress".
 | PYSEC-2026-4244 | multidict | 6.7.1 | 6.9.1 | 2026-11-14 |
 | CVE-2026-96638, CVE-2026-96640, CVE-2026-96778, CVE-2026-112390, CVE-2026-112391, CVE-2026-112393, CVE-2026-112395, CVE-2026-112399, CVE-2026-112400, CVE-2026-112401, CVE-2026-112404, CVE-2026-112406, CVE-2026-112891, CVE-2026-112892, CVE-2026-112893, CVE-2026-112894, CVE-2026-112895, CVE-2026-112897, CVE-2026-112899, CVE-2026-112900, CVE-2026-128066, CVE-2026-128067, GHSA-78g4-xqwv-q3g8, PYSEC-2026-4326 – PYSEC-2026-4343, PYSEC-2026-4363 | pillow | 12.3.0 | 13.0.0 | 2026-11-14 |
 | PYSEC-2026-4175, PYSEC-2026-4176, PYSEC-2026-4177 | urllib3 | 2.7.0 | 2.8.0 | 2026-11-14 |
+| CVE-2026-144333 – CVE-2026-144336, CVE-2026-144338 – CVE-2026-144340, CVE-2026-144342, CVE-2026-144349 – CVE-2026-144353, CVE-2026-144381 – CVE-2026-144389, CVE-2026-144391 – CVE-2026-144395, CVE-2026-144403 – CVE-2026-144405 | filelock | 4.2.7 | 4.3.3 | 2026-12-12 |
 
 filelock 4 and pillow 13 are major bumps the fixes require. Reaching them also moved the
 packages their fix versions declare as floors — `virtualenv` 21.7.0 → 21.15.2 (the first line to
 admit `filelock<5`), with its `packaging` 26.3 and `python-discovery` 1.9.1 floors, and `yarl`
-1.24.5 → 1.25.1 for `aiohttp` — and nothing else in the closure.
+1.24.5 → 1.25.1 for `aiohttp` — and nothing else in the closure. The 2026-12-12 filelock row
+stayed inside the 4.x major (`uv lock --upgrade-package 'filelock<5'`) and moved nothing else;
+4.3.3 is the newest release the 7-day `exclude-newer` window admits.
 
 ## Pruned suppressions
 
