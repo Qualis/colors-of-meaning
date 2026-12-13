@@ -57,4 +57,4 @@ class SentenceEmbeddingAdapter:
     @property
     def embedding_dimension(self) -> int:
         self._ensure_model_loaded()
-        return int(self._model.get_sentence_embedding_dimension())  # type: ignore
+        return int(self._model.get_embedding_dimension())  # type: ignore

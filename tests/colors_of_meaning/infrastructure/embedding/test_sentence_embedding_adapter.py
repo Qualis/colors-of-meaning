@@ -89,7 +89,7 @@ class TestSentenceEmbeddingAdapter:
     def test_should_get_embedding_dimension(self) -> None:
         adapter = SentenceEmbeddingAdapter()
         mock_model = Mock()
-        mock_model.get_sentence_embedding_dimension.return_value = 384
+        mock_model.get_embedding_dimension.return_value = 384
         adapter._model = mock_model
 
         result = adapter.embedding_dimension

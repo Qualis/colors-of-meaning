@@ -462,7 +462,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'testing'" },
     { name = "scikit-learn" },
     { name = "scipy" },
-    { name = "sentence-transformers" },
+    { name = "sentence-transformers", specifier = ">=5.4" },
     { name = "setuptools", marker = "extra == 'testing'" },
     { name = "torch", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchmetrics" },

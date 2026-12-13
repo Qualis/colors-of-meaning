@@ -32,7 +32,7 @@ dependencies = [
     "pyyaml",
     "scikit-learn",
     "scipy",
-    "sentence-transformers",
+    "sentence-transformers>=5.4",
     "torch",
     "torchmetrics",
     "tyro",
