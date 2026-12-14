@@ -20,6 +20,8 @@ fi
 
 cp build/openapi.json "build/${version}.json"
 
+uv export --quiet --format requirements.txt --locked --no-dev --no-emit-project --emit-index-url --output-file build/service-requirements.txt
+
 packer build -color=false -var "whl=${wheel}" -var "version=${version}" infrastructure/packer/service.pkr.hcl
 
 echo "VERSION=${version}"

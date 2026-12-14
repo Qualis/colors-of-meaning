@@ -1,5 +1,9 @@
+locals {
+  venv = "/opt/colors-of-meaning"
+}
+
 source "docker" "colors-of-meaning-service" {
-  changes     = ["EXPOSE 8000", "CMD [\"/run.sh\"]"]
+  changes     = ["USER 1000:1000", "WORKDIR /home/runner", "EXPOSE 8000", "CMD [\"${local.venv}/bin/colors-of-meaning\"]"]
   commit      = "true"
   image       = "debian:12-slim"
   run_command = ["-d", "-i", "-t", "--name", "packer-service", "{{.Image}}", "/bin/bash"]
@@ -34,19 +38,25 @@ build {
   }
 
   provisioner "file" {
-    source = "dist/${var.whl}"
-    destination = "/${var.whl}"
-  }
-
-  provisioner "shell" {
-    inline = [
-      "runuser -u runner -- pipx install --include-deps /${var.whl}"
-    ]
+    source      = "dist/${var.whl}"
+    destination = "/tmp/${var.whl}"
   }
 
   provisioner "file" {
-    source = "run.sh"
-    destination = "/run.sh"
+    source      = "build/service-requirements.txt"
+    destination = "/tmp/service-requirements.txt"
+  }
+
+  provisioner "shell" {
+    environment_vars = ["PIP_NO_CACHE_DIR=1"]
+    inline = [
+      "python3 -m venv ${local.venv}",
+      "${local.venv}/bin/pip install --no-cache-dir --require-hashes --no-deps --requirement /tmp/service-requirements.txt",
+      "${local.venv}/bin/pip install --no-cache-dir --no-deps /tmp/${var.whl}",
+      "${local.venv}/bin/pip check",
+      "${local.venv}/bin/python -m pip uninstall --yes pip",
+      "rm /tmp/${var.whl} /tmp/service-requirements.txt"
+    ]
   }
 
   post-processor "docker-tag" {
