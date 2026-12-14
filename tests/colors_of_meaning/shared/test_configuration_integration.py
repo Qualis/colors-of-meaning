@@ -40,11 +40,11 @@ def test_should_use_environment_variable_configuration():
 
 
 @pytest.mark.integration
-def test_should_use_properties_file_configuration():
+def test_should_default_experiment_config_to_packaged_resource_when_no_override_is_set():
     env = os.environ.copy()
     env.pop("APP_EXPERIMENT_CONFIG", None)
     env.pop("APP_HOST", None)
 
     result = _run_probe_with_environment(env)
 
-    assert_that(result.stdout).contains("experiment_config=configs/base.yaml")
+    assert_that(result.stdout).contains("colors_of_meaning/resources/base.yaml")

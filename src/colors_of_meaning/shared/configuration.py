@@ -7,7 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from colors_of_meaning.resources import get_resource_path
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
-DEFAULT_EXPERIMENT_CONFIG_PATH = "configs/base.yaml"
+DEFAULT_EXPERIMENT_CONFIG_RESOURCE = "base.yaml"
+DEFAULT_EXPERIMENT_CONFIG_PATH = get_resource_path(DEFAULT_EXPERIMENT_CONFIG_RESOURCE)
 DEFAULT_CODEBOOK_BASE_PATH = "artifacts/codebooks"
 DEFAULT_CODEBOOK_NAME = "codebook_4096"
 DEFAULT_MODEL_PATH = "artifacts/models/projector.pth"
