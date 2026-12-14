@@ -275,7 +275,33 @@ class TestApplicationSettingProvider:
 
         result = provider.get("reload")
 
-        assert_that(result).is_true()
+        assert_that(result).is_same_as(True)
+
+    @patch("colors_of_meaning.shared.configuration.ApplicationSettings")
+    def test_should_return_false_when_reload_is_overridden_to_false(self, mock_settings_class):
+        mock_settings = mock_settings_class.return_value
+        mock_settings.reload = True
+        mock_settings.host = "0.0.0.0"
+
+        provider = ApplicationSettingProvider()
+        provider.settings = mock_settings
+        provider.override("reload", False)
+
+        result = provider.get("reload")
+
+        assert_that(result).is_same_as(False)
+
+    @patch("colors_of_meaning.shared.configuration.ApplicationSettings")
+    def test_should_raise_error_when_host_is_overridden_to_empty(self, mock_settings_class):
+        mock_settings = mock_settings_class.return_value
+        mock_settings.host = "0.0.0.0"
+
+        provider = ApplicationSettingProvider()
+        provider.settings = mock_settings
+        provider.override("host", "")
+
+        with pytest.raises(ValueError, match="Host setting not found"):
+            provider.get("host")
 
     def test_should_raise_error_for_nonexistent_setting(self):
         provider = ApplicationSettingProvider()

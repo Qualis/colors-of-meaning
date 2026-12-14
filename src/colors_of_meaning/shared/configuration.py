@@ -73,18 +73,20 @@ class ApplicationSettingProvider:
         self.override_settings[key] = value
 
     def get(self, key: str) -> Any:
-        return self._get_from_overrides(key) or self._get_from_settings(key)
+        value = self._get_overridden_or_configured(key)
 
-    def _get_from_overrides(self, key: str) -> Any:
-        return self.override_settings.get(key)
+        if key == "host" and not value:
+            raise ValueError("Host setting not found in properties file or environment")
+        return value
+
+    def _get_overridden_or_configured(self, key: str) -> Any:
+        if key in self.override_settings:
+            return self.override_settings[key]
+        return self._get_from_settings(key)
 
     def _get_from_settings(self, key: str) -> Any:
         if hasattr(self.settings, key):
-            value = getattr(self.settings, key)
-
-            if key == "host" and not value:
-                raise ValueError("Host setting not found in properties file or environment")
-            return value
+            return getattr(self.settings, key)
 
         raise ValueError(f"Setting {key} not found")
 
