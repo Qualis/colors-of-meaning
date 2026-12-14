@@ -384,6 +384,7 @@ the lock.
 | `tox -e format` | Format with ruff |
 | `tox -e watch` | Re-run affected tests on change |
 | `./bin/run-local -c` | Run the API locally |
+| `./bin/smoke-service <image>` | Start a service image and check it is live, non-root, and stops cleanly |
 | `./bin/generate` | Regenerate every artifact under `reports/` |
 
 Every science and visualization command is in [`docs/cli.md`](docs/cli.md). Shell scripts are
@@ -398,6 +399,20 @@ pip-audit, all passing, with 100% test coverage enforced. Use `tox` rather than 
 
 The API is unauthenticated. Every endpoint is open, so run it locally or on a trusted network.
 It is a research service for exploring the color pipeline, not a multi-tenant one.
+
+### Service image
+
+`./build-service.sh` builds the API image with Packer and Ansible. Runtime dependencies are
+installed from `uv.lock` with `pip --require-hashes` into a root-owned virtual environment, and
+the API runs as the unprivileged `runner` user (uid 1000) from `/home/runner` on port 8000.
+
+Before every push, CI runs `./bin/smoke-service <image>`: the image must answer
+`GET /health/live` with `{"status":"up"}`, run PID 1 as non-root, start without the uvicorn
+reloader, and exit cleanly on `docker stop`. `artifacts/` is not part of the image, so
+`GET /health/ready` answers 503 until the codebook and projector exist under
+`/home/runner/artifacts/`, and `POST /query/palette` answers 503 unless the encoded corpus is
+there when the container starts. The default experiment config ships inside the package; set
+`APP_EXPERIMENT_CONFIG` to use another.
 
 ## Architecture
 
