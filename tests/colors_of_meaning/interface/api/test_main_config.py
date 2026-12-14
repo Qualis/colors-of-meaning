@@ -1,3 +1,4 @@
+import os
 from unittest.mock import patch, Mock
 
 from assertpy import assert_that
@@ -7,6 +8,13 @@ from colors_of_meaning.shared.configuration import ApplicationSettingProvider
 
 
 class TestMainConfiguration:
+    @patch("colors_of_meaning.interface.api.main.uvicorn.run")
+    def test_should_pass_boolean_false_reload_to_uvicorn_when_packaged_properties_disable_reload(self, mock_run):
+        with patch.dict(os.environ, {}, clear=True):
+            main([])
+
+        assert_that(mock_run.call_args.kwargs["reload"]).is_same_as(False)
+
     @patch("colors_of_meaning.interface.api.main.uvicorn.run")
     @patch("colors_of_meaning.interface.api.main.get_application_setting_provider")
     def test_should_use_reload_setting_from_configuration(self, mock_get_provider, mock_run):

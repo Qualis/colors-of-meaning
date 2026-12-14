@@ -4,6 +4,7 @@ from unittest.mock import patch, mock_open
 
 import pytest
 from assertpy import assert_that
+from pydantic import ValidationError
 
 from colors_of_meaning.resources import get_resource_path
 from colors_of_meaning.shared.configuration import (
@@ -85,7 +86,9 @@ class TestApplicationSettings:
 
     @patch("colors_of_meaning.shared.configuration.get_resource_path")
     @patch("colors_of_meaning.shared.configuration.load_properties_file")
-    def test_should_load_reload_setting_from_properties_file(self, mock_load_properties, mock_get_resource_path):
+    def test_should_parse_reload_as_true_when_properties_file_sets_true(
+        self, mock_load_properties, mock_get_resource_path
+    ):
         mock_get_resource_path.return_value = "dummy/path"
         mock_load_properties.return_value = {
             "experiment_config": "configs/agnews_run.yaml",
@@ -96,7 +99,38 @@ class TestApplicationSettings:
         with patch.dict(os.environ, {}, clear=True):
             settings = ApplicationSettings()
 
-        assert_that(settings.reload).is_true()
+        assert_that(settings.reload).is_same_as(True)
+
+    @patch("colors_of_meaning.shared.configuration.get_resource_path")
+    @patch("colors_of_meaning.shared.configuration.load_properties_file")
+    def test_should_parse_reload_as_false_when_properties_file_sets_false(
+        self, mock_load_properties, mock_get_resource_path
+    ):
+        mock_get_resource_path.return_value = "dummy/path"
+        mock_load_properties.return_value = {"reload": "false", "host": "127.0.0.1"}
+
+        with patch.dict(os.environ, {}, clear=True):
+            settings = ApplicationSettings()
+
+        assert_that(settings.reload).is_same_as(False)
+
+    @patch("colors_of_meaning.shared.configuration.get_resource_path")
+    @patch("colors_of_meaning.shared.configuration.load_properties_file")
+    def test_should_raise_validation_error_when_properties_file_sets_non_boolean_reload(
+        self, mock_load_properties, mock_get_resource_path
+    ):
+        mock_get_resource_path.return_value = "dummy/path"
+        mock_load_properties.return_value = {"reload": "nonsense"}
+
+        with patch.dict(os.environ, {}, clear=True):
+            with pytest.raises(ValidationError):
+                ApplicationSettings()
+
+    def test_should_parse_packaged_reload_as_false_when_environment_has_no_overrides(self):
+        with patch.dict(os.environ, {}, clear=True):
+            settings = ApplicationSettings()
+
+        assert_that(settings.reload).is_same_as(False)
 
     @patch("colors_of_meaning.shared.configuration.get_resource_path")
     @patch("colors_of_meaning.shared.configuration.load_properties_file")
@@ -144,14 +178,16 @@ class TestApplicationSettings:
 
     @patch("colors_of_meaning.shared.configuration.get_resource_path")
     @patch("colors_of_meaning.shared.configuration.load_properties_file")
-    def test_should_handle_reload_setting_from_environment(self, mock_load_properties, mock_get_resource_path):
+    def test_should_use_environment_reload_when_properties_file_disables_reload(
+        self, mock_load_properties, mock_get_resource_path
+    ):
         mock_get_resource_path.return_value = "dummy/path"
         mock_load_properties.return_value = {"reload": "false"}
 
         with patch.dict(os.environ, {"APP_RELOAD": "true"}, clear=True):
             settings = ApplicationSettings()
 
-        assert_that(settings.reload).is_true()
+        assert_that(settings.reload).is_same_as(True)
 
     @patch("colors_of_meaning.shared.configuration.get_resource_path")
     def test_should_default_experiment_config_to_packaged_resource_when_properties_file_is_missing(

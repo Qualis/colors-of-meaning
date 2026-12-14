@@ -37,6 +37,7 @@ class ApplicationSettings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         env_prefix="APP_",
+        validate_assignment=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
