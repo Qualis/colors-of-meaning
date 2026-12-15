@@ -57,6 +57,23 @@ def _retired_authentication_terms_in(document: str) -> list[str]:
     return [term for term in RETIRED_AUTHENTICATION_TERMS if term.lower() in lowered]
 
 
+RETIRED_DISTANCE_PROXY_TERMS = (
+    "sliced",
+    "fidelity gate",
+    "fidelity-gated",
+    "--fidelity-",
+    "DistanceFidelity",
+    "distance fidelity",
+    "~92 ms",
+    "~200×",
+)
+
+
+def _retired_distance_proxy_terms_in(document: str) -> list[str]:
+    lowered = document.lower()
+    return [term for term in RETIRED_DISTANCE_PROXY_TERMS if term.lower() in lowered]
+
+
 STATUS_EMOJI = ("✅", "◑", "➕", "⬜", "✓", "\U0001f4c2", "\U0001f4c4")
 NON_COMMAND_ENVIRONMENTS = frozenset({"format", "watch", "clean", "build", "publish"})
 ENVIRONMENT_HEADER_PREFIX = "[testenv:"
@@ -130,6 +147,17 @@ class TestDocsDoNotClaimRetiredAuthentication:
 
     def test_should_not_describe_api_authentication_when_reading_design_doc(self) -> None:
         assert_that(_retired_authentication_terms_in(_read_design_doc())).is_empty()
+
+
+class TestDocsDoNotDescribeRetiredDistanceProxy:
+    def test_should_not_describe_the_retired_distance_proxy_when_reading_readme(self) -> None:
+        assert_that(_retired_distance_proxy_terms_in(_read_readme())).is_empty()
+
+    def test_should_not_describe_the_retired_distance_proxy_when_reading_cli_doc(self) -> None:
+        assert_that(_retired_distance_proxy_terms_in(_read_cli_doc())).is_empty()
+
+    def test_should_not_describe_the_retired_distance_proxy_when_reading_design_doc(self) -> None:
+        assert_that(_retired_distance_proxy_terms_in(_read_design_doc())).is_empty()
 
 
 class TestReadmeStaysSuccinct:

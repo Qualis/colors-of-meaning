@@ -38,6 +38,10 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > `pip --require-hashes`, ships its default experiment config inside the package, and CI runs
 > `./bin/smoke-service` against it before every push.
 >
+> `043` computes exact Earth-Mover distance over only the colors each document uses, retires the approximation and
+> its gate, recalibrates the compass demo threshold on the exact scale, and moves the palette query off the event
+> loop.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

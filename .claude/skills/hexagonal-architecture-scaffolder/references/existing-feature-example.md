@@ -95,9 +95,9 @@ the constructor; it never constructs them.
 
 ### Infrastructure Layer
 
-- `WassersteinDistanceCalculator` implements `DistanceCalculator` over a perceptual Lab cost
-  matrix via `ot.emd2`. Swapping in `SlicedWassersteinDistanceCalculator` or
-  `JensenShannonDistanceCalculator` changes nothing above it.
+- `WassersteinDistanceCalculator` implements `DistanceCalculator` as exact transport via
+  `ot.emd2`, solved over only the colors each document uses with a perceptual Lab ground cost.
+  Swapping in `JensenShannonDistanceCalculator` changes nothing above it.
 - Two adapters back the same repository port: file-based for real runs, in-memory for tests.
 
 ### Interface Layer
@@ -114,7 +114,7 @@ def create_query_controller(
 ) -> APIRouter:
     router = APIRouter(tags=["query"])
 
-    async def query_by_palette(request: PaletteQueryRequestDTO) -> PaletteQueryResponseDTO:
+    def query_by_palette(request: PaletteQueryRequestDTO) -> PaletteQueryResponseDTO:
         ...
 
     router.add_api_route("/query/palette", query_by_palette, methods=["POST"], ...)

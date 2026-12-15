@@ -28,37 +28,32 @@ the exact ratio here is 1024:1.
 ## Results
 
 Every number below is regenerated from a committed command into a committed report. All three
-methods run at the same sample budget and seed 42, re-ranked with a fidelity-gated
-sliced-Wasserstein proxy — [`reports/eval_results.md`](reports/eval_results.md).
+methods run at the same sample budget and seed 42, and color is re-ranked by exact Earth-Mover
+distance over the colors each document uses — [`reports/eval_results.md`](reports/eval_results.md).
 
 | Dataset | Method | Accuracy | Macro F1 | Bits/token | MRR | Recall@5 |
 |---|---|---|---|---|---|---|
-| **AG News** (4-class, 4,000) | Color | 81.75% | 81.78% | 12 | 0.85 | 0.94 |
+| **AG News** (4-class, 4,000) | Color | 81.57% | 81.58% | 12 | 0.85 | 0.93 |
 | | TF-IDF | 86.30% | 86.24% | — | — | — |
 | | HNSW | 88.90% | 88.90% | 12,288 | 0.90 | 0.97 |
-| **IMDB** (2-class, 600) | Color | 54.83% | 54.78% | 12 | 0.72 | 0.97 |
+| **IMDB** (2-class, 600) | Color | 53.33% | 53.32% | 12 | 0.73 | 0.98 |
 | | TF-IDF | 77.67% | 77.65% | — | — | — |
 | | HNSW | 64.17% | 62.65% | 12,288 | 0.76 | 0.95 |
-| **20 Newsgroups** (20-class, 600) | Color | 16.50% | 15.35% | 12 | 0.28 | 0.43 |
+| **20 Newsgroups** (20-class, 600) | Color | 17.83% | 16.95% | 12 | 0.27 | 0.45 |
 | | TF-IDF | 45.17% | 40.58% | — | — | — |
 | | HNSW | 58.67% | 56.37% | 12,288 | 0.64 | 0.81 |
 
-On AG News, color classifies 4.6 points below TF-IDF and 7.2 below HNSW while storing 1,024×
+On AG News, color classifies 4.7 points below TF-IDF and 7.3 below HNSW while storing 1,024×
 less per token. Retrieval is scored on its own ranking: by the same perceptual distance the
-classifier uses, color reaches MRR 0.85 and recall@5 0.94 against HNSW's 0.90 and 0.97. Relevance
+classifier uses, color reaches MRR 0.85 and recall@5 0.93 against HNSW's 0.90 and 0.97. Relevance
 is label-based — a same-class document surfacing near the query, the standard metric-learning
 Recall@K convention. TF-IDF is classification-only and is skipped under `--task retrieval`.
 
 The projector is trained on AG News and applied unchanged elsewhere, so the other two rows
-measure transfer. Topic-trained colors do not encode sentiment: IMDB lands at 54.83%, barely
-above the 50% binary chance rate. 20 Newsgroups reaches 16.50%, 3.3× the 5% chance rate. On IMDB
+measure transfer. Topic-trained colors do not encode sentiment: IMDB lands at 53.33%, barely
+above the 50% binary chance rate. 20 Newsgroups reaches 17.83%, 3.6× the 5% chance rate. On IMDB
 the full-precision embedding baseline also trails TF-IDF, so part of that gap belongs to the
 embedding rather than the color bottleneck. Per-dataset retraining is not done.
-
-Scaled runs substitute a sliced-Wasserstein proxy for exact Earth-Mover distance, which costs
-~92 ms per call. A fidelity gate runs first and fails the suite loudly if that changes the
-answer: Spearman 0.9924 over 1,500 held-out pairs (threshold 0.95) and an accuracy delta of 0.0
-points (threshold 1.0). The proxy is ~200× faster on these sparse histograms.
 
 **How much structure survives.** The Spearman correlation between embedding cosine similarity and
 color distance is ρ = −0.3904, printed by `train`. It is negative by design — closer meanings map
@@ -73,7 +68,7 @@ untrained projector floors at −0.0781 and an untrained PCA-3 already reaches �
 Lab gamut head does not help (−0.3833 clamped, −0.4135 pre-clamp), so most of the gap belonged to
 the objective rather than to three dimensions. The shipped projector is nevertheless unchanged: it
 is trained by the supervised mapper, and on the same held-out slice at the matched 4,000 budget it
-scores 0.8106 against the better-correlated arm's 0.7351 — ρ and task accuracy do not move
+scores 0.8138 against the better-correlated arm's 0.7354 — ρ and task accuracy do not move
 together across mapper families. The pre-registered rule, the seed error bars and both controls
 are in [`reports/structure_objective.md`](reports/structure_objective.md).
 
@@ -95,17 +90,19 @@ between 150 and 300 — [`reports/documents_authorship.md`](reports/documents_au
 
 The 1024:1 headline is one operating point. Sweeping the bit budget turns it into a measured
 frontier against gzip and Product Quantization at matched budgets. Color-VQ's mean ΔE falls from
-117.2 at 3 bits to 6.8 at 12 bits, while gzip stays lossless at ~11,400 bits/token. Downstream
-accuracy rises with the budget and is highest at 12 bits: 0.8050 under exact Earth-Mover distance
-and 0.7883 under the sliced proxy, both over 3 seeds. Jensen-Shannon is the exception — it peaks at
-9 bits (0.7600) and falls to 0.6067 at 12 — because at 4,096 bins a 1-3 sentence item is a ~3-hot
+116.7 at 3 bits to 6.8 at 12 bits, while gzip stays lossless at ~11,400 bits/token. Downstream
+accuracy rises with the budget and is highest at 12 bits: 0.7970 under exact Earth-Mover distance
+over 3 seeds, level with 0.7967 at 9. Jensen-Shannon is the exception — it peaks at 9 bits
+(0.7777) and falls to 0.7313 at 12 — because at 4,096 bins a 1-3 sentence item is a ~3-hot
 histogram and JS saturates on disjoint supports. The earlier reading of that drop as a cost of the
-bit budget was a metric artifact —
-[`reports/rate_distortion.md`](reports/rate_distortion.md), and the same sweep over the authored
-corpus in [`reports/documents_rate_distortion.md`](reports/documents_rate_distortion.md).
+bit budget was a metric artifact — [`reports/rate_distortion.md`](reports/rate_distortion.md), and
+the same sweep over the authored corpus in
+[`reports/documents_rate_distortion.md`](reports/documents_rate_distortion.md). The figure plots
+only the first sweep, Jensen-Shannon at seed 42, so its accuracy line peaks at 9 bits; the 3-seed
+means quoted here are in the report's rate-accuracy diagnosis table.
 
 ```bash
-tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq --with-accuracy --distance jensen_shannon wasserstein sliced --seeds 42 43 44 --max-samples 200 --config configs/base.yaml
+tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq --with-accuracy --distance jensen_shannon wasserstein --seeds 42 43 44 --max-samples 1000 --config configs/base.yaml
 ```
 
 ### Interpretable axes
@@ -139,8 +136,8 @@ tox -e interpretability -- --config configs/interpretability.yaml --dataset imdb
   compression is real and so is the accuracy cost.
 - Structure preservation is not a proxy for task accuracy, and the shipped projector is
   deliberately not the best-correlated one available. The strongest objective measured reaches
-  ρ = −0.5196 but scores 0.7351 on AG News at the matched 4,000 budget; the shipped projector sits
-  at ρ = −0.3811 and scores 0.8106. A pre-registered rule decided which one ships, and
+  ρ = −0.5196 but scores 0.7354 on AG News at the matched 4,000 budget; the shipped projector sits
+  at ρ = −0.3811 and scores 0.8138. A pre-registered rule decided which one ships, and
   [`reports/structure_objective.md`](reports/structure_objective.md) records it either way.
 - The committed projector is trained on AG News. It transfers weakly to sentiment and modestly to
   20-class topic.
@@ -292,16 +289,16 @@ lightness, and the largest distance from the book's palette.
 ![Narrative color compass](reports/figures/story_compass.png)
 
 ```bash
-tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --mapper structured --metric sliced --drift-threshold 36.5
+tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --mapper structured --metric exact --drift-threshold 48.2
 ```
 
 **Audit RAG grounding.** Encode an answer and its retrieved passages as color histograms and
 measure the answer's distance from the passage mixture — a cheap off-context signal. On the
-committed sample, a grounded answer scores 12.24 and an off-context answer about interest rates
-scores 49.53, against a threshold of 25.
+committed sample, a grounded answer scores 13.35 and an off-context answer about interest rates
+scores 85.62, against a threshold of 25.
 
 ```bash
-tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml --mapper plain --metric sliced --threshold 25
+tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml --mapper plain --metric exact --threshold 25
 ```
 
 **Write a book and audit it.** The projector is a lossy encoder that never runs in reverse, so it
@@ -310,8 +307,8 @@ the compass: the model plans an outline and writes each chapter with the precedi
 context, while the compass audits the color arc after every beat. A chapter that drifts past the
 threshold is rewritten with a corrective note, up to a bounded retry budget, and flagged if it
 still drifts. In one run, `claude-opus-4-8` wrote six ~520-word chapters (~16.1k input / 7.2k
-output tokens) with zero regenerations and zero flags, coherence 5.6–18.2 against a threshold of
-25, lightness and hue dipping through the flashback and the crisis and recovering at the finale.
+output tokens) with zero regenerations and zero flags, lightness and hue dipping through the
+flashback and the crisis and recovering at the finale.
 Needs `ANTHROPIC_API_KEY`; not run in CI.
 
 ```bash
@@ -332,29 +329,23 @@ tox -e authorship -- --config configs/documents.yaml --mapper-type supervised --
 
 ## Reproducing the results
 
-The 400-sample headline — 81.25% accuracy, 81.22% macro F1, with an exact Earth-Mover re-rank
-rather than the sliced proxy — comes from [`configs/agnews_run.yaml`](configs/agnews_run.yaml),
-which pins `training.seed: 42`, `training.device: cpu`, `dataset.max_samples: 400`, the
-4,096-color codebook, and exact perceptual Lab EMD (`distance.sinkhorn_reg: null`):
+The shipped projector is trained from [`configs/agnews_run.yaml`](configs/agnews_run.yaml), which
+pins `training.seed: 42`, `training.device: cpu`, `dataset.max_samples: 400`, the 4,096-color
+codebook, and exact perceptual Lab EMD (`distance.sinkhorn_reg: null`). That 400-sample cap is
+the training-set size of `projector.pth`. Under this config it is also the default sample cap of
+`eval` when `--max-samples` is omitted, and of the training split of `compare_objectives` when
+`--train-samples` is omitted.
 
 ```bash
 tox -e train -- --config configs/agnews_run.yaml --mapper-type supervised
-tox -e eval -- --dataset ag_news --method color --config configs/agnews_run.yaml --mapper-type supervised
 ```
 
-Training prints `Structure-preservation correlation: -0.3904`. At that same 400-sample budget
-TF-IDF scores 82.00% / 81.79% and HNSW 85.25% / 85.14%:
+Training prints `Structure-preservation correlation: -0.3904`.
+
+The multi-dataset table at the top of this file comes from one command:
 
 ```bash
-tox -e eval -- --dataset ag_news --method tfidf --config configs/agnews_run.yaml
-tox -e eval -- --dataset ag_news --method hnsw --config configs/agnews_run.yaml --k-neighbors 5
-```
-
-The scaled, multi-dataset table at the top of this file comes from one command, which runs the
-fidelity gate before it trusts a single proxy-ranked number:
-
-```bash
-tox -e eval_suite -- --datasets ag_news imdb newsgroups --distance sliced --budgets 4000 600 600 --config configs/agnews_full.yaml --mapper-type unconstrained
+tox -e eval_suite -- --datasets ag_news imdb newsgroups --budgets 4000 600 600 --config configs/agnews_full.yaml --mapper-type unconstrained --task both
 ```
 
 Trained artifacts land under `artifacts/` and are git-ignored: `models/projector.pth`,
