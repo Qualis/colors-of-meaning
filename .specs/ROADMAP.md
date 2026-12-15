@@ -34,6 +34,10 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > objective is an injected seam, and `reports/structure_objective.md` reports every objective and every ceiling
 > control — including the Lab head removed, pre- and post-clamp — against a pre-registered adoption rule.
 >
+> `042` makes the service image start: it runs as `runner` from `/home/runner`, installs from `uv.lock` with
+> `pip --require-hashes`, ships its default experiment config inside the package, and CI runs
+> `./bin/smoke-service` against it before every push.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

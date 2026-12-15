@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+image=${1:?usage: bin/smoke-service <image>}
+timeout_seconds=${SMOKE_TIMEOUT_SECONDS:-120}
+container=${SMOKE_CONTAINER_NAME:-colors-of-meaning-smoke-$$}
+
+liveness_probe='
+import json, socket, sys, urllib.request
+address = socket.gethostbyname(socket.gethostname())
+with urllib.request.urlopen(f"http://{address}:8000/health/live", timeout=3) as response:
+    sys.exit(0 if json.load(response) == {"status": "up"} else 1)
+'
+
+remove_container() {
+  docker rm --force "$container_id" >/dev/null 2>&1 || true
+}
+
+fail() {
+  echo "smoke-service: $1" >&2
+  docker logs "$container_id" >&2 || true
+  exit 1
+}
+
+platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") || {
+  echo "smoke-service: could not inspect ${image}: it is not present locally, or the Docker daemon is unreachable" >&2
+  exit 1
+}
+
+container_id=$(docker create --pull never --platform "$platform" --name "$container" "$image") || {
+  echo "smoke-service: could not create container ${container}; if the name is in use, set SMOKE_CONTAINER_NAME to a free one" >&2
+  exit 1
+}
+
+trap remove_container EXIT
+
+docker start "$container_id" >/dev/null || fail "container ${container} could not be started"
+
+deadline=$((SECONDS + timeout_seconds))
+until docker exec "$container_id" python3 -c "$liveness_probe" >/dev/null 2>&1; do
+  [ "$(docker inspect --format '{{.State.Running}}' "$container_id")" = "true" ] || fail "container exited before /health/live answered"
+  [ "$SECONDS" -lt "$deadline" ] || fail "/health/live did not answer within ${timeout_seconds}s"
+  sleep 2
+done
+
+pid_one_uid=$(docker exec "$container_id" stat -c %u /proc/1)
+[ "$pid_one_uid" != "0" ] || fail "PID 1 runs as root"
+
+startup_log=$(docker logs "$container_id" 2>&1)
+if grep --quiet "Started reloader process" <<<"$startup_log"; then
+  fail "uvicorn started its file-watching reloader"
+fi
+
+docker stop -t 10 "$container_id" >/dev/null
+exit_code=$(docker inspect --format '{{.State.ExitCode}}' "$container_id")
+case "$exit_code" in
+  0 | 143) ;;
+  *) fail "service exited ${exit_code} on SIGTERM, expected 0 or 143" ;;
+esac
+
+echo "smoke-service: ${image} is live on /health/live as uid ${pid_one_uid}, runs without the reloader, and stops cleanly"

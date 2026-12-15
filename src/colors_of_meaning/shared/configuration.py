@@ -7,7 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from colors_of_meaning.resources import get_resource_path
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
-DEFAULT_EXPERIMENT_CONFIG_PATH = "configs/base.yaml"
+DEFAULT_EXPERIMENT_CONFIG_RESOURCE = "base.yaml"
+DEFAULT_EXPERIMENT_CONFIG_PATH = get_resource_path(DEFAULT_EXPERIMENT_CONFIG_RESOURCE)
 DEFAULT_CODEBOOK_BASE_PATH = "artifacts/codebooks"
 DEFAULT_CODEBOOK_NAME = "codebook_4096"
 DEFAULT_MODEL_PATH = "artifacts/models/projector.pth"
@@ -36,6 +37,7 @@ class ApplicationSettings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         env_prefix="APP_",
+        validate_assignment=True,
     )
 
     def __init__(self, **kwargs: Any) -> None:
@@ -71,18 +73,20 @@ class ApplicationSettingProvider:
         self.override_settings[key] = value
 
     def get(self, key: str) -> Any:
-        return self._get_from_overrides(key) or self._get_from_settings(key)
+        value = self._get_overridden_or_configured(key)
 
-    def _get_from_overrides(self, key: str) -> Any:
-        return self.override_settings.get(key)
+        if key == "host" and not value:
+            raise ValueError("Host setting not found in properties file or environment")
+        return value
+
+    def _get_overridden_or_configured(self, key: str) -> Any:
+        if key in self.override_settings:
+            return self.override_settings[key]
+        return self._get_from_settings(key)
 
     def _get_from_settings(self, key: str) -> Any:
         if hasattr(self.settings, key):
-            value = getattr(self.settings, key)
-
-            if key == "host" and not value:
-                raise ValueError("Host setting not found in properties file or environment")
-            return value
+            return getattr(self.settings, key)
 
         raise ValueError(f"Setting {key} not found")
 

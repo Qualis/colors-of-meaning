@@ -21,6 +21,14 @@ def _read_cli_doc() -> str:
     return CLI_DOC_PATH.read_text(encoding="utf-8")
 
 
+SERVICE_IMAGE_HEADING = "### Service image"
+
+
+def _readme_service_image_section() -> str:
+    after_heading = _read_readme().partition(SERVICE_IMAGE_HEADING)[2]
+    return after_heading.partition("\n#")[0]
+
+
 UNIMPLEMENTED_INFRASTRUCTURE_TERMS = (
     "Redis",
     "Vault",
@@ -132,3 +140,11 @@ class TestReadmeStaysSuccinct:
 class TestCommandReferenceCoversEveryEnvironment:
     def test_should_document_every_command_environment_when_reading_cli_doc(self) -> None:
         assert_that(_undocumented_command_environments()).is_empty()
+
+
+class TestReadmeDescribesServiceImage:
+    def test_should_document_liveness_probe_when_reading_service_image_section(self) -> None:
+        assert_that(_readme_service_image_section()).contains("/health/live")
+
+    def test_should_document_smoke_script_when_reading_service_image_section(self) -> None:
+        assert_that(_readme_service_image_section()).contains("./bin/smoke-service")

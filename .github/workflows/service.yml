@@ -80,6 +80,15 @@ jobs:
           path: build/${{ steps.docker-build.outputs.VERSION }}.json
         if: ${{ always() }}
 
+      - id: image-smoke
+        name: Docker:Smoke
+        shell: bash
+        timeout-minutes: 10
+        env:
+          SERVICE_IMAGE: svanosselaer/colors-of-meaning-service:${{ steps.docker-build.outputs.VERSION }}
+        run: |
+          ./bin/smoke-service "$SERVICE_IMAGE"
+
       - id: image-push
         name: Docker:Push
         shell: bash

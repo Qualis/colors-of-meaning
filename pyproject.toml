@@ -84,7 +84,7 @@ exclude = ["tests"]
 
 [tool.setuptools.package-data]
 colors_of_meaning = ["py.typed"]
-"colors_of_meaning.resources" = ["*.properties", "*.tsv"]
+"colors_of_meaning.resources" = ["*.properties", "*.tsv", "*.yaml"]
 
 [tool.setuptools_scm]
 version_scheme = "no-guess-dev"

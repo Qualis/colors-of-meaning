@@ -311,6 +311,28 @@ class TestExperimentRuntimeWiring:
         assert_that(container[ArtifactPaths]).is_same_as(context.artifact_paths)
 
 
+class TestServiceStartsOutsideRepository:
+    def test_should_answer_liveness_with_200_when_app_is_created_from_an_empty_working_directory(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("APP_EXPERIMENT_CONFIG", raising=False)
+
+        response = TestClient(create_app()).get("/health/live")
+
+        assert_that(response.status_code).is_equal_to(200)
+
+    def test_should_report_up_from_liveness_when_app_is_created_from_an_empty_working_directory(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("APP_EXPERIMENT_CONFIG", raising=False)
+
+        response = TestClient(create_app()).get("/health/live")
+
+        assert_that(response.json()).is_equal_to({"status": "up"})
+
+
 class TestRuntimeContextResolution:
     def test_should_return_context_when_experiment_config_resolves(self):
         context = main_module._resolve_runtime_context()
