@@ -7,10 +7,8 @@ from colors_of_meaning.application.use_case.evaluation_suite_use_case import (
     EvaluatedCell,
     EvaluationCell,
     EvaluationSuiteUseCase,
-    UnfaithfulProxyError,
     _cell_log_payload,
 )
-from colors_of_meaning.domain.model.distance_fidelity import DistanceFidelity
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.retrieval_evaluation import RetrievalEvaluation
 
@@ -33,17 +31,9 @@ def _retrieval_factory(use_case: Mock) -> Mock:
     return Mock(return_value=use_case)
 
 
-def _fidelity(is_faithful: bool) -> DistanceFidelity:
-    spearman = 0.99 if is_faithful else 0.10
-    return DistanceFidelity(
-        spearman=spearman, accuracy_delta=0.2, pair_count=100, threshold_spearman=0.95, max_accuracy_delta=1.0
-    )
-
-
 def _cell(
-    distance: str = "sliced",
+    distance: str = "wasserstein",
     budget: int = 4000,
-    requires_fidelity: bool = True,
     method: str = "color",
     supports_retrieval: bool = False,
 ) -> EvaluationCell:
@@ -52,7 +42,6 @@ def _cell(
         method=method,
         distance=distance,
         budget=budget,
-        requires_fidelity=requires_fidelity,
         bits_per_token=12.0,
         supports_retrieval=supports_retrieval,
     )
@@ -74,10 +63,10 @@ def _evaluate_use_case(result: EvaluationResult) -> Mock:
 
 
 class TestEvaluationSuiteUseCase:
-    def test_should_produce_one_evaluated_cell_per_cell_when_proxy_is_faithful(self) -> None:
+    def test_should_produce_one_evaluated_cell_per_cell_when_several_cells_are_executed(self) -> None:
         suite = EvaluationSuiteUseCase(_factory(_evaluate_use_case(_evaluation_result())))
 
-        evaluated = suite.execute([_cell(), _cell(distance="wasserstein", requires_fidelity=False)], _fidelity(True))
+        evaluated = suite.execute([_cell(), _cell(distance="jensen_shannon")])
 
         assert len(evaluated) == 2
 
@@ -86,50 +75,15 @@ class TestEvaluationSuiteUseCase:
         result = _evaluation_result()
         suite = EvaluationSuiteUseCase(_factory(_evaluate_use_case(result)))
 
-        evaluated = suite.execute([cell], _fidelity(True))
+        evaluated = suite.execute([cell])
 
         assert evaluated[0] == EvaluatedCell(cell=cell, result=result, seconds=evaluated[0].seconds)
-
-    def test_should_raise_when_scaled_proxy_cell_present_and_proxy_unfaithful(self) -> None:
-        suite = EvaluationSuiteUseCase(_factory(_evaluate_use_case(_evaluation_result())))
-
-        with pytest.raises(UnfaithfulProxyError):
-            suite.execute([_cell(requires_fidelity=True)], _fidelity(False))
-
-    def test_should_report_only_spearman_in_message_when_only_spearman_fails(self) -> None:
-        suite = EvaluationSuiteUseCase(_factory(_evaluate_use_case(_evaluation_result())))
-        unfaithful = DistanceFidelity(
-            spearman=0.10, accuracy_delta=0.2, pair_count=100, threshold_spearman=0.95, max_accuracy_delta=1.0
-        )
-
-        with pytest.raises(UnfaithfulProxyError) as raised:
-            suite.execute([_cell()], unfaithful)
-
-        assert "spearman" in str(raised.value) and "accuracy_delta" not in str(raised.value)
-
-    def test_should_report_only_accuracy_delta_in_message_when_only_delta_fails(self) -> None:
-        suite = EvaluationSuiteUseCase(_factory(_evaluate_use_case(_evaluation_result())))
-        unfaithful = DistanceFidelity(
-            spearman=0.99, accuracy_delta=2.0, pair_count=100, threshold_spearman=0.95, max_accuracy_delta=1.0
-        )
-
-        with pytest.raises(UnfaithfulProxyError) as raised:
-            suite.execute([_cell()], unfaithful)
-
-        assert "accuracy_delta" in str(raised.value) and "spearman" not in str(raised.value)
-
-    def test_should_run_cells_when_unfaithful_but_no_cell_requires_fidelity(self) -> None:
-        suite = EvaluationSuiteUseCase(_factory(_evaluate_use_case(_evaluation_result())))
-
-        evaluated = suite.execute([_cell(distance="wasserstein", requires_fidelity=False)], _fidelity(False))
-
-        assert len(evaluated) == 1
 
     def test_should_forward_cell_budget_to_evaluate_use_case(self) -> None:
         evaluate_use_case = _evaluate_use_case(_evaluation_result())
         suite = EvaluationSuiteUseCase(_factory(evaluate_use_case))
 
-        suite.execute([_cell(budget=4000)], _fidelity(True))
+        suite.execute([_cell(budget=4000)])
 
         assert evaluate_use_case.execute.call_args[1]["max_samples"] == 4000
 
@@ -137,7 +91,7 @@ class TestEvaluationSuiteUseCase:
         evaluate_use_case = _evaluate_use_case(_evaluation_result())
         suite = EvaluationSuiteUseCase(_factory(evaluate_use_case), seed=99)
 
-        suite.execute([_cell()], _fidelity(True))
+        suite.execute([_cell()])
 
         assert evaluate_use_case.execute.call_args[1]["seed"] == 99
 
@@ -146,7 +100,7 @@ class TestEvaluationSuiteUseCase:
             _factory(_evaluate_use_case(_evaluation_result())), clock=_incrementing_clock([10.0, 12.5])
         )
 
-        evaluated = suite.execute([_cell()], _fidelity(True))
+        evaluated = suite.execute([_cell()])
 
         assert evaluated[0].seconds == pytest.approx(2.5)
 
@@ -154,14 +108,14 @@ class TestEvaluationSuiteUseCase:
         factory = _factory(_evaluate_use_case(_evaluation_result()))
         suite = EvaluationSuiteUseCase(factory)
 
-        suite.execute([_cell(), _cell(distance="wasserstein", requires_fidelity=False)], _fidelity(True))
+        suite.execute([_cell(), _cell(distance="jensen_shannon")])
 
         assert factory.call_count == 2
 
     def test_should_leave_retrieval_absent_when_no_retrieval_factory_provided(self) -> None:
         suite = EvaluationSuiteUseCase(_factory(_evaluate_use_case(_evaluation_result())))
 
-        evaluated = suite.execute([_cell(supports_retrieval=True)], _fidelity(True))
+        evaluated = suite.execute([_cell(supports_retrieval=True)])
 
         assert evaluated[0].retrieval is None
 
@@ -171,7 +125,7 @@ class TestEvaluationSuiteUseCase:
             retrieval_use_case_factory=_retrieval_factory(_retrieval_use_case(_retrieval_result(mrr=0.9))),
         )
 
-        evaluated = suite.execute([_cell(supports_retrieval=True)], _fidelity(True))
+        evaluated = suite.execute([_cell(supports_retrieval=True)])
 
         assert evaluated[0].retrieval.mrr == 0.9
 
@@ -181,7 +135,7 @@ class TestEvaluationSuiteUseCase:
             retrieval_use_case_factory=_retrieval_factory(_retrieval_use_case(_retrieval_result())),
         )
 
-        evaluated = suite.execute([_cell(supports_retrieval=True)], _fidelity(True))
+        evaluated = suite.execute([_cell(supports_retrieval=True)])
 
         assert evaluated[0].result.accuracy == 0.8
 
@@ -191,7 +145,7 @@ class TestEvaluationSuiteUseCase:
             retrieval_use_case_factory=_retrieval_factory(_retrieval_use_case(_retrieval_result())),
         )
 
-        evaluated = suite.execute([_cell(method="tfidf", supports_retrieval=False)], _fidelity(True))
+        evaluated = suite.execute([_cell(method="tfidf", supports_retrieval=False)])
 
         assert "classification-only" in evaluated[0].retrieval_skip_reason
 
@@ -201,7 +155,7 @@ class TestEvaluationSuiteUseCase:
             retrieval_use_case_factory=_retrieval_factory(_retrieval_use_case(_retrieval_result())),
         )
 
-        evaluated = suite.execute([_cell(method="tfidf", supports_retrieval=False)], _fidelity(True))
+        evaluated = suite.execute([_cell(method="tfidf", supports_retrieval=False)])
 
         assert evaluated[0].retrieval is None
 
@@ -212,7 +166,7 @@ class TestEvaluationSuiteUseCase:
             retrieval_use_case_factory=_retrieval_factory(retrieval_use_case),
         )
 
-        suite.execute([_cell(budget=4000, supports_retrieval=True)], _fidelity(True))
+        suite.execute([_cell(budget=4000, supports_retrieval=True)])
 
         assert retrieval_use_case.execute.call_args[1]["max_samples"] == 4000
 

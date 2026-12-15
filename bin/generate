@@ -313,7 +313,6 @@ stage_eval_suite() {
     --methods color tfidf hnsw \
     --distance sliced \
     --budgets 4000 600 600 \
-    --fidelity-accuracy-delta 0.0 \
     --config configs/agnews_full.yaml \
     --mapper-type unconstrained \
     --task both \

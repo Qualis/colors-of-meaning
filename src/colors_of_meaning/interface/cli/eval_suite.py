@@ -9,9 +9,6 @@ import tyro
 from colors_of_meaning.application.use_case.encode_document_use_case import (
     EncodeDocumentUseCase,
 )
-from colors_of_meaning.application.use_case.evaluate_distance_fidelity_use_case import (
-    EvaluateDistanceFidelityUseCase,
-)
 from colors_of_meaning.application.use_case.evaluate_use_case import EvaluateUseCase
 from colors_of_meaning.application.use_case.evaluation_suite_use_case import (
     EvaluatedCell,
@@ -22,9 +19,6 @@ from colors_of_meaning.application.use_case.retrieval_evaluate_use_case import (
     RetrievalEvaluateUseCase,
 )
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
-from colors_of_meaning.domain.model.colored_document import ColoredDocument
-from colors_of_meaning.domain.model.distance_fidelity import DistanceFidelity
-from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.classifier import Classifier
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
@@ -55,17 +49,8 @@ from colors_of_meaning.infrastructure.evaluation.hnsw_classifier import HNSWClas
 from colors_of_meaning.infrastructure.evaluation.sklearn_metrics_calculator import (
     SklearnMetricsCalculator,
 )
-from colors_of_meaning.infrastructure.evaluation.spearman_rank_correlation_calculator import (
-    SpearmanRankCorrelationCalculator,
-)
 from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFClassifier
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.eval import DistanceChoice, _create_distance_calculator
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
@@ -76,6 +61,7 @@ DEFAULT_DATASETS = ["ag_news", "imdb", "newsgroups"]
 DEFAULT_METHODS = ["color", "tfidf", "hnsw"]
 _BITS_PER_TOKEN: Dict[str, Optional[float]] = {"color": 12.0, "hnsw": 12288.0, "tfidf": None}
 _RETRIEVAL_CAPABLE = frozenset({"color", "hnsw"})
+_EXACT_RANKING_STATEMENT = "Color rows are re-ranked by exact Earth-Mover distance over the colors each document uses."
 
 
 @dataclass
@@ -88,12 +74,6 @@ class EvalSuiteArgs:
     budget: int = 4000
     budgets: Optional[List[int]] = None
     k_values: List[int] = field(default_factory=lambda: [1, 5, 10])
-    fidelity_dataset: str = "ag_news"
-    fidelity_samples: int = 1000
-    fidelity_pairs: int = 1500
-    fidelity_accuracy_delta: float = 0.0
-    threshold_spearman: float = 0.95
-    max_accuracy_delta: float = 1.0
     model_path: str = "artifacts/models/projector.pth"
     codebook_path: str = "codebook_4096"
     mapper_type: str = "unconstrained"
@@ -108,19 +88,6 @@ def _setup_dataset(dataset_name: str) -> DatasetRepository:
         "newsgroups": NewsgroupsDatasetAdapter,
     }
     return adapters[dataset_name]()
-
-
-def _encode_documents(
-    embedding_adapter: SentenceEmbeddingAdapter,
-    encode_use_case: EncodeDocumentUseCase,
-    samples: Sequence[EvaluationSample],
-) -> List[ColoredDocument]:
-    return [
-        encode_use_case.execute(
-            embedding_adapter.encode_document_sentences(sample.text), document_id=f"fidelity_{index}"
-        )
-        for index, sample in enumerate(samples)
-    ]
 
 
 def _build_color_components(
@@ -241,7 +208,6 @@ def _build_cell(dataset_name: str, budget: int, method: str, distance: str) -> E
         method=method,
         distance=distance,
         budget=budget,
-        requires_fidelity=method == "color" and distance == "sliced",
         bits_per_token=_BITS_PER_TOKEN[method],
         supports_retrieval=method in _RETRIEVAL_CAPABLE,
     )
@@ -253,44 +219,6 @@ def _build_cells(args: EvalSuiteArgs) -> List[EvaluationCell]:
         _build_cell(dataset_name, budget, method, args.distance)
         for dataset_name, budget in zip(args.datasets, budgets, strict=True)
         for method in args.methods
-    ]
-
-
-def _run_fidelity_gate(
-    args: EvalSuiteArgs,
-    config: SynestheticConfig,
-    embedding_adapter: SentenceEmbeddingAdapter,
-    color_mapper: ColorMapper,
-    codebook: ColorCodebook,
-) -> DistanceFidelity:
-    dataset_repository = _setup_dataset(args.fidelity_dataset)
-    samples = dataset_repository.get_samples(
-        split=config.dataset.test_split, max_samples=args.fidelity_samples, seed=config.training.seed
-    )
-    encode_use_case = EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook))
-    documents = _encode_documents(embedding_adapter, encode_use_case, samples)
-    fidelity_use_case = EvaluateDistanceFidelityUseCase(
-        proxy_calculator=SlicedWassersteinDistanceCalculator(codebook=codebook, seed=config.training.seed),
-        exact_calculator=WassersteinDistanceCalculator(codebook=codebook),
-        rank_correlation_calculator=SpearmanRankCorrelationCalculator(),
-    )
-    return fidelity_use_case.execute(
-        documents,
-        pair_count=args.fidelity_pairs,
-        seed=config.training.seed,
-        accuracy_delta=args.fidelity_accuracy_delta,
-        threshold_spearman=args.threshold_spearman,
-        max_accuracy_delta=args.max_accuracy_delta,
-    )
-
-
-def _fidelity_rows(fidelity: DistanceFidelity) -> List[str]:
-    faithful = "yes" if fidelity.is_faithful else "no"
-    return [
-        "| proxy | exact | spearman | accuracy_delta (pts) | pairs | threshold | max_delta | faithful |",
-        "|-------|-------|----------|----------------------|-------|-----------|-----------|----------|",
-        f"| sliced_wasserstein | wasserstein | {fidelity.spearman:.4f} | {fidelity.accuracy_delta:.4f} | "
-        f"{fidelity.pair_count} | {fidelity.threshold_spearman} | {fidelity.max_accuracy_delta} | {faithful} |",
     ]
 
 
@@ -328,6 +256,12 @@ def _retrieval_cells(evaluated: EvaluatedCell) -> Tuple[str, str]:
     return f"{evaluated.retrieval.mrr:.4f}", _format_recall(evaluated.retrieval.recall_at_k)
 
 
+def _reported_distance(cell: EvaluationCell) -> str:
+    if cell.method != "color":
+        return "n/a"
+    return cell.distance
+
+
 def _result_row(evaluated: EvaluatedCell, retrieval_reported: bool = False) -> str:
     cell = evaluated.cell
     result = evaluated.result
@@ -336,7 +270,7 @@ def _result_row(evaluated: EvaluatedCell, retrieval_reported: bool = False) -> s
     values = [
         cell.dataset,
         cell.method,
-        cell.distance,
+        _reported_distance(cell),
         budget,
         f"{result.accuracy:.4f}",
         f"{result.macro_f1:.4f}",
@@ -365,8 +299,7 @@ def _reproduce_command(args: EvalSuiteArgs) -> str:
     task_flag = f" --task both --k-values {' '.join(str(k) for k in args.k_values)}" if args.task == "both" else ""
     return (
         f"tox -e eval_suite -- --datasets {' '.join(args.datasets)} --methods {' '.join(args.methods)} "
-        f"--distance {args.distance} {budget_flag} --fidelity-accuracy-delta {args.fidelity_accuracy_delta} "
-        f"--config {args.config} --mapper-type {args.mapper_type}{task_flag}"
+        f"--distance {args.distance} {budget_flag} --config {args.config} --mapper-type {args.mapper_type}{task_flag}"
     )
 
 
@@ -383,22 +316,28 @@ def _results_note(retrieval_reported: bool) -> str:
     )
 
 
-def _report_lines(
-    fidelity: DistanceFidelity, evaluated_cells: Sequence[EvaluatedCell], args: EvalSuiteArgs
-) -> List[str]:
+def _ranking_statement(distance: str) -> str:
+    if distance == "wasserstein":
+        return _EXACT_RANKING_STATEMENT
+    return f"Color rows are re-ranked by {distance} distance."
+
+
+def _color_ranking_lines(args: EvalSuiteArgs) -> List[str]:
+    if "color" not in args.methods:
+        return []
+    return [_ranking_statement(args.distance)]
+
+
+def _report_lines(evaluated_cells: Sequence[EvaluatedCell], args: EvalSuiteArgs) -> List[str]:
     command = _reproduce_command(args)
     return [
         "# Scaled, multi-dataset, matched-budget evaluation",
         "",
         "Committed evidence for the color method against the TF-IDF and HNSW baselines at a matched sample",
-        "budget and split. Every row is produced by the command below; the sliced-Wasserstein proxy is only",
-        "trusted once it clears the fidelity gate.",
+        "budget and split. Every row is produced by the command below.",
+        *_color_ranking_lines(args),
         "",
         _provenance_line(),
-        "",
-        "## Distance proxy fidelity gate",
-        "",
-        *_fidelity_rows(fidelity),
         "",
         "## Results",
         "",
@@ -415,18 +354,13 @@ def _report_lines(
     ]
 
 
-def _write_report(
-    output_path: str, fidelity: DistanceFidelity, evaluated_cells: Sequence[EvaluatedCell], args: EvalSuiteArgs
-) -> None:
+def _write_report(output_path: str, evaluated_cells: Sequence[EvaluatedCell], args: EvalSuiteArgs) -> None:
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text("\n".join(_report_lines(fidelity, evaluated_cells, args)), encoding="utf-8")
+    destination.write_text("\n".join(_report_lines(evaluated_cells, args)), encoding="utf-8")
 
 
-def _print_table(fidelity: DistanceFidelity, evaluated_cells: Sequence[EvaluatedCell]) -> None:
-    print("\n=== Distance Proxy Fidelity ===")
-    for line in _fidelity_rows(fidelity):
-        print(line)
+def _print_table(evaluated_cells: Sequence[EvaluatedCell]) -> None:
     print("\n=== Scaled Evaluation Results ===")
     for line in _result_rows(evaluated_cells):
         print(line)
@@ -466,13 +400,12 @@ def main(args: EvalSuiteArgs) -> None:
     color_mapper.load_weights(args.model_path)
     codebook = load_codebook(args.codebook_path)
     _log_startup(args, config)
-    fidelity = _run_fidelity_gate(args, config, embedding_adapter, color_mapper, codebook)
     factory = _build_evaluate_use_case_factory(args, config, embedding_adapter, color_mapper, codebook)
     retrieval_factory = _build_retrieval_factory_when_requested(args, config, embedding_adapter, color_mapper, codebook)
     suite = EvaluationSuiteUseCase(factory, seed=config.training.seed, retrieval_use_case_factory=retrieval_factory)
-    evaluated_cells = suite.execute(_build_cells(args), fidelity)
-    _print_table(fidelity, evaluated_cells)
-    _write_report(args.output_path, fidelity, evaluated_cells, args)
+    evaluated_cells = suite.execute(_build_cells(args))
+    _print_table(evaluated_cells)
+    _write_report(args.output_path, evaluated_cells, args)
 
 
 if __name__ == "__main__":

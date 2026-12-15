@@ -319,18 +319,6 @@ def test_should_keep_interpretability_numerics_out_of_domain() -> None:
     )
 
 
-def test_should_confine_spearman_rank_correlation_scipy_to_infrastructure() -> None:
-    (
-        archrule(
-            "Spearman Rank Correlation Infrastructure",
-            comment="The scipy-backed rank-correlation calculator lives in infrastructure and may depend on scipy",
-        )
-        .match("colors_of_meaning.infrastructure.evaluation.spearman_rank_correlation_calculator")
-        .should_import("scipy.stats")
-        .check("colors_of_meaning")
-    )
-
-
 def test_should_maintain_shared_module_independence() -> None:
     (
         archrule(
