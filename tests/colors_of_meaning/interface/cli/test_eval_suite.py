@@ -106,6 +106,11 @@ def _ranking_statements(lines: List[str]) -> List[str]:
     return [line for line in header if "re-ranked" in line]
 
 
+class TestEvalSuiteArgs:
+    def test_should_default_distance_to_wasserstein_when_no_distance_is_given(self) -> None:
+        assert EvalSuiteArgs().distance == "wasserstein"
+
+
 class TestEvalSuiteHelpers:
     def test_should_build_one_cell_per_dataset(self) -> None:
         cells = _build_cells(EvalSuiteArgs(datasets=["ag_news", "imdb", "newsgroups"], methods=["color"]))

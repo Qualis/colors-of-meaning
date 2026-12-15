@@ -428,10 +428,10 @@ class TestCompassConfig:
 
         assert config.mapper == "structured"
 
-    def test_should_default_metric_to_sliced(self) -> None:
+    def test_should_default_metric_to_exact_when_no_metric_is_given(self) -> None:
         config = CompassConfig()
 
-        assert config.metric == "sliced"
+        assert config.metric == "exact"
 
     def test_should_default_report_and_figure_paths(self) -> None:
         config = CompassConfig()
@@ -462,12 +462,12 @@ class TestCompassInSynestheticConfig:
 
     def test_should_load_compass_from_yaml(self, tmp_path: Path) -> None:
         config_path = tmp_path / "config.yaml"
-        config_path.write_text("compass:\n  drift_threshold: 12.5\n  metric: exact\n")
+        config_path.write_text("compass:\n  drift_threshold: 12.5\n  metric: jensen_shannon\n")
 
         config = SynestheticConfig.from_yaml(str(config_path))
 
         assert config.compass.drift_threshold == 12.5
-        assert config.compass.metric == "exact"
+        assert config.compass.metric == "jensen_shannon"
 
     def test_should_round_trip_compass_through_yaml(self, tmp_path: Path) -> None:
         config = SynestheticConfig(
@@ -567,10 +567,10 @@ class TestGroundingConfig:
 
         assert config.threshold == 25.0
 
-    def test_should_default_metric_to_sliced(self) -> None:
+    def test_should_default_metric_to_exact_when_no_metric_is_given(self) -> None:
         config = GroundingConfig()
 
-        assert config.metric == "sliced"
+        assert config.metric == "exact"
 
     def test_should_default_sample_and_report_paths(self) -> None:
         config = GroundingConfig()
@@ -601,12 +601,12 @@ class TestGroundingInSynestheticConfig:
 
     def test_should_load_grounding_from_yaml(self, tmp_path: Path) -> None:
         config_path = tmp_path / "config.yaml"
-        config_path.write_text("grounding:\n  threshold: 8.5\n  metric: exact\n")
+        config_path.write_text("grounding:\n  threshold: 8.5\n  metric: jensen_shannon\n")
 
         config = SynestheticConfig.from_yaml(str(config_path))
 
         assert config.grounding.threshold == 8.5
-        assert config.grounding.metric == "exact"
+        assert config.grounding.metric == "jensen_shannon"
 
     def test_should_round_trip_grounding_through_yaml(self, tmp_path: Path) -> None:
         config = SynestheticConfig(
@@ -648,6 +648,21 @@ class TestConfigFileBackCompat:
 
         assert config.supervised_mapper.classification_weight == 0.1
         assert config.supervised_mapper.num_classes == 4
+
+    def test_should_compare_by_exact_wasserstein_when_agnews_full_config_is_loaded(self) -> None:
+        config = SynestheticConfig.from_yaml(str(CONFIGS_DIR / "agnews_full.yaml"))
+
+        assert config.distance.metric == "wasserstein"
+
+    def test_should_compare_by_exact_wasserstein_when_imdb_run_config_is_loaded(self) -> None:
+        config = SynestheticConfig.from_yaml(str(CONFIGS_DIR / "imdb_run.yaml"))
+
+        assert config.distance.metric == "wasserstein"
+
+    def test_should_compare_by_exact_wasserstein_when_newsgroups_run_config_is_loaded(self) -> None:
+        config = SynestheticConfig.from_yaml(str(CONFIGS_DIR / "newsgroups_run.yaml"))
+
+        assert config.distance.metric == "wasserstein"
 
 
 README_PATH = Path(__file__).resolve().parents[3] / "README.MD"

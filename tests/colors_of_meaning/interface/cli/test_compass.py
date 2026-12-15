@@ -13,9 +13,6 @@ from colors_of_meaning.domain.model.narrative_arc import ArcPoint, NarrativeArc,
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
     JensenShannonDistanceCalculator,
 )
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
     WassersteinDistanceCalculator,
 )
@@ -63,6 +60,11 @@ def _printed_lines(print_mock: Mock) -> List[str]:
     return [str(call.args[0]) for call in print_mock.call_args_list if call.args]
 
 
+class TestCompassArgs:
+    def test_should_default_to_the_exact_metric_when_no_metric_is_given(self) -> None:
+        assert CompassArgs().metric == "exact"
+
+
 class TestReadOutline:
     def test_should_parse_beats_from_an_outline_file(self, tmp_path: Path) -> None:
         outline = tmp_path / "story.md"
@@ -94,13 +96,6 @@ class TestBuildMapper:
 
 
 class TestCreateDistanceCalculator:
-    def test_should_build_sliced_wasserstein_by_default_metric(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        calculator = _create_distance_calculator("sliced", codebook, _config())
-
-        assert isinstance(calculator, SlicedWassersteinDistanceCalculator)
-
     def test_should_build_jensen_shannon_calculator(self) -> None:
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
 

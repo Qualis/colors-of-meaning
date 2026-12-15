@@ -69,7 +69,7 @@ class EvalSuiteArgs:
     config: str = "configs/agnews_full.yaml"
     datasets: List[str] = field(default_factory=lambda: list(DEFAULT_DATASETS))
     methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
-    distance: DistanceChoice = "sliced"
+    distance: DistanceChoice = "wasserstein"
     task: Literal["classification", "both"] = "classification"
     budget: int = 4000
     budgets: Optional[List[int]] = None

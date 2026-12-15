@@ -13,11 +13,11 @@ from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.model.narrative_arc import NarrativeBeat
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import (
     StructuredPyTorchColorMapper,
+)
+from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
+    WassersteinDistanceCalculator,
 )
 
 
@@ -131,7 +131,7 @@ class _StubEmbedder:
 def _seeded_use_case() -> AnalyzeNarrativeArcUseCase:
     mapper = StructuredPyTorchColorMapper(input_dim=384, device="cpu", seed=42)
     codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=4)
-    distance = SlicedWassersteinDistanceCalculator(codebook=codebook, seed=42)
+    distance = WassersteinDistanceCalculator(codebook=codebook)
     return AnalyzeNarrativeArcUseCase(_StubEmbedder(), mapper, codebook, distance)
 
 

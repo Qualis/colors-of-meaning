@@ -412,12 +412,6 @@ class TestEvalDistanceSelection:
 
         assert calculator is calculator_class.return_value
 
-    def test_should_create_sliced_calculator_when_distance_is_sliced(self) -> None:
-        with patch("colors_of_meaning.interface.cli.eval.SlicedWassersteinDistanceCalculator") as calculator_class:
-            calculator = _create_distance_calculator("sliced", Mock(), Mock())
-
-        assert calculator is calculator_class.return_value
-
     def test_should_create_jensen_shannon_calculator_when_distance_is_jensen_shannon(self) -> None:
         with patch("colors_of_meaning.interface.cli.eval.JensenShannonDistanceCalculator") as calculator_class:
             calculator = _create_distance_calculator("jensen_shannon", Mock(), Mock())

@@ -25,9 +25,6 @@ from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_colo
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
     JensenShannonDistanceCalculator,
 )
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
     WassersteinDistanceCalculator,
 )
@@ -73,7 +70,7 @@ class GroundingArgs:
     codebook_name: str = "codebook_4096"
     mapper: Literal["structured", "plain"] = "plain"
     threshold: float = 25.0
-    metric: Literal["sliced", "jensen_shannon", "exact"] = "sliced"
+    metric: Literal["jensen_shannon", "exact"] = "exact"
     output_path: str = "reports/grounding_audit.md"
 
 
@@ -90,8 +87,6 @@ def _build_mapper(args: GroundingArgs, config: SynestheticConfig) -> ColorMapper
 
 
 def _create_distance_calculator(metric: str, codebook: ColorCodebook, config: SynestheticConfig) -> DistanceCalculator:
-    if metric == "sliced":
-        return SlicedWassersteinDistanceCalculator(codebook=codebook, seed=config.training.seed)
     if metric == "jensen_shannon":
         return JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
     if metric == "exact":

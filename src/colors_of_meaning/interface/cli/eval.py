@@ -12,9 +12,6 @@ from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_colo
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
     WassersteinDistanceCalculator,
 )
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
     JensenShannonDistanceCalculator,
 )
@@ -63,7 +60,7 @@ from colors_of_meaning.domain.repository.dataset_repository import DatasetReposi
 from colors_of_meaning.domain.service.retriever import Retriever
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 
-DistanceChoice = Literal["wasserstein", "sliced", "sinkhorn", "jensen_shannon"]
+DistanceChoice = Literal["wasserstein", "sinkhorn", "jensen_shannon"]
 DEFAULT_SINKHORN_REG = 1.0
 
 
@@ -129,8 +126,6 @@ def _create_distance_calculator(
 ) -> DistanceCalculator:
     if distance == "wasserstein":
         return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg)
-    if distance == "sliced":
-        return SlicedWassersteinDistanceCalculator(codebook=codebook, seed=config.training.seed)
     if distance == "sinkhorn":
         return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=_resolved_sinkhorn_reg(config))
     if distance == "jensen_shannon":
