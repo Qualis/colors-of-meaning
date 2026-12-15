@@ -21,7 +21,7 @@ def create_query_controller(
 ) -> APIRouter:
     router = APIRouter(tags=["query"])
 
-    async def query_by_palette(request: PaletteQueryRequestDTO) -> PaletteQueryResponseDTO:
+    def query_by_palette(request: PaletteQueryRequestDTO) -> PaletteQueryResponseDTO:
         palette: List[Tuple[LabColor, float]] = [(LabColor(l=c.l, a=c.a, b=c.b), c.weight) for c in request.colors]
 
         results = query_use_case.execute(

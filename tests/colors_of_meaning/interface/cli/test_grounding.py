@@ -12,9 +12,6 @@ from colors_of_meaning.domain.model.grounding_report import GroundingReport
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
     JensenShannonDistanceCalculator,
 )
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
     WassersteinDistanceCalculator,
 )
@@ -81,8 +78,8 @@ class TestGroundingArgs:
     def test_should_default_the_flagging_threshold(self) -> None:
         assert GroundingArgs().threshold == 25.0
 
-    def test_should_default_to_the_sliced_metric(self) -> None:
-        assert GroundingArgs().metric == "sliced"
+    def test_should_default_to_the_exact_metric_when_no_metric_is_given(self) -> None:
+        assert GroundingArgs().metric == "exact"
 
 
 class TestLoadSample:
@@ -129,13 +126,6 @@ class TestBuildMapper:
 
 
 class TestCreateDistanceCalculator:
-    def test_should_build_sliced_wasserstein_by_default_metric(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        calculator = _create_distance_calculator("sliced", codebook, _config())
-
-        assert isinstance(calculator, SlicedWassersteinDistanceCalculator)
-
     def test_should_build_jensen_shannon_calculator(self) -> None:
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
 

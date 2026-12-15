@@ -275,13 +275,13 @@ def test_should_keep_optimal_transport_dependency_out_of_domain() -> None:
     )
 
 
-def test_should_confine_sliced_wasserstein_optimal_transport_to_infrastructure() -> None:
+def test_should_confine_wasserstein_optimal_transport_to_infrastructure() -> None:
     (
         archrule(
-            "Sliced Wasserstein Calculator Infrastructure",
-            comment="The sliced-Wasserstein proxy lives in infrastructure and may depend on POT",
+            "Wasserstein Calculator Infrastructure",
+            comment="The exact Earth-Mover distance calculator lives in infrastructure and may depend on POT",
         )
-        .match("colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator")
+        .match("colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator")
         .should_import("ot")
         .check("colors_of_meaning")
     )
@@ -315,18 +315,6 @@ def test_should_keep_interpretability_numerics_out_of_domain() -> None:
             "sklearn",
             "sklearn.*",
         )
-        .check("colors_of_meaning")
-    )
-
-
-def test_should_confine_spearman_rank_correlation_scipy_to_infrastructure() -> None:
-    (
-        archrule(
-            "Spearman Rank Correlation Infrastructure",
-            comment="The scipy-backed rank-correlation calculator lives in infrastructure and may depend on scipy",
-        )
-        .match("colors_of_meaning.infrastructure.evaluation.spearman_rank_correlation_calculator")
-        .should_import("scipy.stats")
         .check("colors_of_meaning")
     )
 

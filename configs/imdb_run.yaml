@@ -17,7 +17,7 @@ training:
   device: cpu
 
 distance:
-  metric: sliced
+  metric: wasserstein
   smoothing_epsilon: 1.0e-8
   sinkhorn_reg: null
 

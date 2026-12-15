@@ -38,11 +38,11 @@ out of the domain layer entirely.
 | Port (`domain/service/`) | Adapters (`infrastructure/`) |
 |---|---|
 | `ColorMapper` | `pytorch_color_mapper`, `structured_pytorch_color_mapper`, `supervised_pytorch_color_mapper` |
-| `DistanceCalculator` | `wasserstein`, `sliced_wasserstein`, `jensen_shannon`, `cosine_histogram` |
+| `DistanceCalculator` | `wasserstein`, `jensen_shannon`, `cosine_histogram` |
 | `Classifier` | `color_histogram_classifier`, `tfidf_classifier`, `hnsw_classifier` |
 | `Retriever` | `color_histogram_retriever`, `embedding_retriever` |
 | `CompressionBaseline` | `color_vq`, `gzip`, `pq` |
-| `MetricsCalculator`, `RankCorrelationCalculator` | `sklearn_metrics_calculator`, `spearman_rank_correlation_calculator` |
+| `MetricsCalculator` | `sklearn_metrics_calculator` |
 | `StructurePreservationEvaluator`, `InterpretabilityEvaluator` | `structure_preservation_evaluator`, `sklearn_interpretability_evaluator` |
 | `FigureRenderer`, `DocumentImageRenderer`, `DataImageCodec` | `matplotlib_figure_renderer`, `pillow_document_image_renderer`, `pillow_data_image_codec` |
 | `ColorCodebookFactory` | `learned_color_codebook_factory` (k-means), plus the uniform grid on the entity |
@@ -60,9 +60,9 @@ colors_of_meaning/
   domain/
     model/            LabColor, ColorCodebook, ColoredDocument, EvaluationSample,
                       EvaluationResult, RetrievalEvaluation, AblationResult,
-                      RateDistortionPoint, DistanceFidelity, InterpretabilityReport,
-                      NarrativeArc, GroundingReport, AuthorshipReport,
-                      BookSpecification, GeneratedBook
+                      RateDistortionPoint, InterpretabilityReport, NarrativeArc,
+                      GroundingReport, AuthorshipReport, BookSpecification,
+                      GeneratedBook
     repository/       ColorCodebookRepository, DatasetRepository,
                       AuthorshipScalingRepository
     service/          the ports listed above, plus CellGeometry and DataPayload
@@ -70,8 +70,8 @@ colors_of_meaning/
   application/
     use_case/         train, encode, compare, compress, compression comparison,
                       query by palette, evaluate, retrieval evaluate, evaluation
-                      suite, distance fidelity, ablation sweep, rate-distortion
-                      sweep, interpretability, grounding, narrative arc, book
+                      suite, ablation sweep, rate-distortion sweep,
+                      interpretability, grounding, narrative arc, book
                       generation, authorship report, visualization, image codecs,
                       health
   infrastructure/
@@ -79,8 +79,8 @@ colors_of_meaning/
                       distance calculators, concreteness lexicon, scaling sweep
     dataset/          AG News, IMDB, 20 Newsgroups, document corpus, seeded sampler
     embedding/        sentence-transformers adapter
-    evaluation/       classifiers, retrievers, metrics, rank correlation,
-                      structure preservation, interpretability, checkpoint selection
+    evaluation/       classifiers, retrievers, metrics, structure preservation,
+                      interpretability, checkpoint selection
     generation/       Anthropic text generator
     visualization/    matplotlib figures, Pillow document images, Pillow data codec
     persistence/      file codebook repository, JSON scaling manifest, in-memory
@@ -102,9 +102,9 @@ map naturally onto the interpretable axes the structured mapper targets.
 **Why 4,096 colors.** 16 bins per dimension is fine enough to separate meanings and coarse enough
 to keep the code at 12 bits, giving the exact 1024:1 ratio against a 12,288-bit embedding. The
 rate–distortion sweep measures what other budgets cost: mean ΔE falls steeply from 3 to 9 bits, and
-downstream accuracy is highest at 12 bits under both Wasserstein distances. It peaks at 9 only under
-Jensen-Shannon, which saturates on the disjoint supports of a ~3-hot histogram, so that peak is a
-property of the metric rather than of the budget.
+downstream accuracy is highest at 12 bits under exact Earth-Mover distance, level with 9 bits. It
+falls at 12 only under Jensen-Shannon, which saturates on the disjoint supports of a ~3-hot
+histogram, so that drop is a property of the metric rather than of the budget.
 
 **Why a neural projector.** The mapping from semantic space to perceptual space is learned rather
 than hand-specified, and the bottleneck architecture (384→128→64→3) enforces the compression. The
@@ -124,11 +124,13 @@ expensive, which bin-index distance would miss entirely. It is computed with a E
 ground cost via `ot.emd2` and no final square root; squaring the ground cost and taking a final
 root would give the order-2 variant instead.
 
-**Why a sliced proxy.** Exact EMD costs ~92 ms per call over the 4,096×4,096 cost matrix, which
-makes a full test set hours of compute. Sliced-Wasserstein over the same fixed support is ~200×
-faster and is a metric, restricted to the union of each pair's non-zero bins. It is trusted only
-behind a fidelity gate that compares it against exact distances and fails the run if rank
-correlation or accuracy drift past their thresholds.
+**Why exact transport is cheap.** A document uses few of the 4,096 colors — an AG News document
+about two on average — so the transport problem is solved over the colors the two documents
+actually use. The ground cost is built per pair from those colors' Lab coordinates, with the cost
+from a color to itself set to zero, and each side's used mass is renormalized before the solve.
+Values match a solve over the full palette to about 1e-13, and no 4,096×4,096 cost matrix is
+stored. The cost grows with the number of colors in play, so it stays small for the sparse
+histograms the evaluations compare: one AG News distance takes about 0.1 ms on the development VM.
 
 ## Evaluation strategy
 
@@ -141,8 +143,8 @@ budgets, so a compression claim is never compared against a differently-scoped n
 
 **Metrics.** Accuracy and macro-F1 for classification; label-based recall@k and MRR for
 retrieval; bits per token for compression; ΔE and MSE for distortion; Spearman rank correlation
-for structure preservation and for the fidelity gate; normalized mutual information and
-point-biserial or Spearman correlation for the interpretable axes.
+for structure preservation; normalized mutual information and point-biserial or Spearman
+correlation for the interpretable axes.
 
 **Falsifiability.** The interpretability claim is measured on a held-out split against a negative
 control — an untrained noise projector, or a mapper never trained toward those axes — and an axis

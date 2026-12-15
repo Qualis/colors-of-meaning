@@ -66,7 +66,7 @@ class CompassConfig:
     drift_threshold: float = 25.0
     min_beat_chars: int = 200
     mapper: str = "structured"
-    metric: str = "sliced"
+    metric: str = "exact"
     report_path: str = "reports/story_compass.md"
     figure_path: str = "reports/figures/story_compass.png"
 
@@ -86,7 +86,7 @@ class GenerationConfig:
 @dataclass
 class GroundingConfig:
     threshold: float = 25.0
-    metric: str = "sliced"
+    metric: str = "exact"
     sample_path: str = "samples/rag_grounding.yaml"
     report_path: str = "reports/grounding_audit.md"
 

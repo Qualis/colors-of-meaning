@@ -261,7 +261,7 @@ from colors_of_meaning.interface.api.data_transfer_object.palette_query_dto impo
 def create_query_controller(query_use_case: QueryByPaletteUseCase) -> APIRouter:
     router = APIRouter(tags=["query"])
 
-    async def query_by_palette(request: PaletteQueryRequestDTO) -> PaletteQueryResponseDTO:
+    def query_by_palette(request: PaletteQueryRequestDTO) -> PaletteQueryResponseDTO:
         matches = query_use_case.execute(palette=request.colors, k=request.k)
         return PaletteQueryResponseDTO(matches=matches, query_colors=len(request.colors))
 

@@ -118,7 +118,7 @@ class CompareObjectivesArgs:
     downstream_top_k: int = 2
     downstream_seeds: List[int] = field(default_factory=lambda: list(DEFAULT_DOWNSTREAM_SEEDS))
     budget: int = 4000
-    distance: DistanceChoice = "sliced"
+    distance: DistanceChoice = "wasserstein"
     codebook_path: str = "codebook_4096"
     k_neighbors: int = 5
     k_values: List[int] = field(default_factory=lambda: [1, 5, 10])

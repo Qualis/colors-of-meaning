@@ -58,7 +58,7 @@ stage_description() {
     interpretability)
       echo "reports/interpretability.md" ;;
     rate-distortion)
-      echo "reports/rate_distortion.md, reports/figures/rate_distortion.png (long-running: 9 sweep cells)" ;;
+      echo "reports/rate_distortion.md, reports/figures/rate_distortion.png (long-running: 6 sweep cells)" ;;
     structure-objective)
       echo "reports/structure_objective.md, reports/figures/structure_objective.png (long-running)" ;;
     compass)
@@ -311,9 +311,8 @@ stage_eval_suite() {
   run tox -e eval_suite -- \
     --datasets ag_news imdb newsgroups \
     --methods color tfidf hnsw \
-    --distance sliced \
+    --distance wasserstein \
     --budgets 4000 600 600 \
-    --fidelity-accuracy-delta 0.0 \
     --config configs/agnews_full.yaml \
     --mapper-type unconstrained \
     --task both \
@@ -335,9 +334,9 @@ stage_rate_distortion() {
     --budgets 2 4 8 16 \
     --methods color_vq gzip pq \
     --with-accuracy \
-    --distance jensen_shannon wasserstein sliced \
+    --distance jensen_shannon wasserstein \
     --seeds 42 43 44 \
-    --max-samples 200 \
+    --max-samples 1000 \
     --config configs/base.yaml \
     --output-path reports/rate_distortion.md \
     --figure-path reports/figures/rate_distortion.png
@@ -353,7 +352,7 @@ stage_structure_objective() {
     --downstream-controls committed \
     --downstream-seeds 42 43 44 \
     --budget 4000 \
-    --distance sliced \
+    --distance wasserstein \
     --config configs/agnews_run.yaml \
     --codebook-path "${AGNEWS_CODEBOOK}" \
     --committed-model-path "${AGNEWS_MODEL}" \
@@ -370,9 +369,9 @@ stage_compass() {
     --model-path "${STRUCTURED_MODEL}" \
     --codebook-name "${AGNEWS_CODEBOOK}" \
     --mapper structured \
-    --metric sliced \
+    --metric exact \
     --min-beat-chars 200 \
-    --drift-threshold 36.5
+    --drift-threshold 48.2
 }
 
 stage_grounding() {
@@ -382,7 +381,7 @@ stage_grounding() {
     --model-path "${AGNEWS_MODEL}" \
     --codebook-name "${AGNEWS_CODEBOOK}" \
     --mapper plain \
-    --metric sliced \
+    --metric exact \
     --threshold 25.0
 }
 

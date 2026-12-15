@@ -8,7 +8,6 @@ from colors_of_meaning.application.use_case.evaluate_use_case import EvaluateUse
 from colors_of_meaning.application.use_case.retrieval_evaluate_use_case import (
     RetrievalEvaluateUseCase,
 )
-from colors_of_meaning.domain.model.distance_fidelity import DistanceFidelity
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 
 logger = logging.getLogger(__name__)
@@ -20,7 +19,6 @@ class EvaluationCell:
     method: str
     distance: str
     budget: Optional[int]
-    requires_fidelity: bool
     bits_per_token: Optional[float] = None
     supports_retrieval: bool = False
 
@@ -32,24 +30,6 @@ class EvaluatedCell:
     seconds: float
     retrieval: Optional[EvaluationResult] = None
     retrieval_skip_reason: Optional[str] = None
-
-
-class UnfaithfulProxyError(RuntimeError):
-    def __init__(self, fidelity: DistanceFidelity) -> None:
-        super().__init__(
-            "Refusing to report scaled proxy results: distance proxy is unfaithful "
-            f"({'; '.join(_unfaithful_reasons(fidelity))})"
-        )
-        self.fidelity = fidelity
-
-
-def _unfaithful_reasons(fidelity: DistanceFidelity) -> List[str]:
-    reasons = []
-    if fidelity.spearman < fidelity.threshold_spearman:
-        reasons.append(f"spearman={fidelity.spearman:.4f} < {fidelity.threshold_spearman}")
-    if fidelity.accuracy_delta > fidelity.max_accuracy_delta:
-        reasons.append(f"accuracy_delta={fidelity.accuracy_delta:.4f} > {fidelity.max_accuracy_delta}")
-    return reasons
 
 
 EvaluateUseCaseFactory = Callable[[EvaluationCell], EvaluateUseCase]
@@ -69,13 +49,8 @@ class EvaluationSuiteUseCase:
         self._clock = clock
         self._retrieval_use_case_factory = retrieval_use_case_factory
 
-    def execute(self, cells: Sequence[EvaluationCell], fidelity: DistanceFidelity) -> List[EvaluatedCell]:
-        self._reject_unfaithful_scaled_cells(cells, fidelity)
+    def execute(self, cells: Sequence[EvaluationCell]) -> List[EvaluatedCell]:
         return [self._evaluate_cell(cell) for cell in cells]
-
-    def _reject_unfaithful_scaled_cells(self, cells: Sequence[EvaluationCell], fidelity: DistanceFidelity) -> None:
-        if not fidelity.is_faithful and any(cell.requires_fidelity for cell in cells):
-            raise UnfaithfulProxyError(fidelity)
 
     def _evaluate_cell(self, cell: EvaluationCell) -> EvaluatedCell:
         evaluate_use_case = self._evaluate_use_case_factory(cell)

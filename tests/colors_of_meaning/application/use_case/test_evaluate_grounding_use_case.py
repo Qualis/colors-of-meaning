@@ -13,11 +13,11 @@ from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import (
     StructuredPyTorchColorMapper,
+)
+from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
+    WassersteinDistanceCalculator,
 )
 
 
@@ -111,17 +111,15 @@ def _seeded_grounding_setup() -> EncodeDocumentUseCase:
     return EncodeDocumentUseCase(QuantizedColorMapper(mapper, codebook))
 
 
-def _seeded_distance() -> SlicedWassersteinDistanceCalculator:
-    return SlicedWassersteinDistanceCalculator(
-        codebook=ColorCodebook.create_uniform_grid(bins_per_dimension=4), seed=42
-    )
+def _exact_distance() -> WassersteinDistanceCalculator:
+    return WassersteinDistanceCalculator(codebook=ColorCodebook.create_uniform_grid(bins_per_dimension=4))
 
 
 def _grounding_divergences() -> List[float]:
     embedder = _KeyedEmbedder()
     encode_use_case = _seeded_grounding_setup()
     context = _encoded(embedder, encode_use_case, "grounded")
-    use_case = EvaluateGroundingUseCase(_seeded_distance())
+    use_case = EvaluateGroundingUseCase(_exact_distance())
     grounded = use_case.execute_against_contexts(_encoded(embedder, encode_use_case, "grounded"), [context], 100.0)
     off_topic = use_case.execute_against_contexts(_encoded(embedder, encode_use_case, "off_topic"), [context], 100.0)
     return [grounded.divergence, off_topic.divergence]

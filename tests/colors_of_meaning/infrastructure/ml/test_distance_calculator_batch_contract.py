@@ -12,9 +12,6 @@ from colors_of_meaning.infrastructure.ml.cosine_histogram_distance_calculator im
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
     JensenShannonDistanceCalculator,
 )
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
     WassersteinDistanceCalculator,
 )
@@ -27,7 +24,6 @@ def _calculators() -> List[DistanceCalculator]:
         JensenShannonDistanceCalculator(smoothing_epsilon=1e-8),
         CosineHistogramDistanceCalculator(smoothing_epsilon=1e-8),
         WassersteinDistanceCalculator(codebook=CODEBOOK),
-        SlicedWassersteinDistanceCalculator(codebook=CODEBOOK, n_projections=8, seed=1),
     ]
 
 

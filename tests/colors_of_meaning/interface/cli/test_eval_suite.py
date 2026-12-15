@@ -3,15 +3,12 @@ from pathlib import Path
 from typing import List
 from unittest.mock import Mock, patch
 
-import numpy as np
 import pytest
 
 from colors_of_meaning.application.use_case.evaluation_suite_use_case import (
     EvaluatedCell,
     EvaluationCell,
-    UnfaithfulProxyError,
 )
-from colors_of_meaning.domain.model.distance_fidelity import DistanceFidelity
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.interface.cli.eval_suite import (
     EvalSuiteArgs,
@@ -24,34 +21,23 @@ from colors_of_meaning.interface.cli.eval_suite import (
     _build_retrieval_factory_when_requested,
     _build_retrieval_use_case_factory,
     _build_retriever,
-    _encode_documents,
-    _fidelity_rows,
     _print_table,
     _provenance_line,
     _reproduce_command,
     _result_row,
     _result_rows,
     _results_note,
-    _run_fidelity_gate,
     _setup_dataset,
     _write_report,
 )
-
-
-def _fidelity(is_faithful: bool = True) -> DistanceFidelity:
-    spearman = 0.99 if is_faithful else 0.10
-    return DistanceFidelity(
-        spearman=spearman, accuracy_delta=0.3, pair_count=1500, threshold_spearman=0.95, max_accuracy_delta=1.0
-    )
 
 
 def _evaluated_cell(dataset: str = "ag_news", budget=4000, bits_per_token=12.0) -> EvaluatedCell:
     cell = EvaluationCell(
         dataset=dataset,
         method="color",
-        distance="sliced",
+        distance="wasserstein",
         budget=budget,
-        requires_fidelity=True,
         bits_per_token=bits_per_token,
     )
     result = EvaluationResult(accuracy=0.83, macro_f1=0.82, recall_at_k={}, mrr=0.7)
@@ -59,7 +45,12 @@ def _evaluated_cell(dataset: str = "ag_news", budget=4000, bits_per_token=12.0) 
 
 
 def _method_cell(method: str) -> EvaluationCell:
-    return EvaluationCell(dataset="ag_news", method=method, distance="sliced", budget=4000, requires_fidelity=False)
+    return EvaluationCell(dataset="ag_news", method=method, distance="wasserstein", budget=4000)
+
+
+def _evaluated_method_cell(method: str) -> EvaluatedCell:
+    result = EvaluationResult(accuracy=0.82, macro_f1=0.81, recall_at_k={}, mrr=0.0)
+    return EvaluatedCell(cell=_method_cell(method), result=result, seconds=5.0)
 
 
 def _retrieval_evaluated_cell(method: str = "color", mrr: float = 0.9, recall=None) -> EvaluatedCell:
@@ -67,9 +58,8 @@ def _retrieval_evaluated_cell(method: str = "color", mrr: float = 0.9, recall=No
     cell = EvaluationCell(
         dataset="ag_news",
         method=method,
-        distance="sliced",
+        distance="wasserstein",
         budget=4000,
-        requires_fidelity=method == "color",
         bits_per_token=12.0,
         supports_retrieval=True,
     )
@@ -82,9 +72,8 @@ def _tfidf_skipped_cell() -> EvaluatedCell:
     cell = EvaluationCell(
         dataset="ag_news",
         method="tfidf",
-        distance="sliced",
+        distance="wasserstein",
         budget=4000,
-        requires_fidelity=False,
         bits_per_token=None,
         supports_retrieval=False,
     )
@@ -101,17 +90,28 @@ def _printed_lines(print_mock: Mock) -> List[str]:
     return [str(call.args[0]) for call in print_mock.call_args_list if call.args]
 
 
+def _written_report_lines(tmp_path: Path, args: EvalSuiteArgs) -> List[str]:
+    output_path = tmp_path / "eval_results.md"
+    _write_report(str(output_path), [_evaluated_method_cell(method) for method in args.methods], args)
+    return output_path.read_text(encoding="utf-8").splitlines()
+
+
+def _first_heading_after(lines: List[str], marker: str) -> str:
+    start = lines.index(marker) + 1
+    return next(line for line in lines[start:] if line.startswith("## "))
+
+
+def _ranking_statements(lines: List[str]) -> List[str]:
+    header = lines[: lines.index(_provenance_line())]
+    return [line for line in header if "re-ranked" in line]
+
+
+class TestEvalSuiteArgs:
+    def test_should_default_distance_to_wasserstein_when_no_distance_is_given(self) -> None:
+        assert EvalSuiteArgs().distance == "wasserstein"
+
+
 class TestEvalSuiteHelpers:
-    def test_should_mark_cells_requiring_fidelity_when_distance_is_sliced(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news", "imdb"], methods=["color"], distance="sliced"))
-
-        assert all(cell.requires_fidelity for cell in cells)
-
-    def test_should_not_require_fidelity_when_distance_is_exact(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["color"], distance="wasserstein"))
-
-        assert cells[0].requires_fidelity is False
-
     def test_should_build_one_cell_per_dataset(self) -> None:
         cells = _build_cells(EvalSuiteArgs(datasets=["ag_news", "imdb", "newsgroups"], methods=["color"]))
 
@@ -145,11 +145,6 @@ class TestEvalSuiteHelpers:
         cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["color", "tfidf", "hnsw"], budget=4000))
 
         assert {cell.budget for cell in cells} == {4000}
-
-    def test_should_require_fidelity_only_for_color_cells_under_sliced(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["color", "tfidf", "hnsw"], distance="sliced"))
-
-        assert [cell.method for cell in cells if cell.requires_fidelity] == ["color"]
 
     def test_should_assign_twelve_bits_per_token_to_color(self) -> None:
         cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["color"]))
@@ -223,7 +218,7 @@ class TestEvalSuiteHelpers:
                 patch("colors_of_meaning.interface.cli.eval_suite.ColorHistogramRetriever")
             )
 
-            retriever = _build_color_retriever(Mock(), Mock(), Mock(), Mock(), "sliced")
+            retriever = _build_color_retriever(Mock(), Mock(), Mock(), Mock(), "wasserstein")
 
         assert retriever is retriever_class.return_value
 
@@ -266,17 +261,6 @@ class TestEvalSuiteHelpers:
 
         assert adapter is adapter_class.return_value
 
-    def test_should_encode_one_document_per_sample(self) -> None:
-        embedding_adapter = Mock()
-        embedding_adapter.encode_document_sentences.return_value = np.zeros((1, 3), dtype=np.float32)
-        encode_use_case = Mock()
-        encode_use_case.execute.return_value = Mock()
-        samples = [Mock(text="a."), Mock(text="b."), Mock(text="c.")]
-
-        documents = _encode_documents(embedding_adapter, encode_use_case, samples)
-
-        assert len(documents) == 3
-
     def test_should_build_color_histogram_classifier(self) -> None:
         with ExitStack() as stack:
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.QuantizedColorMapper"))
@@ -286,7 +270,7 @@ class TestEvalSuiteHelpers:
                 patch("colors_of_meaning.interface.cli.eval_suite.ColorHistogramClassifier")
             )
 
-            classifier = _build_color_classifier(Mock(), Mock(), Mock(), Mock(), "sliced", 5)
+            classifier = _build_color_classifier(Mock(), Mock(), Mock(), Mock(), "wasserstein", 5)
 
         assert classifier is classifier_class.return_value
 
@@ -303,45 +287,50 @@ class TestEvalSuiteHelpers:
         assert use_case is use_case_class.return_value
 
 
-class TestEvalSuiteFidelityGate:
-    def test_should_return_fidelity_from_gate_use_case(self) -> None:
-        with ExitStack() as stack:
-            dataset = Mock()
-            dataset.get_samples.return_value = [Mock(text="a."), Mock(text="b.")]
-            stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval_suite._setup_dataset")
-            ).return_value = dataset
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.QuantizedColorMapper"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.EncodeDocumentUseCase"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._encode_documents")).return_value = [
-                Mock(),
-                Mock(),
-            ]
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SlicedWassersteinDistanceCalculator"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.WassersteinDistanceCalculator"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SpearmanRankCorrelationCalculator"))
-            gate_class = stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval_suite.EvaluateDistanceFidelityUseCase")
-            )
-            gate_class.return_value.execute.return_value = _fidelity()
-            config = Mock()
-            config.training.seed = 42
-
-            fidelity = _run_fidelity_gate(EvalSuiteArgs(), config, Mock(), Mock(), Mock())
-
-        assert fidelity.is_faithful is True
-
-
 class TestEvalSuiteReporting:
-    def test_should_mark_fidelity_yes_when_faithful(self) -> None:
-        rows = _fidelity_rows(_fidelity(is_faithful=True))
+    def test_should_follow_provenance_with_results_when_writing_the_suite_report(self, tmp_path: Path) -> None:
+        lines = _written_report_lines(tmp_path, EvalSuiteArgs())
 
-        assert rows[-1].endswith("| yes |")
+        assert _first_heading_after(lines, _provenance_line()) == "## Results"
 
-    def test_should_mark_fidelity_no_when_unfaithful(self) -> None:
-        rows = _fidelity_rows(_fidelity(is_faithful=False))
+    def test_should_emit_only_run_flags_when_building_the_reproduce_command(self) -> None:
+        command = _reproduce_command(
+            EvalSuiteArgs(
+                datasets=["ag_news", "imdb"], methods=["color", "tfidf"], distance="wasserstein", budgets=[4000, 600]
+            )
+        )
 
-        assert rows[-1].endswith("| no |")
+        assert command == (
+            "tox -e eval_suite -- --datasets ag_news imdb --methods color tfidf --distance wasserstein "
+            "--budgets 4000 600 --config configs/agnews_full.yaml --mapper-type unconstrained"
+        )
+
+    @pytest.mark.parametrize("method", ["tfidf", "hnsw"])
+    def test_should_report_no_distance_when_method_is_not_color(self, method: str) -> None:
+        row = _result_row(_evaluated_method_cell(method))
+
+        assert f"| ag_news | {method} | n/a |" in row
+
+    def test_should_name_jensen_shannon_in_the_header_when_suite_ranks_by_jensen_shannon(self, tmp_path: Path) -> None:
+        lines = _written_report_lines(tmp_path, EvalSuiteArgs(distance="jensen_shannon"))
+
+        assert _ranking_statements(lines) == ["Color rows are re-ranked by jensen_shannon distance."]
+
+    def test_should_name_exact_earth_mover_distance_in_the_header_when_suite_ranks_by_wasserstein(
+        self, tmp_path: Path
+    ) -> None:
+        lines = _written_report_lines(tmp_path, EvalSuiteArgs(distance="wasserstein"))
+
+        assert _ranking_statements(lines) == [
+            "Color rows are re-ranked by exact Earth-Mover distance over the colors each document uses."
+        ]
+
+    def test_should_name_no_ranking_distance_in_the_header_when_suite_runs_no_color_method(
+        self, tmp_path: Path
+    ) -> None:
+        lines = _written_report_lines(tmp_path, EvalSuiteArgs(methods=["tfidf", "hnsw"], distance="wasserstein"))
+
+        assert _ranking_statements(lines) == []
 
     def test_should_format_budget_as_full_when_cell_budget_is_none(self) -> None:
         row = _result_row(_evaluated_cell(budget=None))
@@ -369,19 +358,17 @@ class TestEvalSuiteReporting:
     def test_should_write_a_result_row_per_cell(self, tmp_path: Path) -> None:
         output_path = tmp_path / "eval_results.md"
 
-        _write_report(
-            str(output_path), _fidelity(), [_evaluated_cell("ag_news"), _evaluated_cell("imdb")], EvalSuiteArgs()
-        )
+        _write_report(str(output_path), [_evaluated_cell("ag_news"), _evaluated_cell("imdb")], EvalSuiteArgs())
 
         rendered = output_path.read_text()
-        rows_present = [name for name in ("ag_news", "imdb") if f"| {name} | color | sliced |" in rendered]
+        rows_present = [name for name in ("ag_news", "imdb") if f"| {name} | color | wasserstein |" in rendered]
         assert rows_present == ["ag_news", "imdb"]
 
     def test_should_print_result_rows(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_table(_fidelity(), [_evaluated_cell("ag_news")])
+            _print_table([_evaluated_cell("ag_news")])
 
-        assert any(line.startswith("| ag_news | color | sliced |") for line in _printed_lines(print_mock))
+        assert any(line.startswith("| ag_news | color | wasserstein |") for line in _printed_lines(print_mock))
 
     def test_should_not_surface_a_constant_mrr_column_in_results(self) -> None:
         header = _result_rows([_evaluated_cell("ag_news")])[0]
@@ -435,7 +422,7 @@ class TestEvalSuiteReporting:
         assert "--task" not in command
 
 
-def _run_main(tmp_path: Path, fidelity: DistanceFidelity, evaluated: List[EvaluatedCell]) -> Path:
+def _run_main(tmp_path: Path, evaluated: List[EvaluatedCell]) -> Path:
     output_path = tmp_path / "eval_results.md"
     args = EvalSuiteArgs(datasets=["ag_news"], output_path=str(output_path))
     with ExitStack() as stack:
@@ -447,9 +434,6 @@ def _run_main(tmp_path: Path, fidelity: DistanceFidelity, evaluated: List[Evalua
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SentenceEmbeddingAdapter"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_color_mapper"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.load_codebook"))
-        stack.enter_context(
-            patch("colors_of_meaning.interface.cli.eval_suite._run_fidelity_gate")
-        ).return_value = fidelity
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._build_evaluate_use_case_factory"))
         suite_class = stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.EvaluationSuiteUseCase"))
         suite_class.return_value.execute.return_value = evaluated
@@ -459,15 +443,15 @@ def _run_main(tmp_path: Path, fidelity: DistanceFidelity, evaluated: List[Evalua
 
 
 class TestEvalSuiteMain:
-    def test_should_write_report_when_proxy_is_faithful(self, tmp_path: Path) -> None:
-        output_path = _run_main(tmp_path, _fidelity(is_faithful=True), [_evaluated_cell("ag_news")])
+    def test_should_write_report_when_cells_are_evaluated(self, tmp_path: Path) -> None:
+        output_path = _run_main(tmp_path, [_evaluated_cell("ag_news")])
 
         assert output_path.exists()
 
     def test_should_write_evaluated_cell_into_report(self, tmp_path: Path) -> None:
-        output_path = _run_main(tmp_path, _fidelity(is_faithful=True), [_evaluated_cell("ag_news")])
+        output_path = _run_main(tmp_path, [_evaluated_cell("ag_news")])
 
-        assert "| ag_news | color | sliced |" in output_path.read_text()
+        assert "| ag_news | color | wasserstein |" in output_path.read_text()
 
     def test_should_pass_a_retrieval_factory_to_the_suite_when_task_is_both(self, tmp_path: Path) -> None:
         output_path = tmp_path / "eval_results.md"
@@ -481,9 +465,6 @@ class TestEvalSuiteMain:
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SentenceEmbeddingAdapter"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_color_mapper"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.load_codebook"))
-            stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval_suite._run_fidelity_gate")
-            ).return_value = _fidelity(is_faithful=True)
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._build_evaluate_use_case_factory"))
             suite_class = stack.enter_context(
                 patch("colors_of_meaning.interface.cli.eval_suite.EvaluationSuiteUseCase")
@@ -493,30 +474,3 @@ class TestEvalSuiteMain:
             main(args)
 
         assert suite_class.call_args.kwargs["retrieval_use_case_factory"] is not None
-
-    def test_should_propagate_unfaithful_proxy_error_without_writing_report(self, tmp_path: Path) -> None:
-        output_path = tmp_path / "eval_results.md"
-        args = EvalSuiteArgs(datasets=["ag_news"], output_path=str(output_path))
-        with ExitStack() as stack:
-            config = Mock()
-            config.training.seed = 42
-            stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval_suite.SynestheticConfig")
-            ).from_yaml.return_value = config
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SentenceEmbeddingAdapter"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_color_mapper"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.load_codebook"))
-            stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval_suite._run_fidelity_gate")
-            ).return_value = _fidelity(is_faithful=False)
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._build_evaluate_use_case_factory"))
-            suite_class = stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval_suite.EvaluationSuiteUseCase")
-            )
-            suite_class.return_value.execute.side_effect = UnfaithfulProxyError(_fidelity(is_faithful=False))
-            stack.enter_context(patch("builtins.print"))
-
-            with pytest.raises(UnfaithfulProxyError):
-                main(args)
-
-        assert not output_path.exists()

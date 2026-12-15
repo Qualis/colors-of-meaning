@@ -115,6 +115,11 @@ def _stash_checkpoint(train_use_case: Mock) -> float:
     return 0.0
 
 
+class TestCompareObjectivesArgs:
+    def test_should_default_distance_to_wasserstein_when_no_distance_is_given(self) -> None:
+        assert CompareObjectivesArgs().distance == "wasserstein"
+
+
 class TestArmRegistry:
     def test_should_resolve_the_named_objective_for_an_objective_arm(self) -> None:
         assert _arm_objective("margin_ranking") is margin_ranking

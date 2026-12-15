@@ -128,18 +128,18 @@ Evaluate one dataset and method, for classification or retrieval.
 
 ```bash
 tox -e eval -- --dataset ag_news --method tfidf
-tox -e eval -- --dataset ag_news --method color --task retrieval --k-values 1 5 10 --config configs/agnews_run.yaml
+tox -e eval -- --dataset ag_news --method color --task retrieval --k-values 1 5 10 --config configs/agnews_run.yaml --max-samples 4000
 tox -e eval -- --dataset newsgroups --method hnsw --k-neighbors 10
 ```
 
 - `--dataset` (`ag_news`) — `ag_news`, `imdb`, `newsgroups`
 - `--method` (`color`) — `color`, `tfidf`, `hnsw`
 - `--task` (`classification`) — or `retrieval`
-- `--distance` (`wasserstein`) — `wasserstein`, `sliced`, `sinkhorn`, `jensen_shannon`
+- `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`
 - `--k-neighbors` (`5`), `--k-values` (`1 5 10`) — neighbours for k-NN, cut-offs for recall@k and
   NDCG@k
-- `--max-samples`, `--mapper-type` (`unconstrained`), `--model-path`, `--codebook-path`
-  (`codebook_4096`)
+- `--max-samples` (the configured `dataset.max_samples`), `--mapper-type` (`unconstrained`),
+  `--model-path`, `--codebook-path` (`codebook_4096`)
 - the authored-corpus source flags listed under `train`
 
 Retrieval metrics are label-based: relevance is a shared class label, recall@k is "a same-class
@@ -149,22 +149,22 @@ a reason, under `--task retrieval`.
 
 ### `eval_suite`
 
-Run the fidelity gate, then evaluate every (dataset, method, budget) cell and write
-`reports/eval_results.md`. The gate compares the fast proxy against exact Earth-Mover distance on
-held-out pairs and fails the run unless the rank correlation and accuracy delta stay inside their
-thresholds.
+Evaluate every (dataset, method, budget) cell and write `reports/eval_results.md`. Color rows are
+re-ranked by the chosen histogram distance; under the default `wasserstein`, with
+`distance.sinkhorn_reg` left null in the config, that is exact Earth-Mover distance over the colors
+each document uses. TF-IDF and HNSW rows use no histogram distance, so their distance column reads
+`n/a`.
 
 ```bash
-tox -e eval_suite -- --datasets ag_news imdb newsgroups --distance sliced \
-  --budgets 4000 600 600 --config configs/agnews_full.yaml --mapper-type unconstrained
+tox -e eval_suite -- --datasets ag_news imdb newsgroups \
+  --budgets 4000 600 600 --config configs/agnews_full.yaml --mapper-type unconstrained --task both
 ```
 
 - `--datasets` (`ag_news imdb newsgroups`), `--methods` (`color tfidf hnsw`)
 - `--budget` (`4000`) — uniform sample budget; `--budgets` sets one per dataset instead
 - `--task` (`classification`) — or `both`, which adds in-suite retrieval metrics
-- `--distance` (`sliced`), `--k-values` (`1 5 10`), `--k-neighbors` (`5`)
-- `--threshold-spearman` (`0.95`), `--max-accuracy-delta` (`1.0`) — the gate's bounds
-- `--fidelity-dataset` (`ag_news`), `--fidelity-samples` (`1000`), `--fidelity-pairs` (`1500`)
+- `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`
+- `--k-values` (`1 5 10`), `--k-neighbors` (`5`)
 - `--output-path` (`reports/eval_results.md`)
 
 ### `ablate`
@@ -191,14 +191,15 @@ gzip and PQ — and optionally downstream accuracy at each budget.
 
 ```bash
 tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq \
-  --with-accuracy --distance jensen_shannon --max-samples 200 --config configs/base.yaml
+  --with-accuracy --distance jensen_shannon wasserstein --seeds 42 43 44 --max-samples 1000 \
+  --config configs/base.yaml
 tox -e rate_distortion -- --source documents --documents-dir ./documents --with-accuracy
 ```
 
 - `--budgets` (`2 4 8 16`) — bins per dimension, not bits
 - `--methods` (`color_vq gzip pq`), `--with-accuracy` (off), `--distance` (`wasserstein`;
-  repeatable, one of `wasserstein`, `sliced`, `jensen_shannon`), `--seeds` (the configured seed),
-  `--k-neighbors` (`5`), `--max-samples` (`400`)
+  repeatable, one of `wasserstein`, `jensen_shannon`), `--seeds` (the configured seed),
+  `--k-neighbors` (`5`), `--max-samples` (`1000`)
 - `--output-path` (`reports/rate_distortion.md`), `--figure-path`
   (`reports/figures/rate_distortion.png`)
 - the authored-corpus source flags listed under `train`
@@ -211,6 +212,10 @@ first (distance, seed) pair produces the primary tables and the figure; the late
 colour codec alone. A single (distance, seed) cell writes no diagnosis, because one metric cannot
 attribute the shape of the curve.
 
+The first command uses the settings `./bin/generate` uses, so it rewrites the committed
+`reports/rate_distortion.md` and its figure. The second writes to the same default paths; pass
+`--output-path` and `--figure-path` to keep it from replacing them.
+
 ### `compare_objectives`
 
 Train the projector under each candidate structure objective and score every arm on the held-out
@@ -222,14 +227,15 @@ projector is replaced.
 ```bash
 tox -e compare_objectives -- --dataset ag_news --arms cosine_centred delta_e_correlation \
   margin_ranking --controls noise pca3 unconstrained_head unconstrained_head_preclamp committed \
-  --seeds 42 43 44 45 46 47 48 49 --downstream-top-k 2 --downstream-controls committed --budget 4000
+  --seeds 42 43 44 45 46 47 48 49 --downstream-top-k 2 --downstream-controls committed --budget 4000 \
+  --config configs/agnews_run.yaml
 ```
 
 - `--arms` (`cosine_centred delta_e_correlation margin_ranking`), `--controls` (`noise pca3
   unconstrained_head unconstrained_head_preclamp committed`), `--seeds` (`42`–`49`) — the
   `committed` control reads the shipped projector off disk and scores it on the same held-out slice
 - `--downstream-arms` (empty), `--downstream-top-k` (`2`), `--downstream-controls` (`committed`),
-  `--downstream-seeds` (`42 43 44`), `--budget` (`4000`), `--distance` (`sliced`), `--k-neighbors` (`5`),
+  `--downstream-seeds` (`42 43 44`), `--budget` (`4000`), `--distance` (`wasserstein`), `--k-neighbors` (`5`),
   `--k-values` (`1 5 10`) — the nominated arms are the baseline plus the strongest challengers, and every
   listed control is measured downstream too, so the decision can be read against the shipped artifact
 - `--train-samples` (the configured `dataset.max_samples`), `--selection-samples` (`256`),
@@ -240,6 +246,10 @@ tox -e compare_objectives -- --dataset ag_news --arms cosine_centred delta_e_cor
   (`artifacts/models/projector.pth`)
 - `--output-path` (`reports/structure_objective.md`), `--figure-path`
   (`reports/figures/structure_objective.png`)
+
+The command uses the settings `./bin/generate` uses, so it rewrites the committed
+`reports/structure_objective.md` and its figure. Without `--config configs/agnews_run.yaml` it falls
+back to `configs/base.yaml` and trains on 12,000 samples instead of 400.
 
 ### `interpretability`
 
@@ -416,15 +426,19 @@ threshold are flagged. Never calls an external service.
 ```bash
 tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml \
   --model-path artifacts/models/structured_projector.pth --codebook-name codebook_4096 \
-  --mapper structured --metric sliced --min-beat-chars 200 --drift-threshold 36.5
+  --mapper structured --metric exact --min-beat-chars 200 --drift-threshold 48.2
 ```
 
 - `--outline` (`outlines/sample_story.md`), `--min-beat-chars` (`200`)
-- `--mapper` (`structured`) — or `plain`; `--metric` (`sliced`) — `sliced`, `jensen_shannon`,
-  `exact`
-- `--drift-threshold` (`25.0`) — metric- and corpus-dependent; the committed sample uses `36.5`
+- `--mapper` (`structured`) — or `plain`; `--metric` (`exact`) — or `jensen_shannon`
+- `--drift-threshold` (`25.0`) — metric- and corpus-dependent; the `25.0` default is uncalibrated
 - `--output-path` (`reports/story_compass.md`), `--figure-path`
   (`reports/figures/story_compass.png`)
+
+A threshold holds only for the metric and outline it was calibrated on. The committed sample's
+`48.2` is a demo calibration, not a constant: it is the midpoint between the off-key beat's
+coherence and the highest in-topic coherence under the shipped `exact` metric. Recalibrate it with
+the same rule when the metric or the outline changes.
 
 ### `grounding`
 
@@ -436,11 +450,12 @@ never a mean of Lab colors, which would cancel chroma. Never calls an external s
 ```bash
 tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml \
   --model-path artifacts/models/projector.pth --codebook-name codebook_4096 \
-  --mapper plain --metric sliced --threshold 25
+  --mapper plain --metric exact --threshold 25
 ```
 
 - `--sample` (`samples/rag_grounding.yaml`) — question, retrieved passages, and candidate answers
-- `--threshold` (`25.0`), `--mapper` (`plain`), `--metric` (`sliced`)
+- `--threshold` (`25.0`) — metric- and corpus-dependent; the `25.0` default is uncalibrated
+- `--mapper` (`plain`), `--metric` (`exact`) — or `jensen_shannon`
 - `--output-path` (`reports/grounding_audit.md`)
 
 A large divergence means the answer is topically unsupported by the retrieved passages. A small
@@ -467,9 +482,9 @@ tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends
 
 - `--summary`, or `--summary-file` to read it from disk
 - `--num-beats` (`8`), `--words-per-beat` (`400`), `--tone` (empty)
-- `--retry-budget` (`2`), `--drift-threshold` (`25.0`)
+- `--retry-budget` (`2`), `--drift-threshold` (`25.0`) — uncalibrated, as under `compass`
 - `--model` (`claude-opus-4-8`), `--effort` (`high`)
-- `--mapper` (`structured`), `--metric` (`sliced`)
+- `--mapper` (`structured`), `--metric` (`exact`) — or `jensen_shannon`
 - `--output-dir` (`reports/book`), `--figure-path` (`reports/figures/story_book.png`)
 
 Chapters are written to `reports/book/NN_<title>.md` and the compass audit to

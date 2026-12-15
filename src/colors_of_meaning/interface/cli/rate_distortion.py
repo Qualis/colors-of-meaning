@@ -61,9 +61,6 @@ from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator impo
 from colors_of_meaning.infrastructure.ml.pq_compression_baseline import (
     PQCompressionBaseline,
 )
-from colors_of_meaning.infrastructure.ml.sliced_wasserstein_distance_calculator import (
-    SlicedWassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
     WassersteinDistanceCalculator,
 )
@@ -79,7 +76,7 @@ GZIP = "gzip"
 PQ = "pq"
 DEFAULT_BUDGETS = [2, 4, 8, 16]
 DEFAULT_METHODS = [COLOR_VQ, GZIP, PQ]
-RateDistortionDistance = Literal["wasserstein", "sliced", "jensen_shannon"]
+RateDistortionDistance = Literal["wasserstein", "jensen_shannon"]
 DEFAULT_DISTANCES: List[RateDistortionDistance] = ["wasserstein"]
 NO_INVERSION_SUMMARY = (
     "No distance inverts: accuracy is highest at the widest budget, so the earlier inversion was a metric artifact."
@@ -129,7 +126,7 @@ class RateDistortionArgs:
     seeds: Optional[List[int]] = None
     k_neighbors: int = 5
     with_accuracy: bool = False
-    max_samples: Optional[int] = 400
+    max_samples: Optional[int] = 1000
     output_path: str = "reports/rate_distortion.md"
     figure_path: str = "reports/figures/rate_distortion.png"
 
@@ -161,8 +158,6 @@ def _create_distance_calculator(
 ) -> DistanceCalculator:
     if distance == "wasserstein":
         return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg)
-    if distance == "sliced":
-        return SlicedWassersteinDistanceCalculator(codebook=codebook, seed=config.training.seed)
     if distance == "jensen_shannon":
         return JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
     raise ValueError(f"Unknown distance: {distance}")
