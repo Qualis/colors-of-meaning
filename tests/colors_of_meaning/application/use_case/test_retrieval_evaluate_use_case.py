@@ -1,9 +1,11 @@
+import itertools
 from typing import Dict, List, Tuple
 
 import pytest
 from unittest.mock import Mock
 
 from colors_of_meaning.application.use_case.retrieval_evaluate_use_case import RetrievalEvaluateUseCase
+from colors_of_meaning.domain.model.chance_floor import ChanceFloor
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.service.retriever import Retriever
@@ -34,6 +36,54 @@ def _dataset_repository(train: List[EvaluationSample], test: List[EvaluationSamp
     repository = Mock()
     repository.get_samples.side_effect = [train, test]
     return repository
+
+
+CHANCE_REFERENCES = [_sample(f"ref-{index}", label, "train") for index, label in enumerate([0, 0, 1, 1, 2])]
+CHANCE_QUERIES = [_sample(f"query-{index}", label, "test") for index, label in enumerate([0, 0, 1, 2])]
+CHANCE_K_VALUES = [1, 3]
+
+
+def _evaluation_under_ordering(ordering: Tuple[EvaluationSample, ...]) -> EvaluationResult:
+    ranked = [(sample, float(rank)) for rank, sample in enumerate(ordering)]
+    retriever = _StubRetriever({query.text: ranked for query in CHANCE_QUERIES})
+    use_case = RetrievalEvaluateUseCase(
+        retriever,
+        SklearnMetricsCalculator(),
+        _dataset_repository(CHANCE_REFERENCES, CHANCE_QUERIES),
+        CHANCE_K_VALUES,
+    )
+    return use_case.execute().result
+
+
+def _evaluations_over_every_ordering() -> List[EvaluationResult]:
+    return [_evaluation_under_ordering(ordering) for ordering in itertools.permutations(CHANCE_REFERENCES)]
+
+
+def _chance_floor() -> ChanceFloor:
+    return ChanceFloor.from_labels(
+        [sample.label for sample in CHANCE_REFERENCES],
+        [sample.label for sample in CHANCE_QUERIES],
+        CHANCE_K_VALUES,
+    )
+
+
+class TestChanceFloorAgainstTheReportedMetric:
+    def test_should_equal_the_mean_reported_mrr_when_every_reference_ordering_is_scored(self) -> None:
+        evaluations = _evaluations_over_every_ordering()
+        mean_mrr = sum(evaluation.mrr for evaluation in evaluations) / len(evaluations)
+
+        assert abs(mean_mrr - _chance_floor().mrr) < 1e-12
+
+    def test_should_equal_the_mean_reported_recall_when_every_reference_ordering_is_scored(self) -> None:
+        evaluations = _evaluations_over_every_ordering()
+        floor = _chance_floor()
+
+        errors = [
+            abs(sum(evaluation.recall_at_k[k] for evaluation in evaluations) / len(evaluations) - floor.recall_at_k[k])
+            for k in CHANCE_K_VALUES
+        ]
+
+        assert max(errors) < 1e-12
 
 
 class TestRetrievalEvaluateUseCase:

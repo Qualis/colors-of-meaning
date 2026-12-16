@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from unittest.mock import Mock, patch
 
 from colors_of_meaning.infrastructure.evaluation.color_histogram_retrieval_core import (
@@ -72,3 +73,36 @@ class TestColorHistogramRetrievalCore:
         core = _core()
 
         assert core.rank(_query(), k=0, document_id="query") == []
+
+
+def _documents_of_unequal_code_counts(bins: int) -> list:
+    histogram = np.full(bins, 1.0 / bins)
+    return [
+        ColoredDocument(histogram=histogram, color_sequence=[5]),
+        ColoredDocument(histogram=histogram, color_sequence=[1, 2, 3]),
+        ColoredDocument(histogram=histogram, color_sequence=[7]),
+        ColoredDocument(histogram=histogram, color_sequence=[4, 4, 9, 9, 1]),
+    ]
+
+
+def _core_of_unequal_code_count_documents() -> ColorHistogramRetrievalCore:
+    embedding_adapter = Mock()
+    embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
+    encode_use_case = Mock()
+    encode_use_case.execute.side_effect = _documents_of_unequal_code_counts(64)
+    return ColorHistogramRetrievalCore(embedding_adapter, encode_use_case, Mock(), num_candidates=100)
+
+
+class TestColorHistogramRetrievalCoreRepresentationSize:
+    @patch("hnswlib.Index")
+    def test_should_report_bits_per_code_times_mean_codes_per_document_when_fitted(
+        self, mock_index_class: Mock
+    ) -> None:
+        core = _core_of_unequal_code_count_documents()
+        core.fit(_train_samples())
+
+        assert core.representation_bits_per_document() == 15.0
+
+    def test_should_raise_when_reporting_size_before_fit(self) -> None:
+        with pytest.raises(RuntimeError, match="must be fitted"):
+            _core().representation_bits_per_document()

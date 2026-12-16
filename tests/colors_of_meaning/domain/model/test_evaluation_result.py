@@ -166,6 +166,24 @@ class TestEvaluationResult:
                 bits_per_token=-1.0,
             )
 
+    def test_should_leave_representation_bits_per_document_empty_when_not_provided(self) -> None:
+        result = EvaluationResult(accuracy=0.85, macro_f1=0.80, recall_at_k={}, mrr=0.70)
+
+        assert result.representation_bits_per_document is None
+
+    def test_should_store_representation_bits_per_document_when_provided(self) -> None:
+        result = EvaluationResult(
+            accuracy=0.85, macro_f1=0.80, recall_at_k={}, mrr=0.70, representation_bits_per_document=25.1
+        )
+
+        assert result.representation_bits_per_document == 25.1
+
+    def test_should_raise_error_when_representation_bits_per_document_is_negative(self) -> None:
+        with pytest.raises(ValueError, match="representation_bits_per_document must be non-negative"):
+            EvaluationResult(
+                accuracy=0.85, macro_f1=0.80, recall_at_k={}, mrr=0.70, representation_bits_per_document=-1.0
+            )
+
     def test_should_accept_zero_bits_per_token(self) -> None:
         result = EvaluationResult(
             accuracy=0.85,

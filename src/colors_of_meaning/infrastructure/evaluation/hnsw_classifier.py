@@ -8,6 +8,8 @@ from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter impor
     SentenceEmbeddingAdapter,
 )
 
+FLOAT32_BITS = 32
+
 
 class HNSWClassifier(Classifier):
     def __init__(
@@ -61,6 +63,11 @@ class HNSWClassifier(Classifier):
         predictions = [self._predict_label(neighbor_indices) for neighbor_indices in indices]
 
         return predictions
+
+    def representation_bits_per_document(self) -> float:
+        if self.dimension is None:
+            raise RuntimeError("Classifier must be fitted before reporting its representation size")
+        return float(self.dimension * FLOAT32_BITS)
 
     def _encode_samples(self, samples: List[EvaluationSample]) -> np.ndarray:
         texts = [sample.text for sample in samples]

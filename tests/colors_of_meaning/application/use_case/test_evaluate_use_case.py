@@ -9,7 +9,9 @@ from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 class TestEvaluateUseCase:
     @pytest.fixture
     def mock_classifier(self) -> Mock:
-        return Mock()
+        classifier = Mock()
+        classifier.representation_bits_per_document.return_value = None
+        return classifier
 
     @pytest.fixture
     def mock_metrics_calculator(self) -> Mock:
@@ -204,4 +206,57 @@ class TestEvaluateUseCase:
 
         mock_metrics_calculator.calculate_classification_metrics.assert_called_once_with(
             y_true=[0], y_pred=[0], bits_per_token=12.0
+        )
+
+    def test_should_attach_the_classifier_representation_size_when_the_classifier_reports_one(
+        self,
+        use_case: EvaluateUseCase,
+        mock_dataset_repository: Mock,
+        mock_classifier: Mock,
+        mock_metrics_calculator: Mock,
+    ) -> None:
+        self._arrange_single_sample_run(mock_dataset_repository, mock_classifier, mock_metrics_calculator)
+        mock_classifier.representation_bits_per_document.return_value = 25.0
+
+        result = use_case.execute()
+
+        assert result.representation_bits_per_document == 25.0
+
+    def test_should_leave_the_representation_size_empty_when_the_classifier_reports_none(
+        self,
+        use_case: EvaluateUseCase,
+        mock_dataset_repository: Mock,
+        mock_classifier: Mock,
+        mock_metrics_calculator: Mock,
+    ) -> None:
+        self._arrange_single_sample_run(mock_dataset_repository, mock_classifier, mock_metrics_calculator)
+
+        result = use_case.execute()
+
+        assert result.representation_bits_per_document is None
+
+    def test_should_keep_bits_per_token_when_attaching_the_representation_size(
+        self,
+        use_case: EvaluateUseCase,
+        mock_dataset_repository: Mock,
+        mock_classifier: Mock,
+        mock_metrics_calculator: Mock,
+    ) -> None:
+        self._arrange_single_sample_run(mock_dataset_repository, mock_classifier, mock_metrics_calculator)
+        mock_classifier.representation_bits_per_document.return_value = 25.0
+
+        result = use_case.execute(bits_per_token=12.0)
+
+        assert result.bits_per_token == 12.0
+
+    def _arrange_single_sample_run(
+        self, mock_dataset_repository: Mock, mock_classifier: Mock, mock_metrics_calculator: Mock
+    ) -> None:
+        mock_dataset_repository.get_samples.side_effect = [
+            [EvaluationSample(text="train", label=0, split="train")],
+            [EvaluationSample(text="test", label=0, split="test")],
+        ]
+        mock_classifier.predict.return_value = [0]
+        mock_metrics_calculator.calculate_classification_metrics.side_effect = lambda y_true, y_pred, bits_per_token: (
+            EvaluationResult(accuracy=1.0, macro_f1=1.0, recall_at_k={}, mrr=0.0, bits_per_token=bits_per_token)
         )

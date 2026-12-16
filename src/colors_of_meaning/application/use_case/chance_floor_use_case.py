@@ -1,0 +1,41 @@
+import logging
+import uuid
+from typing import List, Optional
+
+from colors_of_meaning.domain.model.chance_floor import ChanceFloor
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+
+logger = logging.getLogger(__name__)
+
+
+class ChanceFloorUseCase:
+    def __init__(self, dataset_repository: DatasetRepository) -> None:
+        self.dataset_repository = dataset_repository
+
+    def execute(
+        self,
+        k_values: List[int],
+        max_samples: Optional[int] = None,
+        seed: Optional[int] = None,
+    ) -> ChanceFloor:
+        train_samples = self.dataset_repository.get_samples(split="train", max_samples=max_samples, seed=seed)
+        test_samples = self.dataset_repository.get_samples(split="test", max_samples=max_samples, seed=seed)
+        reference_labels = [sample.label for sample in train_samples]
+        query_labels = [sample.label for sample in test_samples]
+
+        floor = ChanceFloor.from_labels(reference_labels, query_labels, k_values)
+
+        logger.info(
+            "Computed chance floor",
+            extra={
+                "correlation_id": str(uuid.uuid4()),
+                "dataset": type(self.dataset_repository).__name__,
+                "reference_count": len(reference_labels),
+                "query_count": len(query_labels),
+                "accuracy": floor.accuracy,
+                "majority_class_accuracy": floor.majority_class_accuracy,
+                "mrr": floor.mrr,
+                "recall_at_k": floor.recall_at_k,
+            },
+        )
+        return floor

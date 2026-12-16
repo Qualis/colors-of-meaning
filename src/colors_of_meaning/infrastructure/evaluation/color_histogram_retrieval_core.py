@@ -1,3 +1,4 @@
+import math
 from typing import Any, List, Optional, Tuple
 
 import numpy as np
@@ -61,6 +62,12 @@ class ColorHistogramRetrievalCore:
         )
         self.index.add_items(histogram_matrix, np.arange(num_elements))
         self.index.set_ef(max(self.ef, self.num_candidates))
+
+    def representation_bits_per_document(self) -> float:
+        if self.index is None or self.histogram_dim is None:
+            raise RuntimeError("Retrieval core must be fitted before reporting its representation size")
+        mean_codes = float(np.mean([len(document.color_sequence or []) for document in self.training_docs]))
+        return math.log2(self.histogram_dim) * mean_codes
 
     def rank(self, query: EvaluationSample, k: int, document_id: str) -> List[Tuple[int, float]]:
         if k <= 0:

@@ -95,6 +95,7 @@ class TestEncodeDocumentContract:
 class TestEvaluateContract:
     def test_should_return_evaluation_result(self) -> None:
         mock_classifier = Mock()
+        mock_classifier.representation_bits_per_document.return_value = None
         mock_metrics = Mock()
         mock_dataset = Mock()
 
@@ -116,6 +117,7 @@ class TestEvaluateContract:
 
     def test_should_call_fit_before_predict(self) -> None:
         mock_classifier = Mock()
+        mock_classifier.representation_bits_per_document.return_value = None
         mock_metrics = Mock()
         mock_dataset = Mock()
 
@@ -144,6 +146,7 @@ class TestEvaluateContract:
 
     def test_should_pass_max_samples_to_dataset(self) -> None:
         mock_classifier = Mock()
+        mock_classifier.representation_bits_per_document.return_value = None
         mock_metrics = Mock()
         mock_dataset = Mock()
 
