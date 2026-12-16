@@ -312,7 +312,7 @@ stage_eval_suite() {
     --datasets ag_news imdb newsgroups \
     --methods color document_color document_code tfidf hnsw \
     --distance wasserstein \
-    --budgets 4000 600 600 \
+    --budgets 4000 4000 4000 \
     --config configs/agnews_full.yaml \
     --mapper-type unconstrained \
     --task both \
