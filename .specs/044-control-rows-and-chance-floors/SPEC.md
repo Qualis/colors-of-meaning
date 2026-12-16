@@ -653,6 +653,87 @@ HNSW. One whole-text embedding pass over a cell's references and queries took 95
   selected on the same slice, on continuous Lab. The held-out value for the same file is −0.3811
   (`reports/structure_objective.md`).
 
+## Verification of the implementation
+
+The implementation was verified on the development VM on 2026-12-16, with the tox environment
+from `uv.lock`:
+
+- **Gate after every commit.** Each commit's tree was checked out into a clean worktree, without
+  `artifacts/` and `documents/` as in CI, and passed a full `tox -r` at 100% coverage with every
+  static gate green and semgrep at 0 findings: 2,128, 2,190, 2,258, 2,258, 2,258 and 2,263
+  passed, 4 skipped each, against 2,046 on `main`.
+- **Tests that can fail.** Nine runtime mutants of commit 1's code were each caught by at least
+  one test: guessing the lowest label instead of the most frequent, unweighted query labels, an
+  unstable reference sort, raw mapper colours instead of palette colours, the nearest voter
+  instead of the summed distance, the first k references instead of every tied one, the
+  first-seen label on a tie, a constant 12 bits for the histogram, and the median code count
+  instead of the mean. All five docs guards fail on `main`'s README.MD, `docs/design.md` and
+  `docs/cli.md`.
+- **Must not move.** At the committed 4000 / 600 / 600 budgets, `./bin/generate --only
+  eval-suite` took 1,288 s and `--only authorship` 479 s, run one after the other; the committed
+  authorship report is a 417 s rerun after the review below narrowed one sentence. A script
+  compared them with copies taken before the change: all nine colour, TF-IDF and HNSW rows of
+  `eval_results.md` kept every accuracy, macro-F1, MRR and recall@k; the authorship colour,
+  TF-IDF and chance rows kept their accuracy and macro-F1, and the scaling table was unchanged; and
+  `reports/data/authorship_scaling.json` was not rewritten. No figure changed. The authorship
+  colour row's size cell now reads 78.1 bits/doc where it read 12 bits/token, and the report's
+  provenance line reads the locked scikit-learn 1.9.1.
+- **Measured controls.** At those budgets the control rows equal the Evidence values to four
+  decimals: `document_color` 0.8175, 0.5267, 0.1633 and 0.1220, and `document_code` 0.8157,
+  0.5383, 0.1450 and 0.1470 on AG News, IMDB, 20 Newsgroups and authorship. The chance rows equal
+  the table in finding 3, and the colour bits per document read 25.1, 180.5, 246.2 and 78.1.
+- **4,000 documents (Decision 11).** The raised `eval-suite` stage took 3,898 s. Every AG News
+  metric cell, its chance row included, kept its value (only the seconds column moved), and the
+  IMDB and 20 Newsgroups chance rows match an independent recomputation from the sampled labels.
+  One colour per document scores +0.18, +0.62 and −1.66 points against the histogram on AG News,
+  IMDB and 20 Newsgroups, inside margins of 1.73, 2.23 and 1.74, so it is not distinguishable on
+  any dataset. One code per document is not distinguishable on AG News and 20 Newsgroups, and is
+  2.78 points above the histogram on IMDB against a margin of 2.22. IMDB's colour rows now sit
+  3.95 to 6.73 points above the 50% chance rate, each beyond its margin.
+- **README.** A script parsed the README table and the final `eval_results.md`; all 90 cells
+  agree after rounding, in the SPEC's row order. Every "not distinguishable" claim was recomputed
+  from the report's accuracies and test sizes.
+- **Reviews.** Adversarial reviews ran after each code commit and over the docs, each finding
+  re-checked by a second agent that tried to refute it:
+  - commit 1: 14 findings from three reviewers, some overlapping, all about tests that could not
+    fail or names without a `when` clause, fixed before the mutants above were run;
+  - commits 2 and 3: control prose printed when no control ran, a hard-coded 4,096 / 12 in the
+    prose, "one per author" not derived from the split, a t-SNE caption that described each
+    book's leading paragraphs and a colour per author when the figure is a seeded sample of up to
+    2,000 training paragraphs in a ten-colour palette, no test that each chance row comes from its
+    own dataset, and 29 test names without a `when` clause; a second pass found seven more
+    (an empty "()", the ranking chance definition without retrieval, the t-SNE caption's cap,
+    missing Reproduce flags, plurals, a "12-bit colour" claim with no code row, and `:g` code
+    bits). All were fixed.
+  - the docs: five lenses (numbers, mechanisms, report prose, this SPEC's checklist, overclaim)
+    confirmed nine defects, all fixed. `train`'s −0.3904 was described as a validation figure,
+    when it is in-sample. `docs/design.md` said both controls were not distinguishable from the
+    histogram, when one code per document is above it on IMDB. The retrieval sentence implied
+    every row re-ranks the shortlist. The tagline's null result holds in classification but not
+    at every retrieval cut-off. One 20 Newsgroups sentence set the code row beside the histogram
+    without the different-votes note. The Gallery caption misdescribed the t-SNE palette.
+    `docs/cli.md` defined MRR without its truncation. `docs/design.md`'s Metrics paragraph put a
+    chance floor beside every retrieval metric, when only `eval_suite` reports one. The ROADMAP
+    entry overclaimed.
+  - The docs review also found that the authorship sentence this SPEC asks for ("a property of
+    this checkpoint, not a measured cost of 12-bit colour") overstates. The sweep scores every
+    checkpoint on the same references and test set, and its eight checkpoints trained at the
+    shipped projector's 300-paragraph cap average 0.183 for the histogram, 6.4 points below the
+    full embedding, so about half of the 13.9-point split is not this checkpoint's. The report
+    now says the split is "measured for this checkpoint only, not as a general cost of 12-bit
+    colour", and the README gives the sweep's figure.
+  - A second pass over those fixes, the commit messages and this section found that the first
+    README fix had compared the shipped checkpoint with the sweep's cap-60 checkpoints instead of
+    its cap-300 ones, that the ROADMAP still overclaimed its scope, and a dozen wording errors in
+    the commit messages and this section, among them the margin range and the count above. All
+    were fixed.
+  - Declined: stating in `eval_results.md` that the projector was trained on AG News, which the
+    README states and which would cost a 65-minute regeneration for one clause; and changing the
+    article table's "Partial" verdict on "Competitive accuracy with dramatically less space" to
+    "Not met", a judgment call whose cell already states the unrealised saving and the accuracy
+    gap.
+- **Not yet verified.** The GitHub Actions run on the pushed branch.
+
 ## Out of Scope (recorded follow-ups)
 
 - **Exhaustive search for the colour histogram.** Brute-force exact EMD over every reference

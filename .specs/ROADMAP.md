@@ -42,6 +42,14 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > its gate, recalibrates the compass demo threshold on the exact scale, and moves the palette query off the event
 > loop.
 >
+> `044` puts control rows and chance floors beside the colour rows of `reports/eval_results.md` and
+> the held-out table of `reports/documents_authorship.md`: one colour and one 12-bit code per
+> document from the whole-text embedding, the full embedding relabelled as such, an exact chance
+> row per dataset, and a measured bits-per-document column. It discloses the cosine shortlist every
+> evaluated colour-histogram ranking re-ranks, scores IMDB and 20 Newsgroups at 4,000 queries, and
+> rewrites the README from the regenerated reports: in classification, one colour per document is
+> not distinguishable from the histogram, and every colour row trails the full embedding.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

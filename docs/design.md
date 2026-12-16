@@ -4,15 +4,18 @@
 
 Text is mapped to color and documents are represented as color distributions. A sentence
 embedding is projected into CIE Lab, quantized against a fixed palette, and a document becomes a
-histogram over that palette. Comparison is then a distance between distributions rather than
-between 384-dimensional vectors. The approach is named for synesthesia: one modality, text,
+histogram over that palette. Comparison is then a distance between distributions. Evaluation
+shortlists the 100 nearest training documents by approximate cosine similarity over the histogram
+bins and re-ranks that shortlist by the histogram distance; the corpus-search commands and the API
+rank the whole corpus by it. The approach is named for synesthesia: one modality, text,
 represented through another, color.
 
 Two independent paths share the repository and share almost no machinery:
 
 - a **lossy semantic path**, `text → embedding → projector → Lab → palette code → histogram`, at
-  an exact 1024:1 compression ratio, used for classification, retrieval, interpretation, and
-  visualization;
+  an exact 1024:1 compression ratio per sentence code, used for classification, retrieval,
+  interpretation, and visualization. A document is a list of codes, about 25 bits on AG News, so
+  per document the saving is about 490× there and smaller on longer documents;
 - a **lossless codec**, `text → DEFLATE → CRC-framed pages → A4 color barcode`, which involves no
   model at all and returns the exact bytes.
 
@@ -39,8 +42,8 @@ out of the domain layer entirely.
 |---|---|
 | `ColorMapper` | `pytorch_color_mapper`, `structured_pytorch_color_mapper`, `supervised_pytorch_color_mapper` |
 | `DistanceCalculator` | `wasserstein`, `jensen_shannon`, `cosine_histogram` |
-| `Classifier` | `color_histogram_classifier`, `tfidf_classifier`, `hnsw_classifier` |
-| `Retriever` | `color_histogram_retriever`, `embedding_retriever` |
+| `Classifier` | `color_histogram_classifier`, `document_color_classifier`, `tfidf_classifier`, `hnsw_classifier` |
+| `Retriever` | `color_histogram_retriever`, `document_color_retriever`, `embedding_retriever` |
 | `CompressionBaseline` | `color_vq`, `gzip`, `pq` |
 | `MetricsCalculator` | `sklearn_metrics_calculator` |
 | `StructurePreservationEvaluator`, `InterpretabilityEvaluator` | `structure_preservation_evaluator`, `sklearn_interpretability_evaluator` |
@@ -96,15 +99,16 @@ colors_of_meaning/
 
 **Why CIE Lab.** It is perceptually uniform, so Euclidean distance approximates perceived color
 difference. That makes a distance between colors meaningful rather than arbitrary, which is what
-lets a distance between color *distributions* stand in for semantic distance. Its three axes also
-map naturally onto the interpretable axes the structured mapper targets.
+makes a distance between color *distributions* a candidate stand-in for semantic distance; how
+much semantic structure the projection keeps is measured, not assumed (see Limitations). Its three
+axes also map naturally onto the interpretable axes the structured mapper targets.
 
 **Why 4,096 colors.** 16 bins per dimension is fine enough to separate meanings and coarse enough
 to keep the code at 12 bits, giving the exact 1024:1 ratio against a 12,288-bit embedding. The
 rate–distortion sweep measures what other budgets cost: mean ΔE falls steeply from 3 to 9 bits, and
-downstream accuracy is highest at 12 bits under exact Earth-Mover distance, level with 9 bits. It
-falls at 12 only under Jensen-Shannon, which saturates on the disjoint supports of a ~3-hot
-histogram, so that drop is a property of the metric rather than of the budget.
+under exact Earth-Mover distance downstream accuracy rises up to 9 bits and is 0.7970 at 12 against
+0.7967 at 9. It falls at 12 only under Jensen-Shannon, which saturates on the disjoint supports of a
+~3-hot histogram, so that drop is a property of the metric rather than of the budget.
 
 **Why a neural projector.** The mapping from semantic space to perceptual space is learned rather
 than hand-specified, and the bottleneck architecture (384→128→64→3) enforces the compression. The
@@ -113,16 +117,23 @@ of batch-mean-centred Lab outputs; the objective is an injected seam, so a ranki
 criterion over Lab distances can be swapped in and measured. The supervised variant optimizes a
 class-contrastive loss plus a classification head, which is discarded afterwards.
 
-**Why a histogram.** A document as a bag of colors is orderless, like a bag of words, and is
-already a normalized probability distribution, so it works directly with Wasserstein and
-Jensen-Shannon distances. It also survives aggregation in a way a mean color does not: averaging
-Lab across sentences cancels chroma through `sqrt(a² + b²)` and destroys the concreteness axis.
+**Why a histogram.** A document as a bag of colors is orderless, like a bag of words, and is already
+a normalized probability distribution, so it works directly with Wasserstein and Jensen-Shannon
+distances. It also survives aggregation in a way a mean of sentence colors does not: averaging Lab
+across sentences cancels chroma through `sqrt(a² + b²)` and destroys the concreteness axis. A mean
+of sentence colors is not one color for the whole text, though. The evaluation's whole-document
+controls map each document's whole-text embedding to one color. Stored as three float32, that color
+is not distinguishable from the histogram in classification on any task measured; stored as its
+12-bit palette code, and voting differently from the histogram, it scores above the histogram on
+IMDB (56.73% against 53.95%) and is not distinguishable from it elsewhere.
 
 **Why Wasserstein-1.** Earth-Mover distance over a perceptual ground cost respects the geometry of
 the palette: moving mass between two similar colors is cheap and between distant colors is
 expensive, which bin-index distance would miss entirely. It is computed with a Euclidean Lab
 ground cost via `ot.emd2` and no final square root; squaring the ground cost and taking a final
-root would give the order-2 variant instead.
+root would give the order-2 variant instead. In evaluation it re-ranks the cosine shortlist, with
+distance ties kept in shortlist order; between two one-color documents it reduces to the Euclidean
+Lab distance the single-color controls rank by.
 
 **Why exact transport is cheap.** A document uses few of the 4,096 colors — an AG News document
 about two on average — so the transport problem is solved over the colors the two documents
@@ -137,14 +148,27 @@ histograms the evaluations compare: one AG News distance takes about 0.1 ms on t
 **Datasets.** AG News (4-class topic), IMDB (binary sentiment), 20 Newsgroups (20-class topic),
 and an authored document corpus where the author is the label and whole works are held out.
 
-**Baselines.** TF-IDF with logistic regression, and sentence embeddings with HNSW k-NN
-(`hnswlib` — FAISS-free and ARM64-safe). Both are run at matched sample budgets and matched bit
-budgets, so a compression claim is never compared against a differently-scoped number.
+**Baselines and controls.** Every method runs at the same sample budget and seed on each dataset,
+beside an exact chance row:
 
-**Metrics.** Accuracy and macro-F1 for classification; label-based recall@k and MRR for
-retrieval; bits per token for compression; ΔE and MSE for distortion; Spearman rank correlation
-for structure preservation; normalized mutual information and point-biserial or Spearman
-correlation for the interpretable axes.
+- the color histogram, re-ranking the cosine shortlist by the histogram distance;
+- two whole-document controls, one color (three float32) or one 12-bit code per document from
+  the document's whole-text embedding, ranking every training document by Euclidean Lab distance
+  and voting over every document at or within the k-th nearest distance;
+- TF-IDF, a 5,000-term vocabulary feeding logistic regression;
+- the full embedding, one 384-dim whole-text vector per document under HNSW k-NN (`hnswlib` —
+  FAISS-free and ARM64-safe), whose L2 ranking of unit vectors is a cosine ranking.
+
+The bits column is each method's representation size per document, measured from the fitted
+classifier, so the methods are compared at equal sample budgets, not equal bit budgets. No quantizer
+of the embedding at the color code's size has been compared yet.
+
+**Metrics.** Accuracy and macro-F1 for classification; label-based recall@k and MRR truncated at
+depth 10 for retrieval, which `eval_suite` reports beside the exact expectation under a uniformly
+random ranking; a difference smaller than 2·√(SE₁² + SE₂²) between two rows is reported as not
+distinguishable at that test size; bits per document for representation size and bits per token for
+compression; ΔE and MSE for distortion; Spearman rank correlation for structure preservation;
+normalized mutual information and point-biserial or Spearman correlation for the interpretable axes.
 
 **Falsifiability.** The interpretability claim is measured on a held-out split against a negative
 control — an untrained noise projector, or a mapper never trained toward those axes — and an axis
@@ -158,12 +182,23 @@ build, deterministic forward pass, exact EMD. Reported figures carry a stated to
 ## Limitations
 
 - The 384→3 projection is lossy by construction, so fine semantic distinctions collapse into
-  nearby colors. The measured structure-preservation correlation is ρ = −0.3904: real structure
-  survives, and a meaningful share does not. How much of that share the bottleneck actually costs is
+  nearby colors. The held-out structure-preservation correlation of the shipped projector is
+  ρ = −0.3811: real structure survives the projection to Lab, and a meaningful share does not.
+  How much of that share the bottleneck actually costs is
   measured rather than assumed: an untrained projector floors at ρ = −0.0781 and an untrained PCA-3
   reaches −0.3263, while training on the reported metric reaches −0.5196, so a large part of the
   residual belonged to the training objective — `reports/structure_objective.md`.
-- Classification accuracy trails both baselines at every matched budget measured.
+- In classification every color row, the histogram and both single-color controls, trails
+  TF-IDF and the full embedding on every dataset measured, and one color per document is not
+  distinguishable from the histogram.
+- The controls may be favored: both shipped projectors were trained with labels on whole-text
+  embeddings, which is what the controls feed them, while the histogram feeds them sentences. The
+  documents projector's checkpoint was also selected on the validation accuracy of one code per
+  paragraph, and every authorship reference paragraph was in its training set. Truncation cuts the
+  other way: the whole-text rows see at most 256 word-pieces of a document, the histogram every
+  sentence. Neither effect is measured.
+- The evaluation index keeps a dense 4,096-bin histogram per document for the cosine shortlist, so
+  the per-document saving is not realised in memory.
 - The committed projector is trained on AG News; transfer to sentiment is weak and to 20-class
   topic modest. Per-dataset retraining is not done.
 - Sentence splitting is simplistic and would benefit from proper tokenization.
@@ -179,9 +214,11 @@ build, deterministic forward pass, exact EMD. Reported figures carry a stated to
   lightness↔sentiment 0.572 and only with its opt-in sentiment head). Making all three hold
   strongly and simultaneously is open.
 - Per-dataset projectors, and a projector trained jointly across datasets.
-- Remaining ablations: continuous Lab against quantized bins, and histogram against histogram
-  plus temporal statistics. The distance ablation (Wasserstein against Jensen-Shannon against
-  cosine) and the codebook ablation are implemented in `ablate`.
+- Remaining ablations: continuous Lab against quantized bins, histogram against histogram plus
+  temporal statistics, exhaustive exact Earth-Mover search without the cosine shortlist, and a
+  quantizer of the embedding at the same size, such as a 4,096-centroid k-means code, scored on
+  task accuracy. The distance ablation (Wasserstein against Jensen-Shannon against cosine) and the
+  codebook ablation are implemented in `ablate`.
 - Other perceptual modalities: sound, touch, taste.
 - Hierarchical color spaces for variable-resolution encoding.
 - Integration with a vector database for large-scale retrieval.
