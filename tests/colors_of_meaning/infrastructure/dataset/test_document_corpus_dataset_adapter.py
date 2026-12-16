@@ -222,6 +222,50 @@ class TestWorksPerAuthor:
         assert adapter.works_per_author() == [("alpha", 1), ("beta", 2)]
 
 
+def _write_works(root: Path, author: str, work_count: int) -> None:
+    for index in range(work_count):
+        _write(root, author, f"w{index:02d}", _paragraphs(f"{author}{index:02d}", 2))
+
+
+class TestTestWorksPerAuthor:
+    def test_should_hold_out_one_whole_work_when_an_author_has_three_works(self, tmp_path: Path) -> None:
+        _write_works(tmp_path, "darwin", 3)
+
+        adapter = DocumentCorpusDatasetAdapter(str(tmp_path), min_paragraph_chars=5)
+
+        assert adapter.test_works_per_author() == [("darwin", 1)]
+
+    def test_should_hold_out_two_whole_works_when_an_author_has_ten_works(self, tmp_path: Path) -> None:
+        _write_works(tmp_path, "darwin", 10)
+
+        adapter = DocumentCorpusDatasetAdapter(str(tmp_path), min_paragraph_chars=5)
+
+        assert adapter.test_works_per_author() == [("darwin", 2)]
+
+    def test_should_put_the_two_reported_works_in_the_test_split_when_an_author_has_ten_works(
+        self, tmp_path: Path
+    ) -> None:
+        _write_works(tmp_path, "darwin", 10)
+
+        adapter = DocumentCorpusDatasetAdapter(str(tmp_path), min_paragraph_chars=5)
+
+        assert {sample.text.split(" ")[0] for sample in adapter.get_samples("test", seed=0)} == {"darwin08", "darwin09"}
+
+    def test_should_hold_out_no_whole_work_when_an_author_has_fewer_than_three_works(self, tmp_path: Path) -> None:
+        _write(tmp_path, "solo", "only", _paragraphs("solo", 6))
+
+        adapter = DocumentCorpusDatasetAdapter(str(tmp_path), min_paragraph_chars=5)
+
+        assert adapter.test_works_per_author() == [("solo", 0)]
+
+    def test_should_hold_out_no_whole_work_when_splitting_by_paragraph(self, tmp_path: Path) -> None:
+        _write_works(tmp_path, "darwin", 3)
+
+        adapter = DocumentCorpusDatasetAdapter(str(tmp_path), min_paragraph_chars=5, split_strategy="paragraph")
+
+        assert adapter.test_works_per_author() == [("darwin", 0)]
+
+
 class TestSkipping:
     def test_should_ignore_non_txt_files(self, tmp_path: Path) -> None:
         _write(tmp_path, "alpha", "w1", _paragraphs("aaa", 3))

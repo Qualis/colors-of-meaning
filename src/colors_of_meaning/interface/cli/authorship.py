@@ -1,8 +1,9 @@
 import logging
+import math
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Optional
+from typing import Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
 
 import tyro
 
@@ -30,6 +31,13 @@ from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter impor
 from colors_of_meaning.infrastructure.evaluation.color_histogram_classifier import (
     ColorHistogramClassifier,
 )
+from colors_of_meaning.infrastructure.evaluation.document_color_classifier import (
+    DocumentColorClassifier,
+)
+from colors_of_meaning.infrastructure.evaluation.document_color_retrieval_core import (
+    DocumentColorRetrievalCore,
+)
+from colors_of_meaning.infrastructure.evaluation.hnsw_classifier import HNSWClassifier
 from colors_of_meaning.infrastructure.evaluation.sklearn_metrics_calculator import (
     SklearnMetricsCalculator,
 )
@@ -38,18 +46,77 @@ from colors_of_meaning.infrastructure.ml.authorship_scaling_sweep import (
     AuthorshipScalingSweep,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.persistence.json_authorship_scaling_repository import (
     JsonAuthorshipScalingRepository,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.eval import DistanceChoice, _create_distance_calculator
+from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumentsArgs
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 logger = logging.getLogger(__name__)
 
-COLOR_BITS_PER_TOKEN = 12.0
+DEFAULT_METHODS = ["color", "document_color", "document_code", "tfidf", "hnsw"]
+_DOCUMENT_COLOR_METHODS = frozenset({"document_color", "document_code"})
+_WHOLE_TEXT_METHODS = _DOCUMENT_COLOR_METHODS | {"hnsw"}
+_PROJECTOR_METHODS = _DOCUMENT_COLOR_METHODS | {"color"}
+MethodSentences = Tuple[Tuple[FrozenSet[str], str], ...]
+_HELD_OUT_DEFINITIONS: Tuple[MethodSentences, ...] = (
+    (
+        (
+            frozenset({"color"}),
+            "The colour row shortlists the 100 nearest training paragraphs by cosine similarity over the {bins:,} "
+            "histogram bins (approximate HNSW), then re-ranks them by {ranking}; ties keep their cosine order. It "
+            "votes for the most common author among the {k} nearest, a tie going to the author met first.",
+        ),
+    ),
+    (
+        (
+            frozenset({"document_color"}),
+            "The document_color control embeds each whole paragraph, maps it through the projector to one colour "
+            "and stores that colour as three float32.",
+        ),
+        (
+            frozenset({"document_code"}),
+            "The document_code control embeds each whole paragraph, maps it through the projector to one colour "
+            "and stores that colour as its {code_bits}-bit palette code.",
+        ),
+        (
+            _DOCUMENT_COLOR_METHODS,
+            "Each control row ranks every training paragraph by Euclidean Lab distance, which between one-colour "
+            "paragraphs is the Earth-Mover distance. Every training paragraph at or within the k-th nearest "
+            "distance (k = {k}) votes and the most common author wins; a tie goes to the smaller summed distance, "
+            "then the lower label.",
+        ),
+        (
+            frozenset({"document_code"}),
+            "Because paragraphs that share a code tie, document_code often votes with more than {k}.",
+        ),
+    ),
+    (
+        (
+            frozenset({"hnsw"}),
+            "The hnsw row ranks the full 384-dim whole-paragraph embedding by approximate cosine similarity (HNSW) "
+            "and votes for the most common author among the {k} nearest, a tie going to the author met first.",
+        ),
+        (
+            frozenset({"tfidf"}),
+            "The tfidf row is logistic regression over a 5,000-term TF-IDF vocabulary, not a vote.",
+        ),
+    ),
+)
+_CONTROLS_CAVEAT = (
+    ". Each control row gives it a whole paragraph, as in training, while the colour histogram feeds it sentences; "
+    "that may favour the controls, as truncation may favour the histogram"
+)
+_CODE_ROW_METHODS = frozenset({"color", "document_code"})
+_BITS_PHRASES = {
+    "color": "{code_bits} bits per sentence code for colour",
+    "document_color": "three float32 for document_color",
+    "document_code": "one {code_bits}-bit code for document_code",
+    "hnsw": "384 float32 for hnsw",
+    "tfidf": "none for tfidf (—)",
+}
 
 
 @dataclass
@@ -64,9 +131,9 @@ class AuthorshipArgs:
     split_strategy: Literal["work", "paragraph"] = "work"
     validation_fraction: float = 0.2
     test_fraction: float = 0.2
-    distance: str = "jensen_shannon"
+    distance: DistanceChoice = "jensen_shannon"
     k_neighbors: int = 5
-    methods: List[str] = field(default_factory=lambda: ["color", "tfidf"])
+    methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
     refresh_scaling: bool = False
     scaling_seeds: int = 8
     scaling_caps: List[int] = field(default_factory=lambda: [60, 150, 300])
@@ -93,7 +160,11 @@ def _split_count(adapter: DocumentCorpusDatasetAdapter, split: str, seed: int) -
 
 def _corpus_summary(adapter: DocumentCorpusDatasetAdapter, seed: int) -> AuthorshipCorpus:
     split_counts = [(split, _split_count(adapter, split, seed)) for split in ("train", "validation", "test")]
-    return AuthorshipCorpus(authors_works=adapter.works_per_author(), split_counts=split_counts)
+    return AuthorshipCorpus(
+        authors_works=adapter.works_per_author(),
+        split_counts=split_counts,
+        test_works_per_author=adapter.test_works_per_author(),
+    )
 
 
 def _build_color_mapper(args: AuthorshipArgs, config: SynestheticConfig) -> ColorMapper:
@@ -110,8 +181,25 @@ def _build_color_classifier(
     codebook: ColorCodebook,
 ) -> ColorHistogramClassifier:
     encode_use_case = EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook))
-    distance_calculator = JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
+    distance_calculator = _create_distance_calculator(args.distance, codebook, config)
     return ColorHistogramClassifier(embedding_adapter, encode_use_case, distance_calculator, k=args.k_neighbors)
+
+
+def _control_codebook(method: str, codebook: ColorCodebook) -> Optional[ColorCodebook]:
+    if method == "document_code":
+        return codebook
+    return None
+
+
+def _build_document_color_classifier(
+    method: str,
+    args: AuthorshipArgs,
+    embedding_adapter: SentenceEmbeddingAdapter,
+    color_mapper: ColorMapper,
+    codebook: ColorCodebook,
+) -> DocumentColorClassifier:
+    core = DocumentColorRetrievalCore(embedding_adapter, color_mapper, codebook=_control_codebook(method, codebook))
+    return DocumentColorClassifier(core, k=args.k_neighbors)
 
 
 def _build_classifier(
@@ -124,8 +212,12 @@ def _build_classifier(
 ) -> Classifier:
     if method == "color":
         return _build_color_classifier(args, config, embedding_adapter, color_mapper, codebook)
+    if method in _DOCUMENT_COLOR_METHODS:
+        return _build_document_color_classifier(method, args, embedding_adapter, color_mapper, codebook)
     if method == "tfidf":
         return TFIDFClassifier()
+    if method == "hnsw":
+        return HNSWClassifier(embedding_adapter, k=args.k_neighbors)
     raise ValueError(f"Unknown method: {method}")
 
 
@@ -142,10 +234,6 @@ def _build_evaluate_factory(
         return EvaluateUseCase(classifier, SklearnMetricsCalculator(), reference_adapter)
 
     return build
-
-
-def _bits_per_token(methods: List[str]) -> Dict[str, Optional[float]]:
-    return {method: (COLOR_BITS_PER_TOKEN if method == "color" else None) for method in methods}
 
 
 def _build_scaling_sweep(
@@ -173,8 +261,12 @@ def _build_scaling_sweep(
     return sweep.run
 
 
-def _format_bits(bits_per_token: Optional[float]) -> str:
-    return "—" if bits_per_token is None else f"{bits_per_token:.0f}"
+def _format_bits(bits: Optional[float]) -> str:
+    if bits is None:
+        return "—"
+    if float(bits).is_integer():
+        return f"{bits:.0f}"
+    return f"{bits:.1f}"
 
 
 def _authors_works_rows(corpus: AuthorshipCorpus) -> List[str]:
@@ -192,9 +284,10 @@ def _split_rows(corpus: AuthorshipCorpus) -> List[str]:
 
 
 def _held_out_rows(report: AuthorshipReport) -> List[str]:
-    rows = ["| method | bits/token | test accuracy | macro-F1 |", "|---|---|---|---|"]
+    rows = ["| method | bits/doc | test accuracy | macro-F1 |", "|---|---|---|---|"]
     for row in report.held_out:
-        rows.append(f"| {row.method} | {_format_bits(row.bits_per_token)} | {row.accuracy:.4f} | {row.macro_f1:.4f} |")
+        bits = _format_bits(row.representation_bits_per_document)
+        rows.append(f"| {row.method} | {bits} | {row.accuracy:.4f} | {row.macro_f1:.4f} |")
     rows.append(f"| chance | — | {report.chance:.4f} | — |")
     return rows
 
@@ -221,7 +314,8 @@ def _reproduce_command(args: AuthorshipArgs) -> str:
         f"tox -e authorship -- --config {args.config} --model-path {args.model_path} "
         f"--codebook-name {args.codebook_name} --mapper-type {args.mapper_type} "
         f"--documents-dir {args.documents_dir} --paragraphs-per-work {args.paragraphs_per_work} "
-        f"--distance {args.distance}"
+        f"--distance {args.distance} --methods {' '.join(args.methods)} --k-neighbors {args.k_neighbors} "
+        f"--split-strategy {args.split_strategy}"
     )
 
 
@@ -236,8 +330,12 @@ def _figures_section(args: AuthorshipArgs) -> List[str]:
     return [
         "## The texts as colours",
         "",
-        "Each book's leading paragraphs, encoded to a colour distribution by the trained projector and",
-        "projected to 2-D — authors settle into colour neighbourhoods:",
+        f"A seeded sample of up to {VisualizeDocumentsArgs.max_figure_samples:,} paragraphs from the "
+        f"{VisualizeDocumentsArgs.figure_split} split at the `paragraphs_per_work` cap set in `{args.config}`,",
+        "each encoded to a colour distribution by the trained projector and projected to 2-D with t-SNE, one",
+        "point per paragraph. Points are coloured by author from a ten-colour palette, so when there are more",
+        "than ten authors several share a colour. t-SNE keeps local neighbourhoods, not the distances between",
+        "groups, so the picture shows the encoding rather than evidence of author clusters:",
         "",
         "![Document colour t-SNE](figures/documents_color_tsne.png)",
         "",
@@ -271,14 +369,122 @@ def _figures_section(args: AuthorshipArgs) -> List[str]:
     ]
 
 
-def _report_lines(args: AuthorshipArgs, report: AuthorshipReport) -> List[str]:
+def _colour_ranking(distance: str) -> str:
+    if distance == "wasserstein":
+        return "exact Earth-Mover distance over the colours each paragraph uses"
+    return f"{distance} distance"
+
+
+def _test_paragraphs(corpus: AuthorshipCorpus) -> int:
+    return dict(corpus.split_counts).get("test", 0)
+
+
+def _code_bits(palette_size: int) -> str:
+    return _format_bits(math.log2(palette_size))
+
+
+def _owned_sentences(sentences: MethodSentences, methods: Set[str], facts: Dict[str, object]) -> str:
+    return " ".join(sentence.format(**facts) for owners, sentence in sentences if owners & methods)
+
+
+def _truncation_sentences(methods: Sequence[str]) -> List[str]:
+    whole_text = [method for method in methods if method in _WHOLE_TEXT_METHODS]
+    if "color" not in methods or not whole_text:
+        return []
+    return [
+        f"Each whole-text row ({', '.join(whole_text)}) sees at most 256 word-pieces of its paragraph, while the "
+        "colour histogram sees every sentence."
+    ]
+
+
+def _projector_sentences(methods: Set[str], code_bits: str) -> List[str]:
+    if not methods & _PROJECTOR_METHODS:
+        return []
+    return [
+        f"The projector was trained with author labels on whole-paragraph embeddings{_controls_caveat(methods)}.",
+        "Its checkpoint was selected on one-code-per-paragraph validation accuracy, a noisy selection, and every "
+        "reference paragraph was in its training set.",
+        *_checkpoint_split(methods, code_bits),
+    ]
+
+
+def _controls_caveat(methods: Set[str]) -> str:
+    return _CONTROLS_CAVEAT if "color" in methods and methods & _DOCUMENT_COLOR_METHODS else ""
+
+
+def _checkpoint_split(methods: Set[str], code_bits: str) -> List[str]:
+    if "hnsw" not in methods or not methods & _CODE_ROW_METHODS:
+        return []
+    return [
+        "The split between the full-embedding and colour rows is therefore measured for this checkpoint only, not "
+        f"as a general cost of {code_bits}-bit colour."
+    ]
+
+
+def _projector_kind(args: AuthorshipArgs) -> List[str]:
+    if not set(args.methods) & _PROJECTOR_METHODS:
+        return []
+    if args.mapper_type == "supervised":
+        return ["The colour rows use a supervised author-contrastive projector."]
+    return [f"The colour rows use the `{args.mapper_type}` projector."]
+
+
+def _test_set_sentence(corpus: AuthorshipCorpus) -> str:
+    paragraphs = _test_paragraphs(corpus)
+    scope = (
+        f"{corpus.author_count()} works, one per author ({paragraphs:,} paragraphs)"
+        if corpus.holds_out_one_work_per_author()
+        else f"{paragraphs:,} paragraphs from {corpus.author_count()} authors"
+    )
+    return f"The test set is {scope}, so a difference of a few points between rows is within its noise."
+
+
+def _bits_definition(methods: Sequence[str], palette_size: int) -> str:
+    code_bits = _code_bits(palette_size)
+    phrases = ", ".join(
+        _BITS_PHRASES[method].format(code_bits=code_bits) for method in methods if method in _BITS_PHRASES
+    )
+    definition = (
+        "The bits/doc column is the size of the representation each method compares per training paragraph, not "
+        f"the memory of its evaluation index: {phrases}."
+    )
+    return " ".join([definition, *_colour_index_memory(methods, palette_size)])
+
+
+def _colour_index_memory(methods: Sequence[str], palette_size: int) -> List[str]:
+    return (
+        [f"The colour index holds a dense {palette_size:,}-bin histogram per paragraph."] if "color" in methods else []
+    )
+
+
+def _held_out_definitions(args: AuthorshipArgs, corpus: AuthorshipCorpus, palette_size: int) -> List[str]:
+    methods = set(args.methods)
+    code_bits = _code_bits(palette_size)
+    facts: Dict[str, object] = {
+        "k": args.k_neighbors,
+        "bins": palette_size,
+        "code_bits": code_bits,
+        "ranking": _colour_ranking(args.distance),
+    }
+    paragraphs = [
+        *(_owned_sentences(sentences, methods, facts) for sentences in _HELD_OUT_DEFINITIONS),
+        " ".join(_truncation_sentences(args.methods)),
+        " ".join(_projector_sentences(methods, code_bits)),
+        _test_set_sentence(corpus),
+        _bits_definition(args.methods, palette_size),
+    ]
+    return [line for paragraph in paragraphs if paragraph for line in ("", paragraph)][1:]
+
+
+def _report_lines(args: AuthorshipArgs, report: AuthorshipReport, palette_size: int) -> List[str]:
     corpus = report.corpus
     return [
-        "# Authorship by colour: training, evaluating and testing against `documents/`",
+        "# Authorship by colour: evaluating and testing against `documents/`",
         "",
-        "This report trains the semantic-colour projector on a real authored-document corpus and",
+        "This report evaluates the trained semantic-colour projector on a real authored-document corpus and",
         "measures how much authorship signal survives compressing each paragraph's meaning into a",
-        "distribution over a 4,096-colour palette (12 bits/token). It is generated from the local,",
+        f"distribution over a {palette_size:,}-colour palette ({_code_bits(palette_size)} bits per sentence code). "
+        "It is generated from the local,",
         "git-ignored `./documents/` corpus and is **not** CI-reproducible; regenerate it locally with",
         "the command at the end. The computed tables below are machine-written; only the prose is fixed.",
         "",
@@ -298,8 +504,14 @@ def _report_lines(args: AuthorshipArgs, report: AuthorshipReport) -> List[str]:
         "",
         "## Held-out test results",
         "",
-        f"Authorship on the held-out test works (chance = 1/{corpus.author_count()} = {report.chance:.4f}). "
-        "The colour method is a supervised author-contrastive projector; TF-IDF keeps every word.",
+        " ".join(
+            [
+                f"Authorship on the held-out test works (chance = 1/{corpus.author_count()} = {report.chance:.4f}).",
+                *_projector_kind(args),
+            ]
+        ),
+        "",
+        *_held_out_definitions(args, corpus, palette_size),
         "",
         *_held_out_rows(report),
         "",
@@ -308,7 +520,8 @@ def _report_lines(args: AuthorshipArgs, report: AuthorshipReport) -> List[str]:
         "",
         "The `paragraphs_per_work` cap controls how much of each book enters training. Training the",
         "val-selected supervised projector at increasing caps and measuring held-out authorship accuracy",
-        "on the same fixed test set (multiple seeds each; mean ± population std):",
+        "on the same fixed test set (multiple seeds each; mean ± population std). The sweep and its manifest",
+        "use Jensen-Shannon distance whatever `--distance` says:",
         "",
         *_scaling_rows(report),
         "",
@@ -321,10 +534,10 @@ def _report_lines(args: AuthorshipArgs, report: AuthorshipReport) -> List[str]:
     ]
 
 
-def _write_report(args: AuthorshipArgs, report: AuthorshipReport) -> None:
+def _write_report(args: AuthorshipArgs, report: AuthorshipReport, palette_size: int) -> None:
     destination = Path(args.output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text("\n".join(_report_lines(args, report)), encoding="utf-8")
+    destination.write_text("\n".join(_report_lines(args, report, palette_size)), encoding="utf-8")
     print(f"Saved {args.output_path}")
 
 
@@ -367,14 +580,13 @@ def main(args: AuthorshipArgs) -> None:
     report = use_case.execute(
         corpus=corpus,
         methods=args.methods,
-        bits_per_token=_bits_per_token(args.methods),
         max_samples=None,
         seed=config.training.seed,
         refresh_scaling=args.refresh_scaling,
         scaling_sweep=scaling_sweep,
     )
     _print_tables(report)
-    _write_report(args, report)
+    _write_report(args, report, codebook.num_bins)
 
 
 if __name__ == "__main__":

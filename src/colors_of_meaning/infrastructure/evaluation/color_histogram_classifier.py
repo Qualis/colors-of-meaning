@@ -45,6 +45,9 @@ class ColorHistogramClassifier(Classifier):
 
         return [self._predict_one(sample, idx) for idx, sample in enumerate(samples)]
 
+    def representation_bits_per_document(self) -> float:
+        return self.core.representation_bits_per_document()
+
     def _predict_one(self, sample: EvaluationSample, idx: int) -> int:
         ranked = self.core.rank(sample, self.k, document_id=f"test_{idx}")
         neighbor_labels = [self.core.training_samples[index].label for index, _ in ranked]

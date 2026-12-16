@@ -17,8 +17,8 @@ def _corpus(authors: int = 2) -> AuthorshipCorpus:
     )
 
 
-def _result(accuracy: float, macro_f1: float) -> Mock:
-    return Mock(accuracy=accuracy, macro_f1=macro_f1)
+def _result(accuracy: float, macro_f1: float, representation_bits_per_document: float = 78.1) -> Mock:
+    return Mock(accuracy=accuracy, macro_f1=macro_f1, representation_bits_per_document=representation_bits_per_document)
 
 
 def _factory(results: dict) -> Mock:
@@ -44,7 +44,6 @@ def _execute(use_case: AuthorshipReportUseCase, refresh: bool, sweep: Mock):
     return use_case.execute(
         corpus=_corpus(),
         methods=["color", "tfidf"],
-        bits_per_token={"color": 12.0, "tfidf": None},
         max_samples=None,
         seed=42,
         refresh_scaling=refresh,
@@ -71,25 +70,31 @@ class TestAuthorshipReportUseCase:
 
         assert report.held_out[0].accuracy == 0.108
 
-    def test_should_pass_the_method_bits_to_the_evaluator(self) -> None:
-        color_use_case = Mock()
-        color_use_case.execute.return_value = _result(0.1, 0.1)
-        factory = Mock(return_value=color_use_case)
+    def test_should_carry_the_evaluated_representation_size_into_the_row_when_a_method_is_evaluated(self) -> None:
+        factory = _factory({"color": _result(0.108, 0.106, 78.1), "tfidf": _result(0.372, 0.347, 0.0)})
         repository = Mock()
         repository.load.return_value = _manifest_points()
 
-        use_case = AuthorshipReportUseCase(factory, repository)
-        use_case.execute(
+        report = _execute(AuthorshipReportUseCase(factory, repository), False, _sweep([]))
+
+        assert report.held_out[0].representation_bits_per_document == 78.1
+
+    def test_should_not_pass_a_bits_per_token_figure_to_the_evaluator_when_a_method_is_evaluated(self) -> None:
+        color_use_case = Mock()
+        color_use_case.execute.return_value = _result(0.1, 0.1)
+        repository = Mock()
+        repository.load.return_value = _manifest_points()
+
+        AuthorshipReportUseCase(Mock(return_value=color_use_case), repository).execute(
             corpus=_corpus(),
             methods=["color"],
-            bits_per_token={"color": 12.0},
             max_samples=None,
             seed=42,
             refresh_scaling=False,
             scaling_sweep=_sweep([]),
         )
 
-        assert color_use_case.execute.call_args.kwargs["bits_per_token"] == 12.0
+        assert color_use_case.execute.call_args.kwargs == {"max_samples": None, "seed": 42}
 
     def test_should_derive_chance_from_the_author_count(self) -> None:
         factory = _factory({"color": _result(0.1, 0.1), "tfidf": _result(0.1, 0.1)})

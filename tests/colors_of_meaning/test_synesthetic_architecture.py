@@ -236,6 +236,42 @@ def test_should_implement_retriever_in_embedding_retriever() -> None:
     assert issubclass(EmbeddingRetriever, Retriever)
 
 
+def test_should_implement_retriever_when_defining_the_document_color_retriever() -> None:
+    from colors_of_meaning.domain.service.retriever import Retriever
+    from colors_of_meaning.infrastructure.evaluation.document_color_retriever import (
+        DocumentColorRetriever,
+    )
+
+    assert issubclass(DocumentColorRetriever, Retriever)
+
+
+def test_should_implement_classifier_when_defining_the_document_color_classifier() -> None:
+    from colors_of_meaning.domain.service.classifier import Classifier
+    from colors_of_meaning.infrastructure.evaluation.document_color_classifier import (
+        DocumentColorClassifier,
+    )
+
+    assert issubclass(DocumentColorClassifier, Classifier)
+
+
+CHANCE_FLOOR_STANDARD_LIBRARY = {"collections", "dataclasses", "fractions", "math", "typing"}
+
+
+def test_should_import_only_the_standard_library_when_building_the_chance_floor() -> None:
+    (
+        archrule(
+            "Chance Floor Purity",
+            comment="The chance floor is exact arithmetic over labels and needs nothing beyond the standard library",
+        )
+        .match("colors_of_meaning.domain.model.chance_floor")
+        .should(
+            lambda module, direct_imports, all_imports: set(direct_imports) <= CHANCE_FLOOR_STANDARD_LIBRARY,
+            "imports_only_the_standard_library",
+        )
+        .check("colors_of_meaning")
+    )
+
+
 def test_should_confine_structure_preservation_evaluator_scipy_to_infrastructure() -> None:
     (
         archrule(

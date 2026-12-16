@@ -6,17 +6,22 @@
 [![PR Gate](https://github.com/Qualis/colors-of-meaning/actions/workflows/pr-gate.yml/badge.svg)](https://github.com/Qualis/colors-of-meaning/actions/workflows/pr-gate.yml)
 
 **Machine synesthesia for semantic compression and retrieval.** A sentence embedding becomes one
-12-bit color, a document becomes a distribution of colors, and that distribution still classifies,
-retrieves, and reads as an image — at 1024:1 compression.
+12-bit color, exactly 1024:1 per sentence code, and a document becomes a distribution of colors that
+can be classified, searched and printed as an image. What the color code offers is size. In
+classification on the tasks measured, with projectors trained on whole texts, one color per document
+is not distinguishable from the distribution at the test sizes used, both trail the full embedding,
+and no quantizer of the embedding at the same size has been compared.
 
 ## What this is
 
 An implementation of the [Colors of Meaning](https://www.qual.is/posts/colors-of-meaning)
-experiment. A neural projector maps a 384-dim sentence-transformers embedding to one CIE Lab
-color, quantized against a fixed 4,096-color palette. A 384-dim float32 embedding is 12,288 bits;
-one palette code is 12 bits — an exact 1024:1 ratio. A document is then a *distribution* over
-those colors (a histogram), and documents are compared by perceptual Earth-Mover distance in Lab
-space rather than by cosine similarity in 384 dimensions.
+experiment. A neural projector maps a 384-dim sentence-transformers embedding to one CIE Lab color,
+quantized against a fixed 4,096-color palette. A 384-dim float32 embedding is 12,288 bits; one
+palette code is 12 bits — an exact 1024:1 ratio. A document is then a *distribution* over those
+colors (a histogram). Evaluation shortlists the 100 nearest training documents by approximate (HNSW)
+cosine similarity over the histogram bins, then re-ranks that shortlist by a histogram distance:
+exact Earth-Mover distance over a perceptual Lab ground cost in the main table, Jensen-Shannon for
+authorship. The corpus-search commands and the API rank the whole corpus.
 
 ```
 text → embedding (384-dim) → projector → Lab color → palette code (12-bit) → color histogram
@@ -27,39 +32,94 @@ the exact ratio here is 1024:1.
 
 ## Results
 
-Every number below is regenerated from a committed command into a committed report. All three
-methods run at the same sample budget and seed 42, and color is re-ranked by exact Earth-Mover
-distance over the colors each document uses — [`reports/eval_results.md`](reports/eval_results.md).
+Every number in this section is regenerated from a committed command into a committed report.
+Five methods run on each dataset at the same 4,000-document sample budget and seed 42, beside an
+exact chance row:
 
-| Dataset | Method | Accuracy | Macro F1 | Bits/token | MRR | Recall@5 |
+- the **color histogram**, which shortlists the 100 nearest training documents by approximate
+  (HNSW) cosine similarity over its 4,096 bins and re-ranks the shortlist by exact Earth-Mover
+  distance over the colors each document uses;
+- two whole-document controls, which map each document's whole text through the same projector
+  to **one color** (three float32) or **one code** (its 12-bit palette code) and rank every
+  training document by Euclidean Lab distance, the Earth-Mover distance between one-color
+  documents;
+- **TF-IDF**, a 5,000-term vocabulary feeding logistic regression;
+- the **full embedding**, one 384-dim whole-text vector per document, ranked by approximate cosine
+  similarity (HNSW).
+
+The rows are in [`reports/eval_results.md`](reports/eval_results.md).
+
+| Dataset | Method | Accuracy | Macro F1 | Bits/doc | MRR | Recall@5 |
 |---|---|---|---|---|---|---|
-| **AG News** (4-class, 4,000) | Color | 81.57% | 81.58% | 12 | 0.85 | 0.93 |
+| **AG News** (4-class, 4,000) | Color histogram | 81.57% | 81.58% | 25.1 | 0.85 | 0.93 |
+| | One color per document | 81.75% | 81.77% | 96 | 0.84 | 0.93 |
+| | One code per document | 81.57% | 81.59% | 12 | — | — |
 | | TF-IDF | 86.30% | 86.24% | — | — | — |
-| | HNSW | 88.90% | 88.90% | 12,288 | 0.90 | 0.97 |
-| **IMDB** (2-class, 600) | Color | 53.33% | 53.32% | 12 | 0.73 | 0.98 |
-| | TF-IDF | 77.67% | 77.65% | — | — | — |
-| | HNSW | 64.17% | 62.65% | 12,288 | 0.76 | 0.95 |
-| **20 Newsgroups** (20-class, 600) | Color | 17.83% | 16.95% | 12 | 0.27 | 0.45 |
-| | TF-IDF | 45.17% | 40.58% | — | — | — |
-| | HNSW | 58.67% | 56.37% | 12,288 | 0.64 | 0.81 |
+| | Full embedding (HNSW) | 88.90% | 88.90% | 12,288 | 0.90 | 0.97 |
+| | Chance | 25.00% | — | — | 0.46 | 0.76 |
+| **IMDB** (2-class, 4,000) | Color histogram | 53.95% | 53.91% | 180.0 | 0.71 | 0.96 |
+| | One color per document | 54.57% | 54.57% | 96 | 0.71 | 0.97 |
+| | One code per document | 56.73% | 56.68% | 12 | — | — |
+| | TF-IDF | 84.68% | 84.67% | — | — | — |
+| | Full embedding (HNSW) | 68.95% | 68.63% | 12,288 | 0.78 | 0.96 |
+| | Chance | 50.00% | — | — | 0.69 | 0.97 |
+| **20 Newsgroups** (20-class, 4,000) | Color histogram | 19.53% | 19.01% | 235.6 | 0.31 | 0.47 |
+| | One color per document | 17.87% | 17.04% | 96 | 0.29 | 0.45 |
+| | One code per document | 19.48% | 18.68% | 12 | — | — |
+| | TF-IDF | 61.00% | 58.82% | — | — | — |
+| | Full embedding (HNSW) | 66.57% | 64.84% | 12,288 | 0.72 | 0.84 |
+| | Chance | 5.00% | — | — | 0.13 | 0.23 |
 
-On AG News, color classifies 4.7 points below TF-IDF and 7.3 below HNSW while storing 1,024×
-less per token. Retrieval is scored on its own ranking: by the same perceptual distance the
-classifier uses, color reaches MRR 0.85 and recall@5 0.93 against HNSW's 0.90 and 0.97. Relevance
-is label-based — a same-class document surfacing near the query, the standard metric-learning
-Recall@K convention. TF-IDF is classification-only and is skipped under `--task retrieval`.
+The single-color rows vote differently from the histogram. The histogram votes among its five
+nearest after re-ranking. In the single-color rows every training document at or within the
+fifth-nearest distance votes, so in the one-code row every document that shares the fifth-nearest
+code counts, and a label tie goes to the smaller summed distance.
 
-The projector is trained on AG News and applied unchanged elsewhere, so the other two rows
-measure transfer. Topic-trained colors do not encode sentiment: IMDB lands at 53.33%, barely
-above the 50% binary chance rate. 20 Newsgroups reaches 17.83%, 3.6× the 5% chance rate. On IMDB
-the full-precision embedding baseline also trails TF-IDF, so part of that gap belongs to the
-embedding rather than the color bottleneck. Per-dataset retraining is not done.
+Per sentence code the compression is exactly 1024:1, but a document is a list of codes. As a code
+list the histogram is about 25 bits per AG News document, about 490× smaller than the 12,288-bit
+embedding, and about 68× and 52× smaller on the longer IMDB and 20 Newsgroups documents. One code
+per document is exactly 1,024× smaller. The evaluation index holds a dense 4,096-bin histogram per
+document, so this implementation does not realise the saving in memory.
 
-**How much structure survives.** The Spearman correlation between embedding cosine similarity and
-color distance is ρ = −0.3904, printed by `train`. It is negative by design — closer meanings map
-to closer colors — and −1 would be perfect preservation, so |ρ| ≈ 0.39 is weak-to-moderate
-neighborhood preservation: real structure survives the 12-bit color, and a meaningful share is
-lost.
+On AG News the histogram, one color and one code per document are not distinguishable at this
+test size, under their different votes: the gaps are at most 0.2 points, against a margin of 1.7.
+All three trail TF-IDF by 4.55 to 4.73 points and the full embedding by 7.15 to 7.33.
+
+The histogram's retrieval re-ranks its cosine shortlist, one color per document ranks every training
+document, and the full embedding is searched by HNSW. All are scored by label: relevance is a
+same-class document near the query, the standard metric-learning Recall@K convention, with MRR
+truncated at depth 10. The floors are high. A uniformly random ranking scores MRR 0.46 and recall@5
+0.76 on AG News, against the histogram's 0.85 and 0.93 and the full embedding's 0.90 and 0.97. On
+two-class IMDB recall@5 is uninformative: a random ranking scores 0.9688, above the histogram's
+0.9600, one color's 0.9653 and the full embedding's 0.9643. Retrieval does separate the histogram
+from one color per document at some cut-offs: on AG News recall@10 is 0.9688 against 0.9550, a gap
+of 1.38 points against a margin of 0.86, and on 20 Newsgroups recall@1 is 0.1835 against 0.1585 and
+recall@10 0.6525 against 0.6282. TF-IDF and one code per document are classification-only; documents
+that share a code tie, so any single ranking of them is arbitrary.
+
+The projector is trained on AG News and applied unchanged elsewhere, so the other two datasets
+measure transfer. Topic-trained colors carry little sentiment. On IMDB the histogram reaches 53.95%,
+3.95 points above the 50% chance rate against a margin of 1.6. One code per document, with its
+different vote, reaches 56.73%, 2.78 points above the histogram against a margin of 2.22; one color
+per document is not distinguishable from the histogram at this test size. 20 Newsgroups reaches
+19.53%, 3.9× the 5% uniform rate and 3.7× the 5.35% rate of always guessing the most frequent label,
+and its three color rows, under their different votes, are not distinguishable from each other at
+this test size. On IMDB the full embedding also trails TF-IDF, by 15.7 points, so part of that gap
+belongs to the embedding rather than the color bottleneck. Per-dataset retraining is not done.
+
+**What the controls can and cannot show.** The projector was trained with labels on whole-text
+embeddings, so the single-color controls give it its training input, while the histogram feeds it
+one sentence at a time. That may favor the controls. The whole-text rows, in turn, see at most
+256 word-pieces of a document, while the histogram sees every sentence, and that may favor the
+histogram. Neither effect is measured here, and no quantizer of the embedding at the same size,
+such as a 4,096-centroid k-means code, has been compared.
+
+**How much structure survives.** On a held-out slice the Spearman correlation between embedding
+cosine similarity and color distance is ρ = −0.3811 for the shipped projector
+([`reports/structure_objective.md`](reports/structure_objective.md)). It is negative by design —
+closer meanings map to closer colors — and −1 would be perfect preservation, so |ρ| ≈ 0.38 is
+weak-to-moderate neighborhood preservation: real structure survives the projection to Lab, and a
+meaningful share is lost.
 
 **What that share is lost to.** The projector was scored on ρ but never trained on it, so the
 residual could never be attributed. Training the same architecture on the metric it is judged by
@@ -77,10 +137,25 @@ are in [`reports/structure_objective.md`](reports/structure_objective.md).
 A Project Gutenberg corpus of 22 authors and 133 works is a first-class dataset source: the
 parent directory is the label, and whole works are held out per author, so accuracy measures
 generalization to unseen books rather than memorization of one. A projector trained and
-validation-selected on it reaches **10.8%** held-out 22-way authorship accuracy — 2.4× the 4.5%
-chance rate — against 37.2% for full-lexical TF-IDF. That gap is what 12 bits per sentence costs.
+validation-selected on it reaches **10.8%** held-out 22-way authorship accuracy, 2.4× the 4.5%
+chance rate. That row ranks a cosine shortlist by Jensen-Shannon distance. TF-IDF, a 5,000-term
+vocabulary feeding logistic regression, reaches 37.2%, and the full 384-dim embedding 24.7%. One
+color per paragraph reaches 12.2% and one code per paragraph 14.7%. Their differences from the
+histogram are within the noise of a 22-work test set, and the single-color rows vote differently:
+every paragraph at or within the fifth-nearest distance votes.
 
-More training data helps. An 8-seed sweep over the paragraphs-per-work cap moves accuracy from
+Of the 26.4-point gap to TF-IDF, 13.9 points lie between the full embedding and the color
+histogram for the shipped documents projector. It was trained at a cap of 300 paragraphs per work
+on whole-paragraph embeddings, its checkpoint was selected noisily on the validation accuracy of
+one code per paragraph, and every reference paragraph was in its training set. Whether that split
+is a general cost of 12-bit color has not been measured, and it is not only this checkpoint's: on
+the same references and test set, the scaling sweep's eight checkpoints trained at the same
+300-paragraph cap average 0.183 for the histogram, 6.4 points below the full embedding. The rest
+of the gap to TF-IDF is the embedding model and the classifier: MiniLM against TF-IDF, and a
+nearest-neighbour vote against a trained logistic regression.
+
+The scaling sweep scores only the color histogram row, always under Jensen-Shannon distance, and
+more training data helps it. Over 8 seeds, raising the paragraphs-per-work cap moves accuracy from
 0.127 at 60 to 0.141 at 150 and 0.183 at 300 (+0.057 overall, 1.45×), with most of the gain
 between 150 and 300 — [`reports/documents_authorship.md`](reports/documents_authorship.md).
 
@@ -90,11 +165,11 @@ between 150 and 300 — [`reports/documents_authorship.md`](reports/documents_au
 
 The 1024:1 headline is one operating point. Sweeping the bit budget turns it into a measured
 frontier against gzip and Product Quantization at matched budgets. Color-VQ's mean ΔE falls from
-116.7 at 3 bits to 6.8 at 12 bits, while gzip stays lossless at ~11,400 bits/token. Downstream
-accuracy rises with the budget and is highest at 12 bits: 0.7970 under exact Earth-Mover distance
-over 3 seeds, level with 0.7967 at 9. Jensen-Shannon is the exception — it peaks at 9 bits
-(0.7777) and falls to 0.7313 at 12 — because at 4,096 bins a 1-3 sentence item is a ~3-hot
-histogram and JS saturates on disjoint supports. The earlier reading of that drop as a cost of the
+116.7 at 3 bits to 6.8 at 12 bits, while gzip stays lossless at ~11,400 bits/token. Under exact
+Earth-Mover distance over 3 seeds, downstream accuracy rises with the budget up to 9 bits, 0.7967,
+and is 0.7970 at 12. Jensen-Shannon is the exception — it peaks at 9 bits (0.7777) and falls to
+0.7313 at 12 — because at 4,096 bins a 1-3 sentence item is a ~3-hot histogram and JS saturates
+on disjoint supports. The earlier reading of that drop as a cost of the
 bit budget was a metric artifact — [`reports/rate_distortion.md`](reports/rate_distortion.md), and
 the same sweep over the authored corpus in
 [`reports/documents_rate_distortion.md`](reports/documents_rate_distortion.md). The figure plots
@@ -123,17 +198,21 @@ tox -e interpretability -- --config configs/interpretability.yaml --dataset imdb
 
 | The article proposed | Where this landed |
 |---|---|
-| Full pipeline: Lab mapping → 4,096-color palette → color-histogram documents → Wasserstein retrieval, with topic, sentiment, and search tasks | Shipped |
+| Full pipeline: Lab mapping → 4,096-color palette → color-histogram documents → Wasserstein retrieval, with topic, sentiment, and search tasks | Shipped. Evaluation re-ranks a cosine shortlist by the histogram distance; the corpus-search commands rank the whole corpus by it |
 | Interpretable hue / lightness / chroma axes | Shipped, and validated against a negative control |
-| ~2,000:1 compression, assuming 768-dim embeddings | Partial: an exact 1024:1 at the shipped 384-dim model |
-| "Competitive accuracy with dramatically less space" | Partial: the space holds, the accuracy trails, and the cost is quantified on a rate–distortion frontier |
+| ~2,000:1 compression, assuming 768-dim embeddings | Partial: an exact 1024:1 per sentence code at the shipped 384-dim model, about 490× per AG News document as a code list |
+| "Competitive accuracy with dramatically less space" | Partial: the representation is smaller, but the evaluation index holds dense histograms, so the saving is not realised in memory; in classification every color row trails TF-IDF and the full embedding, and one color per document is not distinguishable from the histogram at the test sizes used |
 | Lossless storage (the article is lossy-only) | Beyond the article: a byte-exact A4 color-barcode codec |
 | Other perceptual modalities (sound, touch, taste) | Future work |
 
 ## Limitations
 
-- Color classification trails TF-IDF and HNSW at every matched budget measured here. The
-  compression is real and so is the accuracy cost.
+- In classification every color row, the histogram and both single-color controls, trails TF-IDF and
+  the full embedding on every dataset measured here. The compression per sentence code is exact, but
+  no quantizer of the embedding at the same size has been compared, so whether color is a good use
+  of those bits is untested.
+- The authorship color rows depend on one documents-projector checkpoint, selected noisily on the
+  validation accuracy of one code per paragraph. Retraining it is a recorded follow-up.
 - Structure preservation is not a proxy for task accuracy, and the shipped projector is
   deliberately not the best-correlated one available. The strongest objective measured reaches
   ρ = −0.5196 but scores 0.7354 on AG News at the matched 4,000 budget; the shipped projector sits
@@ -155,14 +234,17 @@ tox -e interpretability -- --config configs/interpretability.yaml --dataset imdb
 
 ## Gallery
 
-Authors settle into color neighborhoods, and every book becomes an A4 color signature — one cell
-per book, ordered by author:
+A seeded sample of training paragraphs, each encoded to a color distribution, projected to 2-D with
+t-SNE and colored by author from a ten-color palette, so with 22 authors several share a color.
+t-SNE keeps local neighborhoods, not the distances between groups, so the picture shows the encoding
+rather than author clusters. Below it, every book becomes an A4 color signature — one cell per book,
+ordered by author:
 
 ![t-SNE of document color distributions, colored by author](reports/figures/documents_color_tsne.png)
 
 ![Contact sheet of the A4 color signature for each of the 133 works](reports/figures/documents_a4_gallery.png)
 
-The same book, colored two ways: its meaning at 1024:1, and its exact bytes.
+The same book, colored two ways: its meaning at 12 bits per sentence, and its exact bytes.
 
 ![On the Origin of Species rendered as a lossy semantic signature beside its lossless color barcode](reports/figures/documents_two_ways.png)
 
@@ -181,8 +263,8 @@ the [image gallery on Google Drive](https://drive.google.com/drive/folders/1kfEN
 
 ## Pipeline
 
-Processes in blue, artifacts in green — a lossy semantic path at 1024:1, and a separate
-model-free lossless codec:
+Processes in blue, artifacts in green — a lossy semantic path at 1024:1 per sentence code, and a
+separate model-free lossless codec:
 
 ```mermaid
 flowchart TD
@@ -197,7 +279,7 @@ flowchart TD
     TRAIN --> MODEL["projector.pth"]
     TRAIN --> CB["codebook.pkl · 4,096 colors"]
 
-    subgraph ENCODE["Semantic encoding — lossy, 1024:1"]
+    subgraph ENCODE["Semantic encoding — lossy, 1024:1 per sentence code"]
         EMB["384-dim embedding"] --> PROJ["projector → CIE Lab"] --> QZ["quantize → 12-bit color"] --> HIST["color histogram<br/>document = color distribution"]
     end
     HF --> EMB
@@ -340,12 +422,15 @@ the training-set size of `projector.pth`. Under this config it is also the defau
 tox -e train -- --config configs/agnews_run.yaml --mapper-type supervised
 ```
 
-Training prints `Structure-preservation correlation: -0.3904`.
+Training prints `Structure-preservation correlation: -0.3904`. That figure is in-sample: the best
+epoch's score on 256 of the projector's own training embeddings, the same slice that selected that
+epoch. The held-out figure quoted above, −0.3811, comes from
+[`reports/structure_objective.md`](reports/structure_objective.md).
 
 The multi-dataset table at the top of this file comes from one command:
 
 ```bash
-tox -e eval_suite -- --datasets ag_news imdb newsgroups --budgets 4000 600 600 --config configs/agnews_full.yaml --mapper-type unconstrained --task both
+tox -e eval_suite -- --datasets ag_news imdb newsgroups --methods color document_color document_code tfidf hnsw --budgets 4000 4000 4000 --config configs/agnews_full.yaml --mapper-type unconstrained --task both
 ```
 
 Trained artifacts land under `artifacts/` and are git-ignored: `models/projector.pth`,

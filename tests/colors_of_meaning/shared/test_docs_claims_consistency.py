@@ -74,6 +74,23 @@ def _retired_distance_proxy_terms_in(document: str) -> list[str]:
     return [term for term in RETIRED_DISTANCE_PROXY_TERMS if term.lower() in lowered]
 
 
+RETIRED_COMPRESSION_CLAIMS = (
+    "rather than by cosine similarity",
+    "less per token",
+    "12 bits per sentence costs",
+    "full-lexical",
+)
+
+
+def _normalised(document: str) -> str:
+    return " ".join(document.split())
+
+
+def _retired_compression_claims_in(document: str) -> list[str]:
+    normalised = _normalised(document)
+    return [claim for claim in RETIRED_COMPRESSION_CLAIMS if claim in normalised]
+
+
 STATUS_EMOJI = ("✅", "◑", "➕", "⬜", "✓", "\U0001f4c2", "\U0001f4c4")
 NON_COMMAND_ENVIRONMENTS = frozenset({"format", "watch", "clean", "build", "publish"})
 ENVIRONMENT_HEADER_PREFIX = "[testenv:"
@@ -158,6 +175,23 @@ class TestDocsDoNotDescribeRetiredDistanceProxy:
 
     def test_should_not_describe_the_retired_distance_proxy_when_reading_design_doc(self) -> None:
         assert_that(_retired_distance_proxy_terms_in(_read_design_doc())).is_empty()
+
+
+class TestDocsDiscloseTheEvaluationShortlist:
+    def test_should_not_repeat_the_retired_compression_claims_when_reading_readme(self) -> None:
+        assert_that(_retired_compression_claims_in(_read_readme())).is_empty()
+
+    def test_should_not_claim_matched_bit_budgets_when_reading_design_doc(self) -> None:
+        assert_that(_normalised(_read_design_doc())).does_not_contain("matched bit budgets")
+
+    def test_should_mention_the_shortlist_when_reading_readme(self) -> None:
+        assert_that(_normalised(_read_readme())).contains("shortlist")
+
+    def test_should_mention_the_shortlist_when_reading_design_doc(self) -> None:
+        assert_that(_normalised(_read_design_doc())).contains("shortlist")
+
+    def test_should_mention_the_shortlist_when_reading_cli_doc(self) -> None:
+        assert_that(_normalised(_read_cli_doc())).contains("shortlist")
 
 
 class TestReadmeStaysSuccinct:

@@ -1,11 +1,13 @@
 import logging
+import math
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
 
 import tyro
 
+from colors_of_meaning.application.use_case.chance_floor_use_case import ChanceFloorUseCase
 from colors_of_meaning.application.use_case.encode_document_use_case import (
     EncodeDocumentUseCase,
 )
@@ -18,6 +20,7 @@ from colors_of_meaning.application.use_case.evaluation_suite_use_case import (
 from colors_of_meaning.application.use_case.retrieval_evaluate_use_case import (
     RetrievalEvaluateUseCase,
 )
+from colors_of_meaning.domain.model.chance_floor import ChanceFloor
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.classifier import Classifier
@@ -42,6 +45,15 @@ from colors_of_meaning.infrastructure.evaluation.color_histogram_classifier impo
 from colors_of_meaning.infrastructure.evaluation.color_histogram_retriever import (
     ColorHistogramRetriever,
 )
+from colors_of_meaning.infrastructure.evaluation.document_color_classifier import (
+    DocumentColorClassifier,
+)
+from colors_of_meaning.infrastructure.evaluation.document_color_retrieval_core import (
+    DocumentColorRetrievalCore,
+)
+from colors_of_meaning.infrastructure.evaluation.document_color_retriever import (
+    DocumentColorRetriever,
+)
 from colors_of_meaning.infrastructure.evaluation.embedding_retriever import (
     EmbeddingRetriever,
 )
@@ -58,10 +70,91 @@ from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 logger = logging.getLogger(__name__)
 
 DEFAULT_DATASETS = ["ag_news", "imdb", "newsgroups"]
-DEFAULT_METHODS = ["color", "tfidf", "hnsw"]
-_BITS_PER_TOKEN: Dict[str, Optional[float]] = {"color": 12.0, "hnsw": 12288.0, "tfidf": None}
-_RETRIEVAL_CAPABLE = frozenset({"color", "hnsw"})
-_EXACT_RANKING_STATEMENT = "Color rows are re-ranked by exact Earth-Mover distance over the colors each document uses."
+DEFAULT_METHODS = ["color", "document_color", "document_code", "tfidf", "hnsw"]
+_RETRIEVAL_CAPABLE = frozenset({"color", "document_color", "hnsw"})
+_DOCUMENT_COLOR_METHODS = frozenset({"document_color", "document_code"})
+_WHOLE_TEXT_METHODS = _DOCUMENT_COLOR_METHODS | {"hnsw"}
+_FIXED_DISTANCES = {"document_color": "euclidean", "document_code": "euclidean", "hnsw": "cosine"}
+_SHORTLIST = (
+    "Color rows shortlist the 100 nearest training documents by cosine similarity over the {bins:,} histogram "
+    "bins (approximate HNSW), then re-rank them by"
+)
+_EXACT_RANKING_STATEMENT = (
+    f"{_SHORTLIST} exact Earth-Mover distance over the colors each document uses; ties keep their cosine order."
+)
+MethodSentences = Tuple[Tuple[FrozenSet[str], str], ...]
+_METHOD_DEFINITIONS: Tuple[MethodSentences, ...] = (
+    (
+        (
+            frozenset({"color"}),
+            "Color rows vote for the most common label among the {k} nearest after re-ranking; a label tie goes "
+            "to the label met first.",
+        ),
+    ),
+    (
+        (
+            frozenset({"document_color"}),
+            "The document_color control embeds the whole text, maps it through the projector to one color and "
+            "stores that color as three float32.",
+        ),
+        (
+            frozenset({"document_code"}),
+            "The document_code control embeds the whole text, maps it through the projector to one color and "
+            "stores that color as its {code_bits}-bit palette code.",
+        ),
+        (
+            _DOCUMENT_COLOR_METHODS,
+            "Each control row ranks every training document by Euclidean Lab distance, which between one-color "
+            "documents is the Earth-Mover distance. Every training document at or within the k-th nearest "
+            "distance (k = {k}) votes and the most common label wins; a label tie goes to the smaller summed "
+            "distance, then the lower label.",
+        ),
+        (
+            frozenset({"document_code"}),
+            "Because documents that share a code tie, document_code often votes with more than {k}, and it is "
+            "classification-only.",
+        ),
+    ),
+    (
+        (
+            frozenset({"hnsw"}),
+            "The hnsw row ranks the full 384-dim whole-text embedding by approximate cosine similarity (HNSW) and "
+            "votes for the most common label among the {k} nearest; a label tie goes to the label met first.",
+        ),
+    ),
+    (
+        (
+            frozenset({"tfidf"}),
+            "The tfidf row is logistic regression over a 5,000-term TF-IDF vocabulary, not a vote.",
+        ),
+    ),
+)
+_PROJECTOR_CAVEAT = (
+    "The projector was trained with labels on whole-text embeddings. Each control row gives it a whole text, as "
+    "in training, while the color histogram feeds it sentences. That may favor the controls, as truncation may "
+    "favor the histogram."
+)
+_CHANCE_ACCURACY_DEFINITION = (
+    "The chance row is the exact expectation of uniformly random labels, scored as every row is. Macro-F1 is not "
+    "computed for chance."
+)
+_CHANCE_RANKING_DEFINITION = (
+    "The chance row is the exact expectation of uniformly random labels and of a uniformly random ranking of "
+    "the training documents, scored as every row is. Recall@k means a same-class document in the top k; MRR is "
+    "truncated at depth {depth}. Macro-F1 is not computed for chance."
+)
+_BITS_PHRASES = {
+    "color": "{code_bits} bits per sentence code for color",
+    "document_color": "three float32 for document_color",
+    "document_code": "one {code_bits}-bit code for document_code",
+    "hnsw": "384 float32 for hnsw",
+    "tfidf": "none for tfidf (n/a)",
+}
+_COLOR_INDEX_MEMORY = "The color index holds a dense {bins:,}-bin histogram per document."
+_DOCUMENT_CODE_RETRIEVAL_REASON = (
+    "document_code is classification-only because documents that share a palette code tie, so any single "
+    "ranking of them is arbitrary; scoring the expectation over tie orders is a follow-up."
+)
 
 
 @dataclass
@@ -130,6 +223,21 @@ def _build_color_retriever(
     return ColorHistogramRetriever(embedding_adapter, encode_use_case, distance_calculator)
 
 
+def _control_codebook(method: str, codebook: ColorCodebook) -> Optional[ColorCodebook]:
+    if method == "document_code":
+        return codebook
+    return None
+
+
+def _build_document_color_core(
+    method: str,
+    embedding_adapter: SentenceEmbeddingAdapter,
+    color_mapper: ColorMapper,
+    codebook: ColorCodebook,
+) -> DocumentColorRetrievalCore:
+    return DocumentColorRetrievalCore(embedding_adapter, color_mapper, codebook=_control_codebook(method, codebook))
+
+
 def _build_classifier(
     cell: EvaluationCell,
     args: EvalSuiteArgs,
@@ -142,6 +250,9 @@ def _build_classifier(
         return _build_color_classifier(
             embedding_adapter, color_mapper, codebook, config, cell.distance, args.k_neighbors
         )
+    if cell.method in _DOCUMENT_COLOR_METHODS:
+        core = _build_document_color_core(cell.method, embedding_adapter, color_mapper, codebook)
+        return DocumentColorClassifier(core, k=args.k_neighbors)
     if cell.method == "tfidf":
         return TFIDFClassifier()
     if cell.method == "hnsw":
@@ -159,6 +270,10 @@ def _build_retriever(
 ) -> Retriever:
     if cell.method == "color":
         return _build_color_retriever(embedding_adapter, color_mapper, codebook, config, cell.distance)
+    if cell.method == "document_color":
+        return DocumentColorRetriever(
+            _build_document_color_core(cell.method, embedding_adapter, color_mapper, codebook)
+        )
     if cell.method == "hnsw":
         return EmbeddingRetriever(embedding_adapter)
     raise ValueError(f"Retrieval not supported for method: {cell.method}")
@@ -208,7 +323,6 @@ def _build_cell(dataset_name: str, budget: int, method: str, distance: str) -> E
         method=method,
         distance=distance,
         budget=budget,
-        bits_per_token=_BITS_PER_TOKEN[method],
         supports_retrieval=method in _RETRIEVAL_CAPABLE,
     )
 
@@ -222,6 +336,15 @@ def _build_cells(args: EvalSuiteArgs) -> List[EvaluationCell]:
     ]
 
 
+def _chance_floors(args: EvalSuiteArgs, seed: Optional[int]) -> Dict[str, ChanceFloor]:
+    return {
+        dataset_name: ChanceFloorUseCase(_setup_dataset(dataset_name)).execute(
+            k_values=args.k_values, max_samples=budget, seed=seed
+        )
+        for dataset_name, budget in zip(args.datasets, _cell_budgets(args), strict=True)
+    }
+
+
 def _retrieval_reported(evaluated_cells: Sequence[EvaluatedCell]) -> bool:
     return any(
         evaluated.retrieval is not None or evaluated.retrieval_skip_reason is not None for evaluated in evaluated_cells
@@ -229,19 +352,50 @@ def _retrieval_reported(evaluated_cells: Sequence[EvaluatedCell]) -> bool:
 
 
 def _result_columns(retrieval_reported: bool) -> List[str]:
-    columns = ["dataset", "method", "distance", "budget", "accuracy", "macro_f1", "bits/token"]
+    columns = ["dataset", "method", "distance", "budget", "accuracy", "macro_f1", "bits/doc"]
     if retrieval_reported:
         columns += ["mrr", "recall@k"]
     return columns + ["seconds"]
 
 
-def _result_rows(evaluated_cells: Sequence[EvaluatedCell]) -> List[str]:
+def _result_rows(evaluated_cells: Sequence[EvaluatedCell], chance_floors: Dict[str, ChanceFloor]) -> List[str]:
     retrieval_reported = _retrieval_reported(evaluated_cells)
     columns = _result_columns(retrieval_reported)
     rows = ["| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
-    for evaluated in evaluated_cells:
-        rows.append(_result_row(evaluated, retrieval_reported))
+    for dataset_name in _datasets_in_order(evaluated_cells):
+        rows += _dataset_rows(dataset_name, evaluated_cells, chance_floors, retrieval_reported)
     return rows
+
+
+def _datasets_in_order(evaluated_cells: Sequence[EvaluatedCell]) -> List[str]:
+    return list(dict.fromkeys(evaluated.cell.dataset for evaluated in evaluated_cells))
+
+
+def _dataset_rows(
+    dataset_name: str,
+    evaluated_cells: Sequence[EvaluatedCell],
+    chance_floors: Dict[str, ChanceFloor],
+    retrieval_reported: bool,
+) -> List[str]:
+    dataset_cells = [evaluated for evaluated in evaluated_cells if evaluated.cell.dataset == dataset_name]
+    rows = [_result_row(evaluated, retrieval_reported) for evaluated in dataset_cells]
+    if dataset_name in chance_floors:
+        rows.append(
+            _chance_row(dataset_name, dataset_cells[0].cell.budget, chance_floors[dataset_name], retrieval_reported)
+        )
+    return rows
+
+
+def _format_budget(budget: Optional[int]) -> str:
+    return "full" if budget is None else str(budget)
+
+
+def _chance_row(dataset_name: str, budget: Optional[int], floor: ChanceFloor, retrieval_reported: bool) -> str:
+    values = [dataset_name, "chance", "n/a", _format_budget(budget), f"{floor.accuracy:.4f}", "n/a", "n/a"]
+    if retrieval_reported:
+        values += [f"{floor.mrr:.4f}", _format_recall(floor.recall_at_k)]
+    values.append("n/a")
+    return "| " + " | ".join(values) + " |"
 
 
 def _format_recall(recall_at_k: Dict[int, float]) -> str:
@@ -257,24 +411,30 @@ def _retrieval_cells(evaluated: EvaluatedCell) -> Tuple[str, str]:
 
 
 def _reported_distance(cell: EvaluationCell) -> str:
-    if cell.method != "color":
+    if cell.method == "color":
+        return cell.distance
+    return _FIXED_DISTANCES.get(cell.method, "n/a")
+
+
+def _format_bits(bits: Optional[float]) -> str:
+    if bits is None:
         return "n/a"
-    return cell.distance
+    if float(bits).is_integer():
+        return f"{bits:.0f}"
+    return f"{bits:.1f}"
 
 
 def _result_row(evaluated: EvaluatedCell, retrieval_reported: bool = False) -> str:
     cell = evaluated.cell
     result = evaluated.result
-    budget = "full" if cell.budget is None else str(cell.budget)
-    bits = "n/a" if cell.bits_per_token is None else f"{cell.bits_per_token:.2f}"
     values = [
         cell.dataset,
         cell.method,
         _reported_distance(cell),
-        budget,
+        _format_budget(cell.budget),
         f"{result.accuracy:.4f}",
         f"{result.macro_f1:.4f}",
-        bits,
+        _format_bits(result.representation_bits_per_document),
     ]
     if retrieval_reported:
         values += list(_retrieval_cells(evaluated))
@@ -299,51 +459,164 @@ def _reproduce_command(args: EvalSuiteArgs) -> str:
     task_flag = f" --task both --k-values {' '.join(str(k) for k in args.k_values)}" if args.task == "both" else ""
     return (
         f"tox -e eval_suite -- --datasets {' '.join(args.datasets)} --methods {' '.join(args.methods)} "
-        f"--distance {args.distance} {budget_flag} --config {args.config} --mapper-type {args.mapper_type}{task_flag}"
+        f"--distance {args.distance} {budget_flag} --config {args.config} --mapper-type {args.mapper_type} "
+        f"--model-path {args.model_path} --codebook-path {args.codebook_path} --k-neighbors {args.k_neighbors}"
+        f"{task_flag}"
     )
 
 
-def _results_note(retrieval_reported: bool) -> str:
-    if retrieval_reported:
+def _results_note(methods: Sequence[str], retrieval_reported: bool, chance_floors: Dict[str, ChanceFloor]) -> str:
+    return " ".join(filter(None, [_metrics_note(methods, retrieval_reported), _majority_class_note(chance_floors)]))
+
+
+def _metrics_note(methods: Sequence[str], retrieval_reported: bool) -> str:
+    if not retrieval_reported:
         return (
-            "Classification metrics for every method; label-based MRR and recall@k for the retrieval-capable "
-            "methods (color, hnsw). TF-IDF is classification-only, so its retrieval cells are skipped and shown "
-            "as n/a."
+            "Classification metrics only. Retrieval quality (label-based MRR and recall@k) is measured separately "
+            "via `eval --task retrieval` and is not reported as a constant here."
         )
+    return " ".join([_retrieval_capable_sentence(methods), *_classification_only_sentences(_unranked(methods))])
+
+
+def _retrieval_capable_sentence(methods: Sequence[str]) -> str:
+    ranked = [method for method in methods if method in _RETRIEVAL_CAPABLE]
+    if not ranked:
+        return "Classification metrics for every method; no method run here supports retrieval."
     return (
-        "Classification metrics only. Retrieval quality (label-based MRR and recall@k) is measured separately "
-        "via `eval --task retrieval` and is not reported as a constant here."
+        "Classification metrics for every method; label-based MRR and recall@k for the retrieval-capable methods "
+        f"({', '.join(ranked)})."
     )
 
 
-def _ranking_statement(distance: str) -> str:
+def _unranked(methods: Sequence[str]) -> List[str]:
+    return [method for method in methods if method not in _RETRIEVAL_CAPABLE]
+
+
+def _classification_only_sentences(unranked: List[str]) -> List[str]:
+    if not unranked:
+        return []
+    skipped = (
+        f"Retrieval cells are skipped and shown as n/a for the classification-only methods ({', '.join(unranked)})."
+    )
+    return [skipped, *([_DOCUMENT_CODE_RETRIEVAL_REASON] if "document_code" in unranked else [])]
+
+
+def _majority_class_note(chance_floors: Dict[str, ChanceFloor]) -> str:
+    if not chance_floors:
+        return ""
+    accuracies = ", ".join(
+        f"{dataset_name} {floor.majority_class_accuracy:.4f}" for dataset_name, floor in chance_floors.items()
+    )
+    return f"Always guessing the most frequent training label scores {accuracies}."
+
+
+def _ranking_statement(distance: str, palette_size: int) -> str:
     if distance == "wasserstein":
-        return _EXACT_RANKING_STATEMENT
-    return f"Color rows are re-ranked by {distance} distance."
+        return _EXACT_RANKING_STATEMENT.format(bins=palette_size)
+    return f"{_SHORTLIST.format(bins=palette_size)} {distance} distance; ties keep their cosine order."
 
 
-def _color_ranking_lines(args: EvalSuiteArgs) -> List[str]:
+def _color_ranking_lines(args: EvalSuiteArgs, palette_size: int) -> List[str]:
     if "color" not in args.methods:
         return []
-    return [_ranking_statement(args.distance)]
+    return [_ranking_statement(args.distance, palette_size)]
 
 
-def _report_lines(evaluated_cells: Sequence[EvaluatedCell], args: EvalSuiteArgs) -> List[str]:
+def _code_bits(palette_size: int) -> str:
+    return _format_bits(math.log2(palette_size))
+
+
+def _owned_sentences(sentences: MethodSentences, methods: Set[str], facts: Dict[str, object]) -> str:
+    return " ".join(sentence.format(**facts) for owners, sentence in sentences if owners & methods)
+
+
+def _method_definition_lines(args: EvalSuiteArgs, palette_size: int) -> List[str]:
+    facts: Dict[str, object] = {"k": args.k_neighbors, "code_bits": _code_bits(palette_size)}
+    paragraphs = [_owned_sentences(sentences, set(args.methods), facts) for sentences in _METHOD_DEFINITIONS]
+    return [paragraph for paragraph in paragraphs if paragraph]
+
+
+def _confound_lines(methods: Sequence[str]) -> List[str]:
+    whole_text = [method for method in methods if method in _WHOLE_TEXT_METHODS]
+    if "color" not in methods or not whole_text:
+        return []
+    truncation = (
+        f"Each whole-text row ({', '.join(whole_text)}) sees at most 256 word-pieces of its document, while the "
+        "color histogram sees every sentence."
+    )
+    return [" ".join([truncation, *_projector_caveats(methods)])]
+
+
+def _projector_caveats(methods: Sequence[str]) -> List[str]:
+    return [_PROJECTOR_CAVEAT] if _DOCUMENT_COLOR_METHODS & set(methods) else []
+
+
+def _chance_definition_lines(args: EvalSuiteArgs, chance_reported: bool, retrieval_reported: bool) -> List[str]:
+    if not chance_reported:
+        return []
+    if retrieval_reported:
+        return [_CHANCE_RANKING_DEFINITION.format(depth=max(args.k_values))]
+    return [_CHANCE_ACCURACY_DEFINITION]
+
+
+def _bits_definition(methods: Sequence[str], palette_size: int) -> str:
+    code_bits = _code_bits(palette_size)
+    phrases = ", ".join(
+        _BITS_PHRASES[method].format(code_bits=code_bits) for method in methods if method in _BITS_PHRASES
+    )
+    definition = (
+        "The bits/doc column is the size of the representation each method compares per training document, not "
+        f"the memory of its evaluation index: {phrases}."
+    )
+    return " ".join([definition, *_color_index_memory(methods, palette_size)])
+
+
+def _color_index_memory(methods: Sequence[str], palette_size: int) -> List[str]:
+    return [_COLOR_INDEX_MEMORY.format(bins=palette_size)] if "color" in methods else []
+
+
+def _evidence_statement(methods: Sequence[str], chance_reported: bool) -> str:
+    chance = ", plus a chance row per dataset" if chance_reported else ""
+    return (
+        f"Committed evidence for the methods {', '.join(methods)}{chance}, at a matched sample budget and split. "
+        "Every row is produced by the command below."
+    )
+
+
+def _definition_lines(
+    args: EvalSuiteArgs, palette_size: int, chance_reported: bool, retrieval_reported: bool
+) -> List[str]:
+    return [
+        *_color_ranking_lines(args, palette_size),
+        *_method_definition_lines(args, palette_size),
+        *_confound_lines(args.methods),
+        *_chance_definition_lines(args, chance_reported, retrieval_reported),
+        _bits_definition(args.methods, palette_size),
+    ]
+
+
+def _report_lines(
+    evaluated_cells: Sequence[EvaluatedCell],
+    args: EvalSuiteArgs,
+    chance_floors: Dict[str, ChanceFloor],
+    palette_size: int,
+) -> List[str]:
     command = _reproduce_command(args)
+    chance_reported = bool(chance_floors)
+    retrieval_reported = _retrieval_reported(evaluated_cells)
     return [
         "# Scaled, multi-dataset, matched-budget evaluation",
         "",
-        "Committed evidence for the color method against the TF-IDF and HNSW baselines at a matched sample",
-        "budget and split. Every row is produced by the command below.",
-        *_color_ranking_lines(args),
+        _evidence_statement(args.methods, chance_reported),
         "",
+        *_paragraphs(_definition_lines(args, palette_size, chance_reported, retrieval_reported)),
         _provenance_line(),
         "",
         "## Results",
         "",
-        _results_note(_retrieval_reported(evaluated_cells)),
+        _results_note(args.methods, retrieval_reported, chance_floors),
         "",
-        *_result_rows(evaluated_cells),
+        *_result_rows(evaluated_cells, chance_floors),
         "",
         "## Reproduce",
         "",
@@ -354,15 +627,26 @@ def _report_lines(evaluated_cells: Sequence[EvaluatedCell], args: EvalSuiteArgs)
     ]
 
 
-def _write_report(output_path: str, evaluated_cells: Sequence[EvaluatedCell], args: EvalSuiteArgs) -> None:
+def _paragraphs(lines: List[str]) -> List[str]:
+    return [part for line in lines for part in (line, "")]
+
+
+def _write_report(
+    output_path: str,
+    evaluated_cells: Sequence[EvaluatedCell],
+    args: EvalSuiteArgs,
+    chance_floors: Dict[str, ChanceFloor],
+    palette_size: int,
+) -> None:
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text("\n".join(_report_lines(evaluated_cells, args)), encoding="utf-8")
+    lines = _report_lines(evaluated_cells, args, chance_floors, palette_size)
+    destination.write_text("\n".join(lines), encoding="utf-8")
 
 
-def _print_table(evaluated_cells: Sequence[EvaluatedCell]) -> None:
+def _print_table(evaluated_cells: Sequence[EvaluatedCell], chance_floors: Dict[str, ChanceFloor]) -> None:
     print("\n=== Scaled Evaluation Results ===")
-    for line in _result_rows(evaluated_cells):
+    for line in _result_rows(evaluated_cells, chance_floors):
         print(line)
 
 
@@ -404,8 +688,9 @@ def main(args: EvalSuiteArgs) -> None:
     retrieval_factory = _build_retrieval_factory_when_requested(args, config, embedding_adapter, color_mapper, codebook)
     suite = EvaluationSuiteUseCase(factory, seed=config.training.seed, retrieval_use_case_factory=retrieval_factory)
     evaluated_cells = suite.execute(_build_cells(args))
-    _print_table(evaluated_cells)
-    _write_report(args.output_path, evaluated_cells, args)
+    chance_floors = _chance_floors(args, config.training.seed)
+    _print_table(evaluated_cells, chance_floors)
+    _write_report(args.output_path, evaluated_cells, args, chance_floors, codebook.num_bins)
 
 
 if __name__ == "__main__":

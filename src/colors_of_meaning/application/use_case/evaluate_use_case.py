@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import Optional
 
 from colors_of_meaning.domain.service.classifier import Classifier
@@ -37,4 +38,7 @@ class EvaluateUseCase:
             bits_per_token=bits_per_token,
         )
 
-        return result
+        return replace(
+            result,
+            representation_bits_per_document=self.classifier.representation_bits_per_document(),
+        )

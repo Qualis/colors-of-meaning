@@ -489,3 +489,13 @@ class TestColorHistogramClassifier:
         classifier: ColorHistogramClassifier,
     ) -> None:
         assert isinstance(classifier.core, ColorHistogramRetrievalCore)
+
+    def test_should_report_the_core_representation_size_when_asked(self, classifier: ColorHistogramClassifier) -> None:
+        classifier.core = Mock()
+        classifier.core.representation_bits_per_document.return_value = 25.1
+
+        assert classifier.representation_bits_per_document() == 25.1
+
+    def test_should_raise_when_reporting_size_before_fit(self, classifier: ColorHistogramClassifier) -> None:
+        with pytest.raises(RuntimeError, match="must be fitted"):
+            classifier.representation_bits_per_document()

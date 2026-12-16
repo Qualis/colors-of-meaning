@@ -66,6 +66,7 @@ class TestAblationSweepUseCase:
         evaluation_result = _evaluation_result()
         classifier = Mock()
         classifier.predict.return_value = []
+        classifier.representation_bits_per_document.return_value = None
         metrics_calculator = Mock()
         metrics_calculator.calculate_classification_metrics.return_value = evaluation_result
         dataset_repository = Mock()

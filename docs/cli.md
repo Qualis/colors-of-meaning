@@ -143,28 +143,41 @@ tox -e eval -- --dataset newsgroups --method hnsw --k-neighbors 10
 - the authored-corpus source flags listed under `train`
 
 Retrieval metrics are label-based: relevance is a shared class label, recall@k is "a same-class
-document appears in the top k", and MRR is `1 / rank` of the first same-class hit. This is the
+document appears in the top k", and MRR is `1 / rank` of the first same-class hit within the top
+max(`--k-values`) results (10 by default), and 0 when there is none. This is the
 standard metric-learning Recall@K convention. `tfidf` is classification-only and is skipped, with
-a reason, under `--task retrieval`.
+a reason, under `--task retrieval`. These metrics have floors well above zero: with few classes a
+uniformly random ranking already puts a same-class document near the top (recall@5 is about 0.97
+on two-class IMDB). `eval_suite` reports that floor as each dataset's chance row.
 
 ### `eval_suite`
 
-Evaluate every (dataset, method, budget) cell and write `reports/eval_results.md`. Color rows are
-re-ranked by the chosen histogram distance; under the default `wasserstein`, with
-`distance.sinkhorn_reg` left null in the config, that is exact Earth-Mover distance over the colors
-each document uses. TF-IDF and HNSW rows use no histogram distance, so their distance column reads
-`n/a`.
+Evaluate every (dataset, method, budget) cell and write `reports/eval_results.md`, with one chance
+row per dataset: the exact expected scores of uniformly random labels and rankings. Color rows
+shortlist the 100 nearest training documents by cosine similarity over the histogram bins
+(approximate HNSW), then re-rank the shortlist by the chosen histogram distance; under the default
+`wasserstein`, with `distance.sinkhorn_reg` left null in the config, that is exact Earth-Mover
+distance over the colors each document uses. The `document_color` and `document_code` controls map
+each whole document to one color, stored as three float32 or as its palette code, and rank every
+training document by Euclidean Lab distance, so their distance column reads `euclidean`. The `hnsw`
+row ranks the full embedding and reads `cosine`; `tfidf` is logistic regression and reads `n/a`.
+`document_code` and `tfidf` are classification-only. The `bits/doc` column is the size of the
+representation each method compares per training document, not the memory of the evaluation index.
 
 ```bash
 tox -e eval_suite -- --datasets ag_news imdb newsgroups \
-  --budgets 4000 600 600 --config configs/agnews_full.yaml --mapper-type unconstrained --task both
+  --methods color document_color document_code tfidf hnsw \
+  --budgets 4000 4000 4000 --config configs/agnews_full.yaml --mapper-type unconstrained --task both
 ```
 
-- `--datasets` (`ag_news imdb newsgroups`), `--methods` (`color tfidf hnsw`)
+- `--datasets` (`ag_news imdb newsgroups`), `--methods` (`color document_color document_code tfidf
+  hnsw`)
 - `--budget` (`4000`) — uniform sample budget; `--budgets` sets one per dataset instead
 - `--task` (`classification`) — or `both`, which adds in-suite retrieval metrics
 - `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`
 - `--k-values` (`1 5 10`), `--k-neighbors` (`5`)
+- `--mapper-type` (`unconstrained`), `--model-path` (`artifacts/models/projector.pth`),
+  `--codebook-path` (`codebook_4096`)
 - `--output-path` (`reports/eval_results.md`)
 
 ### `ablate`
@@ -271,9 +284,11 @@ tox -e interpretability -- --config configs/interpretability.yaml --dataset imdb
 
 ### `authorship`
 
-Write `reports/documents_authorship.md` from a real held-out train and evaluation over the
-authored corpus. The multi-seed data-scaling table is read from the committed manifest unless
-`--refresh-scaling` re-runs the sweep.
+Write `reports/documents_authorship.md` from a held-out evaluation over the authored corpus, using
+the trained projector it is given. The colour row shortlists by cosine similarity over the
+histogram bins and re-ranks by `--distance`; the controls and `hnsw` are defined as for
+`eval_suite`. The multi-seed data-scaling table is read from the committed manifest unless
+`--refresh-scaling` re-runs the sweep, which always uses Jensen-Shannon distance.
 
 ```bash
 tox -e authorship -- --config configs/documents.yaml \
@@ -281,7 +296,10 @@ tox -e authorship -- --config configs/documents.yaml \
   --codebook-name codebook_documents_valsel --mapper-type supervised --paragraphs-per-work 60
 ```
 
-- `--methods` (`color tfidf`), `--distance` (`jensen_shannon`), `--k-neighbors` (`5`)
+- `--methods` (`color document_color document_code tfidf hnsw`)
+- `--distance` (`jensen_shannon`) — `wasserstein`, `sinkhorn`, `jensen_shannon`; applies to the
+  held-out colour row only
+- `--k-neighbors` (`5`), `--split-strategy` (`work`)
 - `--refresh-scaling` (off) — re-run the seeds × caps training sweep instead of reading the
   manifest. This is the expensive path; see the benchmark note in the README
 - `--scaling-seeds` (`8`), `--scaling-caps` (`60 150 300`), `--scaling-workers` (`1`),

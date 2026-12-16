@@ -48,6 +48,10 @@ class DocumentCorpusDatasetAdapter(DatasetRepository):
         )
         self._label_names = [author for author, _works, _train, _val, _test in qualifying]
         self._authors_works = [(author, works) for author, works, _train, _val, _test in qualifying]
+        self._test_works = [
+            (author, _held_out_test_works(works, split_strategy, validation_fraction, test_fraction))
+            for author, works in self._authors_works
+        ]
         self._samples_by_split = _assemble_samples(qualifying)
         _log_discovery(qualifying, split_strategy)
 
@@ -68,6 +72,9 @@ class DocumentCorpusDatasetAdapter(DatasetRepository):
 
     def works_per_author(self) -> List[Tuple[str, int]]:
         return list(self._authors_works)
+
+    def test_works_per_author(self) -> List[Tuple[str, int]]:
+        return list(self._test_works)
 
 
 def _scan_qualifying_authors(
@@ -119,9 +126,20 @@ def _read_work_paragraphs(work_path: Path, min_chars: int, cap: int) -> List[str
 
 
 def _split_author(works: List[List[str]], strategy: str, val_fraction: float, test_fraction: float) -> ThreeWaySplit:
-    if strategy == WORK_SPLIT_STRATEGY and len(works) >= MINIMUM_WORKS_FOR_WORK_SPLIT:
+    if _splits_by_work(strategy, len(works)):
         return _split_by_work(works, val_fraction, test_fraction)
     return _split_by_paragraph(_flatten(works), val_fraction, test_fraction)
+
+
+def _splits_by_work(strategy: str, work_count: int) -> bool:
+    return strategy == WORK_SPLIT_STRATEGY and work_count >= MINIMUM_WORKS_FOR_WORK_SPLIT
+
+
+def _held_out_test_works(work_count: int, strategy: str, val_fraction: float, test_fraction: float) -> int:
+    if not _splits_by_work(strategy, work_count):
+        return 0
+    train_works, validation_works = _holdout_counts(work_count, val_fraction, test_fraction)
+    return work_count - train_works - validation_works
 
 
 def _split_by_work(works: List[List[str]], val_fraction: float, test_fraction: float) -> ThreeWaySplit:

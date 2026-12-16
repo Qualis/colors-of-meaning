@@ -206,3 +206,25 @@ class TestHNSWClassifier:
 
         assert isinstance(result, np.ndarray)
         assert result.dtype == np.float32
+
+
+class TestHNSWClassifierRepresentationSize:
+    @patch("hnswlib.Index")
+    def test_should_report_thirty_two_bits_per_dimension_when_fitted(self, mock_index_class: Mock) -> None:
+        adapter = Mock()
+        adapter.encode_batch.return_value = [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]
+        classifier = HNSWClassifier(embedding_adapter=adapter, k=1)
+        classifier.fit(
+            [
+                EvaluationSample(text="cat on mat", label=0, split="train"),
+                EvaluationSample(text="dog in park", label=1, split="train"),
+            ]
+        )
+
+        assert classifier.representation_bits_per_document() == 128.0
+
+    def test_should_raise_when_reporting_size_before_fit(self) -> None:
+        classifier = HNSWClassifier(embedding_adapter=Mock())
+
+        with pytest.raises(RuntimeError, match="must be fitted"):
+            classifier.representation_bits_per_document()

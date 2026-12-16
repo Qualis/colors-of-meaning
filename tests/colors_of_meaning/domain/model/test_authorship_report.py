@@ -23,6 +23,34 @@ class TestAuthorshipCorpus:
         assert_that(_corpus().total_works()).is_equal_to(10)
 
 
+def _corpus_holding_out(test_works_per_author: list) -> AuthorshipCorpus:
+    return AuthorshipCorpus(
+        authors_works=[("austen", 6), ("darwin", 4)],
+        split_counts=[("test", 30)],
+        test_works_per_author=test_works_per_author,
+    )
+
+
+class TestHeldOutWorks:
+    def test_should_hold_out_one_work_per_author_when_every_author_holds_out_one(self) -> None:
+        corpus = _corpus_holding_out([("austen", 1), ("darwin", 1)])
+
+        assert_that(corpus.holds_out_one_work_per_author()).is_true()
+
+    def test_should_not_hold_out_one_work_per_author_when_an_author_holds_out_two(self) -> None:
+        corpus = _corpus_holding_out([("austen", 2), ("darwin", 1)])
+
+        assert_that(corpus.holds_out_one_work_per_author()).is_false()
+
+    def test_should_not_hold_out_one_work_per_author_when_an_author_is_split_by_paragraph(self) -> None:
+        corpus = _corpus_holding_out([("austen", 0), ("darwin", 1)])
+
+        assert_that(corpus.holds_out_one_work_per_author()).is_false()
+
+    def test_should_not_hold_out_one_work_per_author_when_no_held_out_works_are_recorded(self) -> None:
+        assert_that(_corpus().holds_out_one_work_per_author()).is_false()
+
+
 class TestAuthorshipScalingPoint:
     def test_should_report_accuracy_relative_to_chance(self) -> None:
         point = AuthorshipScalingPoint(
@@ -34,7 +62,7 @@ class TestAuthorshipScalingPoint:
 
 class TestAuthorshipHeldOut:
     def test_should_carry_the_method_accuracy(self) -> None:
-        row = AuthorshipHeldOut(method="color", bits_per_token=12.0, accuracy=0.108, macro_f1=0.106)
+        row = AuthorshipHeldOut(method="color", representation_bits_per_document=78.1, accuracy=0.108, macro_f1=0.106)
 
         assert_that(row.accuracy).is_equal_to(0.108)
 
