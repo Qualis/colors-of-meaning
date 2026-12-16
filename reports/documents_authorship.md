@@ -1,12 +1,12 @@
-# Authorship by colour: training, evaluating and testing against `documents/`
+# Authorship by colour: evaluating and testing against `documents/`
 
-This report trains the semantic-colour projector on a real authored-document corpus and
+This report evaluates the trained semantic-colour projector on a real authored-document corpus and
 measures how much authorship signal survives compressing each paragraph's meaning into a
-distribution over a 4,096-colour palette (12 bits/token). It is generated from the local,
+distribution over a 4,096-colour palette (12 bits per sentence code). It is generated from the local,
 git-ignored `./documents/` corpus and is **not** CI-reproducible; regenerate it locally with
 the command at the end. The computed tables below are machine-written; only the prose is fixed.
 
-Library versions: numpy 2.4.6, scikit-learn 1.9.0.
+Library versions: numpy 2.4.6, scikit-learn 1.9.1.
 
 ## Corpus
 
@@ -48,18 +48,38 @@ Per-split paragraph counts at the `paragraphs_per_work` cap of 60:
 
 ## Held-out test results
 
-Authorship on the held-out test works (chance = 1/22 = 0.0455). The colour method is a supervised author-contrastive projector; TF-IDF keeps every word.
+Authorship on the held-out test works (chance = 1/22 = 0.0455). The colour rows use a supervised author-contrastive projector.
 
-| method | bits/token | test accuracy | macro-F1 |
+The colour row shortlists the 100 nearest training paragraphs by cosine similarity over the 4,096 histogram bins (approximate HNSW), then re-ranks them by jensen_shannon distance; ties keep their cosine order. It votes for the most common author among the 5 nearest, a tie going to the author met first.
+
+The document_color control embeds each whole paragraph, maps it through the projector to one colour and stores that colour as three float32. The document_code control embeds each whole paragraph, maps it through the projector to one colour and stores that colour as its 12-bit palette code. Each control row ranks every training paragraph by Euclidean Lab distance, which between one-colour paragraphs is the Earth-Mover distance. Every training paragraph at or within the k-th nearest distance (k = 5) votes and the most common author wins; a tie goes to the smaller summed distance, then the lower label. Because paragraphs that share a code tie, document_code often votes with more than 5.
+
+The hnsw row ranks the full 384-dim whole-paragraph embedding by approximate cosine similarity (HNSW) and votes for the most common author among the 5 nearest, a tie going to the author met first. The tfidf row is logistic regression over a 5,000-term TF-IDF vocabulary, not a vote.
+
+Each whole-text row (document_color, document_code, hnsw) sees at most 256 word-pieces of its paragraph, while the colour histogram sees every sentence.
+
+The projector was trained with author labels on whole-paragraph embeddings. Each control row gives it a whole paragraph, as in training, while the colour histogram feeds it sentences; that may favour the controls, as truncation may favour the histogram. Its checkpoint was selected on one-code-per-paragraph validation accuracy, a noisy selection, and every reference paragraph was in its training set. The split between the full-embedding and colour rows is therefore measured for this checkpoint only, not as a general cost of 12-bit colour.
+
+The test set is 22 works, one per author (1,320 paragraphs), so a difference of a few points between rows is within its noise.
+
+The bits/doc column is the size of the representation each method compares per training paragraph, not the memory of its evaluation index: 12 bits per sentence code for colour, three float32 for document_color, one 12-bit code for document_code, none for tfidf (—), 384 float32 for hnsw. The colour index holds a dense 4,096-bin histogram per paragraph.
+
+| method | bits/doc | test accuracy | macro-F1 |
 |---|---|---|---|
-| color | 12 | 0.1083 | 0.1061 |
+| color | 78.1 | 0.1083 | 0.1061 |
+| document_color | 96 | 0.1220 | 0.1200 |
+| document_code | 12 | 0.1470 | 0.1352 |
 | tfidf | — | 0.3720 | 0.3467 |
+| hnsw | 12288 | 0.2470 | 0.2373 |
 | chance | — | 0.0455 | — |
 
 ## The texts as colours
 
-Each book's leading paragraphs, encoded to a colour distribution by the trained projector and
-projected to 2-D — authors settle into colour neighbourhoods:
+A seeded sample of up to 2,000 paragraphs from the train split at the `paragraphs_per_work` cap set in `configs/documents.yaml`,
+each encoded to a colour distribution by the trained projector and projected to 2-D with t-SNE, one
+point per paragraph. Points are coloured by author from a ten-colour palette, so when there are more
+than ten authors several share a colour. t-SNE keeps local neighbourhoods, not the distances between
+groups, so the picture shows the encoding rather than evidence of author clusters:
 
 ![Document colour t-SNE](figures/documents_color_tsne.png)
 
@@ -94,7 +114,8 @@ are **not** committed — they are git-ignored, regenerable local artifacts.
 
 The `paragraphs_per_work` cap controls how much of each book enters training. Training the
 val-selected supervised projector at increasing caps and measuring held-out authorship accuracy
-on the same fixed test set (multiple seeds each; mean ± population std):
+on the same fixed test set (multiple seeds each; mean ± population std). The sweep and its manifest
+use Jensen-Shannon distance whatever `--distance` says:
 
 | paragraphs_per_work | train paragraphs | test accuracy (mean ± std) | × chance |
 |---|---|---|---|
@@ -105,5 +126,5 @@ on the same fixed test set (multiple seeds each; mean ± population std):
 ## Reproduce (local; requires `./documents/`)
 
 ```bash
-tox -e authorship -- --config configs/documents.yaml --model-path artifacts/models/projector_documents_valsel.pth --codebook-name codebook_documents_valsel --mapper-type supervised --documents-dir ./documents --paragraphs-per-work 60 --distance jensen_shannon
+tox -e authorship -- --config configs/documents.yaml --model-path artifacts/models/projector_documents_valsel.pth --codebook-name codebook_documents_valsel --mapper-type supervised --documents-dir ./documents --paragraphs-per-work 60 --distance jensen_shannon --methods color document_color document_code tfidf hnsw --k-neighbors 5 --split-strategy work
 ```
