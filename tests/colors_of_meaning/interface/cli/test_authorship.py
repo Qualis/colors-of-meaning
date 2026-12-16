@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import List, Optional, Tuple
 from unittest.mock import Mock
 
 import pytest
@@ -10,12 +11,16 @@ from colors_of_meaning.domain.model.authorship_report import (
     AuthorshipReport,
     AuthorshipScalingPoint,
 )
+from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFClassifier
+from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import JensenShannonDistanceCalculator
+from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import WassersteinDistanceCalculator
 from colors_of_meaning.interface.cli.authorship import (
+    DEFAULT_METHODS,
     AuthorshipArgs,
     _authors_works_rows,
-    _bits_per_token,
     _build_classifier,
+    _build_color_classifier,
     _build_color_mapper,
     _build_document_corpus,
     _build_evaluate_factory,
@@ -34,18 +39,21 @@ from colors_of_meaning.interface.cli.authorship import (
 MODULE = "colors_of_meaning.interface.cli.authorship"
 
 
-def _corpus() -> AuthorshipCorpus:
+def _corpus(test_works_per_author: Optional[List[Tuple[str, int]]] = None) -> AuthorshipCorpus:
     return AuthorshipCorpus(
         authors_works=[("austen", 6), ("darwin", 4)],
         split_counts=[("train", 100), ("validation", 20), ("test", 30)],
+        test_works_per_author=[("austen", 1), ("darwin", 1)]
+        if test_works_per_author is None
+        else test_works_per_author,
     )
 
 
-def _report() -> AuthorshipReport:
+def _report(corpus: Optional[AuthorshipCorpus] = None) -> AuthorshipReport:
     return AuthorshipReport(
-        corpus=_corpus(),
+        corpus=_corpus() if corpus is None else corpus,
         held_out=[
-            AuthorshipHeldOut("color", 12.0, 0.108, 0.106),
+            AuthorshipHeldOut("color", 78.1, 0.108, 0.106),
             AuthorshipHeldOut("tfidf", None, 0.372, 0.347),
         ],
         chance=0.0455,
@@ -60,6 +68,15 @@ class TestAuthorshipArgs:
     def test_should_default_the_scaling_manifest_path(self) -> None:
         assert AuthorshipArgs().scaling_manifest == "reports/data/authorship_scaling.json"
 
+    def test_should_run_both_colour_controls_and_hnsw_by_default_when_no_methods_are_given(self) -> None:
+        assert AuthorshipArgs().methods == ["color", "document_color", "document_code", "tfidf", "hnsw"]
+
+    def test_should_share_the_default_methods_list_when_no_methods_are_given(self) -> None:
+        assert AuthorshipArgs().methods == DEFAULT_METHODS
+
+    def test_should_default_the_held_out_distance_to_jensen_shannon_when_none_is_given(self) -> None:
+        assert AuthorshipArgs().distance == "jensen_shannon"
+
 
 class TestFormatBits:
     def test_should_render_a_dash_when_bits_are_absent(self) -> None:
@@ -68,13 +85,57 @@ class TestFormatBits:
     def test_should_render_whole_bits_without_decimals(self) -> None:
         assert _format_bits(12.0) == "12"
 
+    def test_should_render_bits_to_one_decimal_when_they_are_fractional(self) -> None:
+        assert _format_bits(78.14) == "78.1"
 
-class TestBitsPerToken:
-    def test_should_assign_twelve_bits_to_the_color_method(self) -> None:
-        assert _bits_per_token(["color", "tfidf"])["color"] == 12.0
 
-    def test_should_assign_no_bits_to_the_tfidf_method(self) -> None:
-        assert _bits_per_token(["color", "tfidf"])["tfidf"] is None
+def _config(smoothing_epsilon: float = 1e-6) -> Mock:
+    config = Mock()
+    config.distance.smoothing_epsilon = smoothing_epsilon
+    config.distance.sinkhorn_reg = None
+    return config
+
+
+def _held_out_distance_calculator(mocker, distance: str, config: Mock) -> object:
+    classifier_class = mocker.patch(f"{MODULE}.ColorHistogramClassifier")
+    codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
+
+    _build_color_classifier(AuthorshipArgs(distance=distance), config, Mock(), Mock(), codebook)  # type: ignore[arg-type]
+
+    return classifier_class.call_args.args[2]
+
+
+class TestHeldOutDistance:
+    def test_should_rank_by_wasserstein_when_the_distance_is_wasserstein(self, mocker) -> None:
+        calculator = _held_out_distance_calculator(mocker, "wasserstein", _config())
+
+        assert isinstance(calculator, WassersteinDistanceCalculator)
+
+    def test_should_rank_by_jensen_shannon_when_the_distance_is_jensen_shannon(self, mocker) -> None:
+        calculator = _held_out_distance_calculator(mocker, "jensen_shannon", _config())
+
+        assert isinstance(calculator, JensenShannonDistanceCalculator)
+
+    def test_should_smooth_jensen_shannon_with_the_config_epsilon_when_it_is_the_distance(self, mocker) -> None:
+        calculator = _held_out_distance_calculator(mocker, "jensen_shannon", _config(smoothing_epsilon=3e-7))
+
+        assert calculator.smoothing_epsilon == 3e-7  # type: ignore[attr-defined]
+
+    def test_should_keep_the_scaling_sweep_on_the_config_smoothing_when_the_distance_is_wasserstein(
+        self, mocker
+    ) -> None:
+        sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
+
+        _build_scaling_sweep(AuthorshipArgs(distance="wasserstein"), _config(smoothing_epsilon=3e-7), Mock(), Mock())
+
+        assert sweep.call_args.kwargs["distance_smoothing"] == 3e-7
+
+    def test_should_pass_no_distance_choice_when_building_the_scaling_sweep(self, mocker) -> None:
+        sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
+
+        _build_scaling_sweep(AuthorshipArgs(distance="wasserstein"), _config(), Mock(), Mock())
+
+        assert "distance" not in sweep.call_args.kwargs
 
 
 class TestCorpusSummary:
@@ -95,6 +156,16 @@ class TestCorpusSummary:
         corpus = _corpus_summary(adapter, seed=42)
 
         assert corpus.split_counts == [("train", 3), ("validation", 3), ("test", 3)]
+
+    def test_should_carry_the_held_out_works_of_each_author_when_summarising_the_corpus(self) -> None:
+        adapter = Mock()
+        adapter.works_per_author.return_value = [("austen", 6)]
+        adapter.test_works_per_author.return_value = [("austen", 1)]
+        adapter.get_samples.return_value = [Mock()]
+
+        corpus = _corpus_summary(adapter, seed=42)
+
+        assert corpus.test_works_per_author == [("austen", 1)]
 
 
 class TestBuildDocumentCorpus:
@@ -131,6 +202,50 @@ class TestBuildClassifier:
     def test_should_raise_for_an_unknown_method(self) -> None:
         with pytest.raises(ValueError, match="Unknown method"):
             _build_classifier("bogus", AuthorshipArgs(), Mock(), Mock(), Mock(), Mock())
+
+    @pytest.mark.parametrize("method", ["document_color", "document_code"])
+    def test_should_build_a_document_colour_classifier_when_the_method_is_a_control(self, mocker, method: str) -> None:
+        mocker.patch(f"{MODULE}.DocumentColorRetrievalCore")
+        classifier_class = mocker.patch(f"{MODULE}.DocumentColorClassifier")
+
+        result = _build_classifier(method, AuthorshipArgs(), Mock(), Mock(), Mock(), Mock())
+
+        assert result is classifier_class.return_value
+
+    def test_should_store_lab_colours_without_a_codebook_when_the_method_is_document_color(self, mocker) -> None:
+        core_class = mocker.patch(f"{MODULE}.DocumentColorRetrievalCore")
+        mocker.patch(f"{MODULE}.DocumentColorClassifier")
+
+        _build_classifier("document_color", AuthorshipArgs(), Mock(), Mock(), Mock(), Mock())
+
+        assert core_class.call_args.kwargs["codebook"] is None
+
+    def test_should_store_palette_codes_with_the_loaded_codebook_when_the_method_is_document_code(self, mocker) -> None:
+        core_class = mocker.patch(f"{MODULE}.DocumentColorRetrievalCore")
+        mocker.patch(f"{MODULE}.DocumentColorClassifier")
+        codebook = Mock()
+
+        _build_classifier("document_code", AuthorshipArgs(), Mock(), Mock(), Mock(), codebook)
+
+        assert core_class.call_args.kwargs["codebook"] is codebook
+
+    def test_should_vote_with_the_configured_neighbour_count_when_the_method_is_a_control(self, mocker) -> None:
+        mocker.patch(f"{MODULE}.DocumentColorRetrievalCore")
+        classifier_class = mocker.patch(f"{MODULE}.DocumentColorClassifier")
+
+        _build_classifier("document_code", AuthorshipArgs(k_neighbors=7), Mock(), Mock(), Mock(), Mock())
+
+        assert classifier_class.call_args.kwargs["k"] == 7
+
+    def test_should_build_the_hnsw_classifier_with_the_configured_neighbour_count_when_the_method_is_hnsw(
+        self, mocker
+    ) -> None:
+        hnsw_class = mocker.patch(f"{MODULE}.HNSWClassifier")
+        embedding_adapter = Mock()
+
+        _build_classifier("hnsw", AuthorshipArgs(k_neighbors=7), Mock(), embedding_adapter, Mock(), Mock())
+
+        assert hnsw_class.call_args == ((embedding_adapter,), {"k": 7})
 
 
 class TestBuildEvaluateFactory:
@@ -171,7 +286,10 @@ class TestReportRows:
         assert "| validation | 20 |" in _split_rows(_corpus())
 
     def test_should_render_the_color_held_out_row(self) -> None:
-        assert "| color | 12 | 0.1080 | 0.1060 |" in _held_out_rows(_report())
+        assert "| color | 78.1 | 0.1080 | 0.1060 |" in _held_out_rows(_report())
+
+    def test_should_head_the_bits_column_as_bits_per_document_when_writing_held_out_rows(self) -> None:
+        assert _held_out_rows(_report())[0] == "| method | bits/doc | test accuracy | macro-F1 |"
 
     def test_should_append_the_chance_row(self) -> None:
         assert "| chance | — | 0.0455 | — |" in _held_out_rows(_report())
@@ -192,6 +310,12 @@ class TestReproduceCommand:
     def test_should_reference_the_authorship_env(self) -> None:
         assert "tox -e authorship --" in _reproduce_command(AuthorshipArgs())
 
+    def test_should_name_the_methods_when_a_subset_runs(self) -> None:
+        assert "--methods color tfidf --k-neighbors 5" in _reproduce_command(AuthorshipArgs(methods=["color", "tfidf"]))
+
+    def test_should_name_the_split_strategy_when_it_is_not_the_default(self) -> None:
+        assert _reproduce_command(AuthorshipArgs(split_strategy="paragraph")).endswith("--split-strategy paragraph")
+
 
 class TestVisualizeCommand:
     def test_should_reference_the_visualize_documents_env(self) -> None:
@@ -202,25 +326,130 @@ class TestVisualizeCommand:
 
 class TestReportLines:
     def test_should_title_the_report(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report())
+        lines = _report_lines(AuthorshipArgs(), _report(), 4096)
 
         assert lines[0].startswith("# Authorship by colour")
 
     def test_should_embed_the_a4_gallery_figure(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report())
+        lines = _report_lines(AuthorshipArgs(), _report(), 4096)
 
         assert "![Per-book A4 colour signatures](figures/documents_a4_gallery.png)" in lines
 
     def test_should_point_to_the_lossless_codec(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report())
+        lines = _report_lines(AuthorshipArgs(), _report(), 4096)
 
         assert any("Lossless A4 colour-barcode" in line for line in lines)
+
+    @pytest.mark.parametrize(
+        "retired_phrase",
+        [
+            "training, evaluating",
+            "This report trains",
+            "keeps every word",
+            "bits/token",
+            "settle into",
+            "Each book's leading paragraphs",
+        ],
+    )
+    def test_should_not_carry_retired_prose_when_the_report_is_written(self, retired_phrase: str) -> None:
+        assert retired_phrase not in _report_text(AuthorshipArgs())
+
+    @pytest.mark.parametrize(
+        "phrase",
+        [
+            "# Authorship by colour: evaluating and testing against `documents/`",
+            "distribution over a 4,096-colour palette (12 bits per sentence code).",
+            "then re-ranks them by jensen_shannon distance; ties keep their cosine order",
+            "It votes for the most common author among the 5 nearest",
+            "The document_color control embeds each whole paragraph, maps it through the projector to one colour "
+            "and stores that colour as three float32.",
+            "stores that colour as its 12-bit palette code.",
+            "Each control row ranks every training paragraph by Euclidean Lab distance",
+            "a tie goes to the smaller summed distance, then the lower label",
+            "document_code often votes with more than 5",
+            "ranks the full 384-dim whole-paragraph embedding by approximate cosine similarity (HNSW)",
+            "logistic regression over a 5,000-term TF-IDF vocabulary, not a vote",
+            "Each whole-text row (document_color, document_code, hnsw) sees at most 256 word-pieces of its "
+            "paragraph, while the colour histogram sees every sentence",
+            "The sweep and its manifest use Jensen-Shannon distance whatever `--distance` says:",
+            "The projector was trained with author labels on whole-paragraph embeddings. Each control row gives it "
+            "a whole paragraph, as in training, while the colour histogram feeds it sentences",
+            "The colour rows use a supervised author-contrastive projector.",
+            "Its checkpoint was selected on one-code-per-paragraph validation accuracy, a noisy selection",
+            "every reference paragraph was in its training set",
+            "measured for this checkpoint only, not as a general cost of 12-bit colour",
+            "The test set is 2 works, one per author (30 paragraphs), so a difference of a few points",
+            "the size of the representation each method compares per training paragraph, not the memory of its "
+            "evaluation index: 12 bits per sentence code for colour, three float32 for document_color, one 12-bit "
+            "code for document_code, none for tfidf (—), 384 float32 for hnsw.",
+            "The colour index holds a dense 4,096-bin histogram per paragraph.",
+            "A seeded sample of up to 2,000 paragraphs from the train split at the `paragraphs_per_work` cap set in "
+            "`configs/documents.yaml`,",
+            "Points are coloured by author from a ten-colour palette, so when there are more than ten authors "
+            "several share a colour.",
+        ],
+    )
+    def test_should_state_each_row_definition_when_every_method_runs(self, phrase: str) -> None:
+        assert phrase in _report_text(AuthorshipArgs())
+
+    def test_should_not_mention_the_controls_when_only_colour_and_tfidf_run(self) -> None:
+        assert "document_c" not in _report_text(AuthorshipArgs(methods=["color", "tfidf"]))
+
+    def test_should_not_attribute_a_full_embedding_split_when_hnsw_does_not_run(self) -> None:
+        assert "full-embedding" not in _report_text(AuthorshipArgs(methods=["color", "document_code"]))
+
+    def test_should_not_attribute_a_split_to_12_bit_colour_when_no_code_based_row_runs(self) -> None:
+        assert "full-embedding" not in _report_text(AuthorshipArgs(methods=["document_color", "hnsw"]))
+
+    def test_should_not_describe_the_projector_kind_when_no_row_uses_the_projector(self) -> None:
+        assert "The colour rows use" not in _report_text(AuthorshipArgs(methods=["tfidf", "hnsw"]))
+
+    def test_should_name_the_mapper_type_when_the_projector_is_not_supervised(self) -> None:
+        text = _report_text(AuthorshipArgs(mapper_type="structured"))
+
+        assert "The colour rows use the `structured` projector." in text
+
+    def test_should_round_the_code_bits_to_one_decimal_when_the_palette_is_not_a_power_of_two(self) -> None:
+        text = _report_text(AuthorshipArgs(), palette_size=1000)
+
+        assert "distribution over a 1,000-colour palette (10.0 bits per sentence code)." in text
+
+    def test_should_omit_the_projector_paragraph_when_no_row_uses_the_projector(self) -> None:
+        assert "The projector was trained" not in _report_text(AuthorshipArgs(methods=["tfidf", "hnsw"]))
+
+    def test_should_omit_the_controls_caveat_when_the_colour_row_does_not_run(self) -> None:
+        text = _report_text(AuthorshipArgs(methods=["document_color", "hnsw"]))
+
+        assert "Each control row gives it a whole paragraph" not in text
+
+    def test_should_omit_the_truncation_caveat_when_no_whole_text_row_runs(self) -> None:
+        assert "256 word-pieces" not in _report_text(AuthorshipArgs(methods=["color", "tfidf"]))
+
+    def test_should_state_the_test_paragraphs_when_authors_do_not_each_hold_out_one_work(self) -> None:
+        text = _report_text(AuthorshipArgs(), _report(_corpus(test_works_per_author=[("austen", 2), ("darwin", 1)])))
+
+        assert "The test set is 30 paragraphs from 2 authors, so a difference" in text
+
+    def test_should_state_the_loaded_palette_when_it_is_not_4096_colours(self) -> None:
+        text = _report_text(AuthorshipArgs(), palette_size=1024)
+
+        assert "distribution over a 1,024-colour palette (10 bits per sentence code)." in text
+
+    def test_should_name_exact_earth_mover_ranking_when_the_distance_is_wasserstein(self) -> None:
+        text = _report_text(AuthorshipArgs(distance="wasserstein"))
+
+        assert "re-ranks them by exact Earth-Mover distance over the colours each paragraph uses" in text
+
+
+def _report_text(args: AuthorshipArgs, report: Optional[AuthorshipReport] = None, palette_size: int = 4096) -> str:
+    return " ".join(_report_lines(args, _report() if report is None else report, palette_size))
 
 
 class TestMain:
     def _adapter(self) -> Mock:
         adapter = Mock()
         adapter.works_per_author.return_value = [("austen", 6)]
+        adapter.test_works_per_author.return_value = [("austen", 1)]
         adapter.get_samples.return_value = [Mock(), Mock()]
         return adapter
 
@@ -230,7 +459,7 @@ class TestMain:
         mocker.patch(f"{MODULE}._build_document_corpus", return_value=adapter)
         mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
         mocker.patch(f"{MODULE}._build_color_mapper")
-        mocker.patch(f"{MODULE}.load_codebook")
+        mocker.patch(f"{MODULE}.load_codebook").return_value.num_bins = 4096
         mocker.patch(f"{MODULE}._build_evaluate_factory")
         mocker.patch(f"{MODULE}._build_scaling_sweep")
         mocker.patch(f"{MODULE}.JsonAuthorshipScalingRepository")
