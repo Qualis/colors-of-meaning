@@ -19,7 +19,6 @@ class EvaluationCell:
     method: str
     distance: str
     budget: Optional[int]
-    bits_per_token: Optional[float] = None
     supports_retrieval: bool = False
 
 
@@ -55,7 +54,7 @@ class EvaluationSuiteUseCase:
     def _evaluate_cell(self, cell: EvaluationCell) -> EvaluatedCell:
         evaluate_use_case = self._evaluate_use_case_factory(cell)
         started_at = self._clock()
-        result = evaluate_use_case.execute(bits_per_token=cell.bits_per_token, max_samples=cell.budget, seed=self._seed)
+        result = evaluate_use_case.execute(max_samples=cell.budget, seed=self._seed)
         seconds = self._clock() - started_at
         retrieval, skip_reason = self._maybe_retrieval(cell)
         evaluated = EvaluatedCell(
@@ -70,9 +69,7 @@ class EvaluationSuiteUseCase:
         if not cell.supports_retrieval:
             return None, f"{cell.method} is classification-only; retrieval skipped"
         retrieval_use_case = self._retrieval_use_case_factory(cell)
-        evaluation = retrieval_use_case.execute(
-            bits_per_token=cell.bits_per_token, max_samples=cell.budget, seed=self._seed
-        )
+        evaluation = retrieval_use_case.execute(max_samples=cell.budget, seed=self._seed)
         return evaluation.result, None
 
     def _log_cell(self, evaluated: EvaluatedCell) -> None:
@@ -86,7 +83,7 @@ def _cell_log_payload(evaluated: EvaluatedCell) -> Dict[str, object]:
         "method": evaluated.cell.method,
         "distance": evaluated.cell.distance,
         "budget": evaluated.cell.budget,
-        "bits_per_token": evaluated.cell.bits_per_token,
+        "representation_bits_per_document": evaluated.result.representation_bits_per_document,
         "accuracy": evaluated.result.accuracy,
         "macro_f1": evaluated.result.macro_f1,
         "seconds": evaluated.seconds,

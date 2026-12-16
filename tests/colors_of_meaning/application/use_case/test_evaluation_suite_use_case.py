@@ -13,8 +13,14 @@ from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.retrieval_evaluation import RetrievalEvaluation
 
 
-def _evaluation_result() -> EvaluationResult:
-    return EvaluationResult(accuracy=0.8, macro_f1=0.78, recall_at_k={}, mrr=0.7)
+def _evaluation_result(representation_bits_per_document: float = 25.1) -> EvaluationResult:
+    return EvaluationResult(
+        accuracy=0.8,
+        macro_f1=0.78,
+        recall_at_k={},
+        mrr=0.7,
+        representation_bits_per_document=representation_bits_per_document,
+    )
 
 
 def _retrieval_result(mrr: float = 0.9) -> EvaluationResult:
@@ -42,7 +48,6 @@ def _cell(
         method=method,
         distance=distance,
         budget=budget,
-        bits_per_token=12.0,
         supports_retrieval=supports_retrieval,
     )
 
@@ -94,6 +99,14 @@ class TestEvaluationSuiteUseCase:
         suite.execute([_cell()])
 
         assert evaluate_use_case.execute.call_args[1]["seed"] == 99
+
+    def test_should_not_pass_a_bits_per_token_figure_when_evaluating_a_cell(self) -> None:
+        evaluate_use_case = _evaluate_use_case(_evaluation_result())
+        suite = EvaluationSuiteUseCase(_factory(evaluate_use_case))
+
+        suite.execute([_cell()])
+
+        assert "bits_per_token" not in evaluate_use_case.execute.call_args[1]
 
     def test_should_record_elapsed_seconds_from_clock(self) -> None:
         suite = EvaluationSuiteUseCase(
@@ -170,12 +183,30 @@ class TestEvaluationSuiteUseCase:
 
         assert retrieval_use_case.execute.call_args[1]["max_samples"] == 4000
 
+    def test_should_not_pass_a_bits_per_token_figure_when_evaluating_retrieval(self) -> None:
+        retrieval_use_case = _retrieval_use_case(_retrieval_result())
+        suite = EvaluationSuiteUseCase(
+            _factory(_evaluate_use_case(_evaluation_result())),
+            retrieval_use_case_factory=_retrieval_factory(retrieval_use_case),
+        )
+
+        suite.execute([_cell(supports_retrieval=True)])
+
+        assert "bits_per_token" not in retrieval_use_case.execute.call_args[1]
+
 
 class TestCellLogPayload:
-    def test_should_include_bits_per_token_in_log_payload(self) -> None:
+    def test_should_include_the_result_representation_size_in_log_payload_when_a_cell_is_logged(self) -> None:
+        payload = _cell_log_payload(
+            EvaluatedCell(cell=_cell(), result=_evaluation_result(representation_bits_per_document=96.0), seconds=1.0)
+        )
+
+        assert payload["representation_bits_per_document"] == 96.0
+
+    def test_should_not_include_bits_per_token_in_log_payload_when_a_cell_is_logged(self) -> None:
         payload = _cell_log_payload(EvaluatedCell(cell=_cell(), result=_evaluation_result(), seconds=1.0))
 
-        assert payload["bits_per_token"] == 12.0
+        assert "bits_per_token" not in payload
 
     def test_should_include_mrr_in_log_payload_when_retrieval_present(self) -> None:
         payload = _cell_log_payload(

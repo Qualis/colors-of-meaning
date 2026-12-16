@@ -1,7 +1,7 @@
 from contextlib import ExitStack
 from pathlib import Path
-from typing import List
-from unittest.mock import Mock, patch
+from typing import Dict, List, Optional
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -9,8 +9,14 @@ from colors_of_meaning.application.use_case.evaluation_suite_use_case import (
     EvaluatedCell,
     EvaluationCell,
 )
+from colors_of_meaning.domain.model.chance_floor import ChanceFloor
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
+from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
+from colors_of_meaning.infrastructure.persistence.in_memory.in_memory_dataset_repository import (
+    InMemoryDatasetRepository,
+)
 from colors_of_meaning.interface.cli.eval_suite import (
+    DEFAULT_METHODS,
     EvalSuiteArgs,
     main,
     _build_cells,
@@ -21,6 +27,7 @@ from colors_of_meaning.interface.cli.eval_suite import (
     _build_retrieval_factory_when_requested,
     _build_retrieval_use_case_factory,
     _build_retriever,
+    _chance_floors,
     _print_table,
     _provenance_line,
     _reproduce_command,
@@ -32,15 +39,18 @@ from colors_of_meaning.interface.cli.eval_suite import (
 )
 
 
-def _evaluated_cell(dataset: str = "ag_news", budget=4000, bits_per_token=12.0) -> EvaluatedCell:
-    cell = EvaluationCell(
-        dataset=dataset,
-        method="color",
-        distance="wasserstein",
-        budget=budget,
-        bits_per_token=bits_per_token,
+SUITE_MODULE = "colors_of_meaning.interface.cli.eval_suite"
+AG_NEWS_FLOOR = ChanceFloor(
+    accuracy=0.25, majority_class_accuracy=0.2625, mrr=0.4580, recall_at_k={1: 0.25, 5: 0.7629, 10: 0.9439}
+)
+IMDB_FLOOR = ChanceFloor(accuracy=0.5, majority_class_accuracy=0.5, mrr=0.6933, recall_at_k={1: 0.5})
+
+
+def _evaluated_cell(dataset: str = "ag_news", budget=4000, bits=25.1, method: str = "color") -> EvaluatedCell:
+    cell = EvaluationCell(dataset=dataset, method=method, distance="wasserstein", budget=budget)
+    result = EvaluationResult(
+        accuracy=0.83, macro_f1=0.82, recall_at_k={}, mrr=0.7, representation_bits_per_document=bits
     )
-    result = EvaluationResult(accuracy=0.83, macro_f1=0.82, recall_at_k={}, mrr=0.7)
     return EvaluatedCell(cell=cell, result=result, seconds=12.3)
 
 
@@ -60,10 +70,11 @@ def _retrieval_evaluated_cell(method: str = "color", mrr: float = 0.9, recall=No
         method=method,
         distance="wasserstein",
         budget=4000,
-        bits_per_token=12.0,
         supports_retrieval=True,
     )
-    result = EvaluationResult(accuracy=0.83, macro_f1=0.82, recall_at_k={}, mrr=0.0)
+    result = EvaluationResult(
+        accuracy=0.83, macro_f1=0.82, recall_at_k={}, mrr=0.0, representation_bits_per_document=25.1
+    )
     retrieval = EvaluationResult(accuracy=0.0, macro_f1=0.0, recall_at_k=recall_at_k, mrr=mrr)
     return EvaluatedCell(cell=cell, result=result, seconds=12.3, retrieval=retrieval)
 
@@ -74,7 +85,6 @@ def _tfidf_skipped_cell() -> EvaluatedCell:
         method="tfidf",
         distance="wasserstein",
         budget=4000,
-        bits_per_token=None,
         supports_retrieval=False,
     )
     result = EvaluationResult(accuracy=0.82, macro_f1=0.81, recall_at_k={}, mrr=0.0)
@@ -90,10 +100,44 @@ def _printed_lines(print_mock: Mock) -> List[str]:
     return [str(call.args[0]) for call in print_mock.call_args_list if call.args]
 
 
-def _written_report_lines(tmp_path: Path, args: EvalSuiteArgs) -> List[str]:
+def _written_report_lines(
+    tmp_path: Path, args: EvalSuiteArgs, floors: Optional[Dict[str, ChanceFloor]] = None, palette_size: int = 4096
+) -> List[str]:
     output_path = tmp_path / "eval_results.md"
-    _write_report(str(output_path), [_evaluated_method_cell(method) for method in args.methods], args)
+    cells = [_header_cell(method, args.task) for method in args.methods]
+    _write_report(str(output_path), cells, args, {"ag_news": AG_NEWS_FLOOR} if floors is None else floors, palette_size)
     return output_path.read_text(encoding="utf-8").splitlines()
+
+
+def _header_cell(method: str, task: str) -> EvaluatedCell:
+    return _retrieval_evaluated_cell(method) if task == "both" else _evaluated_method_cell(method)
+
+
+def _header_lines(lines: List[str]) -> List[str]:
+    return lines[: lines.index(_provenance_line())]
+
+
+def _header_text(
+    tmp_path: Path, args: EvalSuiteArgs, floors: Optional[Dict[str, ChanceFloor]] = None, palette_size: int = 4096
+) -> str:
+    return " ".join(_header_lines(_written_report_lines(tmp_path, args, floors, palette_size)))
+
+
+def _chance_rows(rows: List[str]) -> List[str]:
+    return [row for row in rows if "| chance |" in row]
+
+
+def _row_methods(rows: List[str]) -> List[str]:
+    return [row.split(" | ")[1] for row in rows[2:]]
+
+
+def _in_memory_dataset(classes: int = 2) -> InMemoryDatasetRepository:
+    samples = [
+        EvaluationSample(text=f"{split} {index}", label=index % classes, split=split)
+        for split in ("train", "test")
+        for index in range(4)
+    ]
+    return InMemoryDatasetRepository(samples, [f"class-{label}" for label in range(classes)])
 
 
 def _first_heading_after(lines: List[str], marker: str) -> str:
@@ -102,13 +146,18 @@ def _first_heading_after(lines: List[str], marker: str) -> str:
 
 
 def _ranking_statements(lines: List[str]) -> List[str]:
-    header = lines[: lines.index(_provenance_line())]
-    return [line for line in header if "re-ranked" in line]
+    return [line for line in _header_lines(lines) if "Color rows shortlist" in line]
 
 
 class TestEvalSuiteArgs:
     def test_should_default_distance_to_wasserstein_when_no_distance_is_given(self) -> None:
         assert EvalSuiteArgs().distance == "wasserstein"
+
+    def test_should_run_both_colour_controls_by_default_when_no_methods_are_given(self) -> None:
+        assert EvalSuiteArgs().methods == ["color", "document_color", "document_code", "tfidf", "hnsw"]
+
+    def test_should_share_the_default_methods_list_when_no_methods_are_given(self) -> None:
+        assert EvalSuiteArgs().methods == DEFAULT_METHODS
 
 
 class TestEvalSuiteHelpers:
@@ -146,25 +195,10 @@ class TestEvalSuiteHelpers:
 
         assert {cell.budget for cell in cells} == {4000}
 
-    def test_should_assign_twelve_bits_per_token_to_color(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["color"]))
+    def test_should_mark_color_document_color_and_hnsw_as_retrieval_capable_when_building_cells(self) -> None:
+        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=list(DEFAULT_METHODS)))
 
-        assert cells[0].bits_per_token == 12.0
-
-    def test_should_assign_full_embedding_bits_per_token_to_hnsw(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["hnsw"]))
-
-        assert cells[0].bits_per_token == 12288.0
-
-    def test_should_assign_no_bits_per_token_to_tfidf(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["tfidf"]))
-
-        assert cells[0].bits_per_token is None
-
-    def test_should_mark_color_and_hnsw_as_retrieval_capable(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["color", "tfidf", "hnsw"]))
-
-        assert [cell.method for cell in cells if cell.supports_retrieval] == ["color", "hnsw"]
+        assert [cell.method for cell in cells if cell.supports_retrieval] == ["color", "document_color", "hnsw"]
 
     def test_should_produce_identical_cells_across_repeat_builds(self) -> None:
         args = EvalSuiteArgs(datasets=["ag_news", "imdb"], methods=["color", "tfidf", "hnsw"])
@@ -189,6 +223,46 @@ class TestEvalSuiteHelpers:
 
         assert classifier is build_color.return_value
 
+    @pytest.mark.parametrize("method", ["document_color", "document_code"])
+    def test_should_build_a_document_colour_classifier_when_the_cell_is_a_control(self, method: str) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorRetrievalCore"))
+            classifier_class = stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorClassifier"))
+
+            classifier = _build_classifier(_method_cell(method), EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock())
+
+        assert classifier is classifier_class.return_value
+
+    def test_should_store_lab_colours_without_a_codebook_when_building_document_color(self) -> None:
+        with ExitStack() as stack:
+            core_class = stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorRetrievalCore"))
+            stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorClassifier"))
+
+            _build_classifier(_method_cell("document_color"), EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock())
+
+        assert core_class.call_args.kwargs["codebook"] is None
+
+    def test_should_store_palette_codes_with_the_loaded_codebook_when_building_document_code(self) -> None:
+        codebook = Mock()
+        with ExitStack() as stack:
+            core_class = stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorRetrievalCore"))
+            stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorClassifier"))
+
+            _build_classifier(_method_cell("document_code"), EvalSuiteArgs(), Mock(), Mock(), Mock(), codebook)
+
+        assert core_class.call_args.kwargs["codebook"] is codebook
+
+    def test_should_vote_with_the_configured_neighbour_count_when_building_a_control(self) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorRetrievalCore"))
+            classifier_class = stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorClassifier"))
+
+            _build_classifier(
+                _method_cell("document_code"), EvalSuiteArgs(k_neighbors=7), Mock(), Mock(), Mock(), Mock()
+            )
+
+        assert classifier_class.call_args.kwargs["k"] == 7
+
     def test_should_raise_for_an_unknown_classifier_method(self) -> None:
         with pytest.raises(ValueError, match="Unknown method"):
             _build_classifier(_method_cell("bogus"), EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock())
@@ -208,6 +282,30 @@ class TestEvalSuiteHelpers:
     def test_should_raise_when_building_a_retriever_for_tfidf(self) -> None:
         with pytest.raises(ValueError, match="Retrieval not supported"):
             _build_retriever(_method_cell("tfidf"), EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock())
+
+    def test_should_build_a_document_colour_retriever_when_the_cell_is_document_color(self) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorRetrievalCore"))
+            retriever_class = stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorRetriever"))
+
+            retriever = _build_retriever(
+                _method_cell("document_color"), EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock()
+            )
+
+        assert retriever is retriever_class.return_value
+
+    def test_should_rank_lab_colours_without_a_codebook_when_building_the_document_color_retriever(self) -> None:
+        with ExitStack() as stack:
+            core_class = stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorRetrievalCore"))
+            stack.enter_context(patch(f"{SUITE_MODULE}.DocumentColorRetriever"))
+
+            _build_retriever(_method_cell("document_color"), EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock())
+
+        assert core_class.call_args.kwargs["codebook"] is None
+
+    def test_should_raise_when_building_a_retriever_for_document_code(self) -> None:
+        with pytest.raises(ValueError, match="Retrieval not supported"):
+            _build_retriever(_method_cell("document_code"), EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock())
 
     def test_should_build_color_histogram_retriever(self) -> None:
         with ExitStack() as stack:
@@ -302,19 +400,34 @@ class TestEvalSuiteReporting:
 
         assert command == (
             "tox -e eval_suite -- --datasets ag_news imdb --methods color tfidf --distance wasserstein "
-            "--budgets 4000 600 --config configs/agnews_full.yaml --mapper-type unconstrained"
+            "--budgets 4000 600 --config configs/agnews_full.yaml --mapper-type unconstrained "
+            "--model-path artifacts/models/projector.pth --codebook-path codebook_4096 --k-neighbors 5"
         )
 
-    @pytest.mark.parametrize("method", ["tfidf", "hnsw"])
-    def test_should_report_no_distance_when_method_is_not_color(self, method: str) -> None:
+    def test_should_report_no_distance_when_method_is_tfidf(self) -> None:
+        row = _result_row(_evaluated_method_cell("tfidf"))
+
+        assert "| ag_news | tfidf | n/a |" in row
+
+    @pytest.mark.parametrize("method", ["document_color", "document_code"])
+    def test_should_report_euclidean_distance_when_method_is_a_colour_control(self, method: str) -> None:
         row = _result_row(_evaluated_method_cell(method))
 
-        assert f"| ag_news | {method} | n/a |" in row
+        assert f"| ag_news | {method} | euclidean |" in row
+
+    def test_should_report_cosine_distance_when_method_is_hnsw(self) -> None:
+        row = _result_row(_evaluated_method_cell("hnsw"))
+
+        assert "| ag_news | hnsw | cosine |" in row
 
     def test_should_name_jensen_shannon_in_the_header_when_suite_ranks_by_jensen_shannon(self, tmp_path: Path) -> None:
         lines = _written_report_lines(tmp_path, EvalSuiteArgs(distance="jensen_shannon"))
 
-        assert _ranking_statements(lines) == ["Color rows are re-ranked by jensen_shannon distance."]
+        assert _ranking_statements(lines) == [
+            "Color rows shortlist the 100 nearest training documents by cosine similarity over the 4,096 "
+            "histogram bins (approximate HNSW), then re-rank them by jensen_shannon distance; ties keep their "
+            "cosine order."
+        ]
 
     def test_should_name_exact_earth_mover_distance_in_the_header_when_suite_ranks_by_wasserstein(
         self, tmp_path: Path
@@ -322,8 +435,89 @@ class TestEvalSuiteReporting:
         lines = _written_report_lines(tmp_path, EvalSuiteArgs(distance="wasserstein"))
 
         assert _ranking_statements(lines) == [
-            "Color rows are re-ranked by exact Earth-Mover distance over the colors each document uses."
+            "Color rows shortlist the 100 nearest training documents by cosine similarity over the 4,096 "
+            "histogram bins (approximate HNSW), then re-rank them by exact Earth-Mover distance over the colors "
+            "each document uses; ties keep their cosine order."
         ]
+
+    @pytest.mark.parametrize(
+        "phrase",
+        [
+            "Color rows vote for the most common label among the 5 nearest after re-ranking",
+            "The document_color control embeds the whole text, maps it through the projector to one color and "
+            "stores that color as three float32.",
+            "stores that color as its 12-bit palette code.",
+            "Each control row ranks every training document by Euclidean Lab distance, which between one-color "
+            "documents is the Earth-Mover distance",
+            "a label tie goes to the smaller summed distance, then the lower label",
+            "document_code often votes with more than 5, and it is classification-only",
+            "ranks the full 384-dim whole-text embedding by approximate cosine similarity (HNSW)",
+            "logistic regression over a 5,000-term TF-IDF vocabulary, not a vote",
+            "Each whole-text row (document_color, document_code, hnsw) sees at most 256 word-pieces of its "
+            "document, while the color histogram sees every sentence",
+            "Each control row gives it a whole text, as in training, while the color histogram feeds it sentences.",
+            "The projector was trained with labels on whole-text embeddings",
+            "That may favor the controls, as truncation may favor the histogram.",
+            "MRR is truncated at depth 10",
+            "Macro-F1 is not computed for chance.",
+            "the size of the representation each method compares per training document, not the memory of its "
+            "evaluation index: 12 bits per sentence code for color, three float32 for document_color, one 12-bit "
+            "code for document_code, none for tfidf (n/a), 384 float32 for hnsw.",
+            "The color index holds a dense 4,096-bin histogram per document.",
+            "Committed evidence for the methods color, document_color, document_code, tfidf, hnsw, plus a chance "
+            "row per dataset, at a matched sample budget and split.",
+        ],
+    )
+    def test_should_define_each_row_above_the_provenance_line_when_every_method_runs(
+        self, tmp_path: Path, phrase: str
+    ) -> None:
+        assert phrase in _header_text(tmp_path, EvalSuiteArgs(task="both"))
+
+    def test_should_use_the_configured_neighbour_count_when_defining_the_votes(self, tmp_path: Path) -> None:
+        assert "among the 7 nearest" in _header_text(tmp_path, EvalSuiteArgs(k_neighbors=7))
+
+    def test_should_not_mention_the_colour_controls_above_the_table_when_they_do_not_run(self, tmp_path: Path) -> None:
+        args = EvalSuiteArgs(methods=["color", "tfidf", "hnsw"], task="both")
+
+        assert "document_c" not in _header_text(tmp_path, args)
+
+    def test_should_define_only_the_control_that_runs_when_one_control_runs(self, tmp_path: Path) -> None:
+        assert "document_code" not in _header_text(tmp_path, EvalSuiteArgs(methods=["color", "document_color"]))
+
+    def test_should_list_only_the_whole_text_rows_that_run_when_stating_truncation(self, tmp_path: Path) -> None:
+        header = _header_text(tmp_path, EvalSuiteArgs(methods=["color", "hnsw"]))
+
+        assert "Each whole-text row (hnsw) sees at most 256 word-pieces" in header
+
+    def test_should_omit_the_truncation_caveat_when_the_color_method_does_not_run(self, tmp_path: Path) -> None:
+        assert "256 word-pieces" not in _header_text(tmp_path, EvalSuiteArgs(methods=["document_color", "hnsw"]))
+
+    def test_should_omit_the_projector_caveat_when_no_colour_control_runs(self, tmp_path: Path) -> None:
+        assert "The projector was trained" not in _header_text(tmp_path, EvalSuiteArgs(methods=["color", "hnsw"]))
+
+    def test_should_define_chance_by_accuracy_alone_when_retrieval_is_not_reported(self, tmp_path: Path) -> None:
+        header = _header_text(tmp_path, EvalSuiteArgs(task="classification"))
+
+        assert "The chance row is the exact expectation of uniformly random labels, scored as every row is." in header
+
+    def test_should_not_define_ranking_floors_when_retrieval_is_not_reported(self, tmp_path: Path) -> None:
+        assert "MRR is truncated" not in _header_text(tmp_path, EvalSuiteArgs(task="classification"))
+
+    def test_should_round_the_code_bits_to_one_decimal_when_the_palette_is_not_a_power_of_two(
+        self, tmp_path: Path
+    ) -> None:
+        assert "10.0 bits per sentence code for color" in _header_text(tmp_path, EvalSuiteArgs(), palette_size=1000)
+
+    def test_should_omit_the_chance_definition_when_no_floor_is_computed(self, tmp_path: Path) -> None:
+        assert "The chance row is" not in _header_text(tmp_path, EvalSuiteArgs(), floors={})
+
+    def test_should_state_the_code_bits_of_the_loaded_palette_when_it_is_not_4096_colours(self, tmp_path: Path) -> None:
+        assert "10 bits per sentence code for color" in _header_text(tmp_path, EvalSuiteArgs(), palette_size=1024)
+
+    def test_should_state_the_bin_count_of_the_loaded_palette_when_it_is_not_4096_colours(self, tmp_path: Path) -> None:
+        header = _header_text(tmp_path, EvalSuiteArgs(), palette_size=1024)
+
+        assert "over the 1,024 histogram bins" in header
 
     def test_should_name_no_ranking_distance_in_the_header_when_suite_runs_no_color_method(
         self, tmp_path: Path
@@ -338,9 +532,24 @@ class TestEvalSuiteReporting:
         assert "| full |" in row
 
     def test_should_format_bits_as_not_available_when_absent(self) -> None:
-        row = _result_row(_evaluated_cell(bits_per_token=None))
+        row = _result_row(_evaluated_cell(bits=None))
 
-        assert "| n/a |" in row
+        assert "| 0.8200 | n/a |" in row
+
+    def test_should_format_bits_per_document_to_one_decimal_when_they_are_fractional(self) -> None:
+        row = _result_row(_evaluated_cell(bits=25.14))
+
+        assert "| 0.8200 | 25.1 |" in row
+
+    def test_should_format_bits_per_document_without_decimals_when_they_are_whole(self) -> None:
+        row = _result_row(_evaluated_cell(bits=12.0))
+
+        assert "| 0.8200 | 12 |" in row
+
+    def test_should_head_the_bits_column_as_bits_per_document_when_writing_rows(self) -> None:
+        header = _result_rows([_evaluated_cell("ag_news")], {})[0]
+
+        assert "| bits/doc |" in header
 
     def test_should_record_library_versions_in_provenance(self) -> None:
         assert "numpy" in _provenance_line()
@@ -358,7 +567,9 @@ class TestEvalSuiteReporting:
     def test_should_write_a_result_row_per_cell(self, tmp_path: Path) -> None:
         output_path = tmp_path / "eval_results.md"
 
-        _write_report(str(output_path), [_evaluated_cell("ag_news"), _evaluated_cell("imdb")], EvalSuiteArgs())
+        _write_report(
+            str(output_path), [_evaluated_cell("ag_news"), _evaluated_cell("imdb")], EvalSuiteArgs(), {}, 4096
+        )
 
         rendered = output_path.read_text()
         rows_present = [name for name in ("ag_news", "imdb") if f"| {name} | color | wasserstein |" in rendered]
@@ -366,17 +577,17 @@ class TestEvalSuiteReporting:
 
     def test_should_print_result_rows(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_table([_evaluated_cell("ag_news")])
+            _print_table([_evaluated_cell("ag_news")], {})
 
         assert any(line.startswith("| ag_news | color | wasserstein |") for line in _printed_lines(print_mock))
 
     def test_should_not_surface_a_constant_mrr_column_in_results(self) -> None:
-        header = _result_rows([_evaluated_cell("ag_news")])[0]
+        header = _result_rows([_evaluated_cell("ag_news")], {})[0]
 
         assert "mrr" not in header
 
     def test_should_add_mrr_column_when_retrieval_is_reported(self) -> None:
-        header = _result_rows([_retrieval_evaluated_cell()])[0]
+        header = _result_rows([_retrieval_evaluated_cell()], {})[0]
 
         assert "mrr" in header
 
@@ -401,10 +612,42 @@ class TestEvalSuiteReporting:
         assert "| 0.9000 | n/a |" in row
 
     def test_should_state_tfidf_skip_reason_in_note_when_retrieval_reported(self) -> None:
-        assert "classification-only" in _results_note(True)
+        note = _results_note(DEFAULT_METHODS, True, {})
+
+        assert "shown as n/a for the classification-only methods (document_code, tfidf)." in note
+
+    def test_should_name_the_retrieval_capable_methods_that_ran_when_retrieval_reported(self) -> None:
+        note = _results_note(["color", "tfidf"], True, {})
+
+        assert "recall@k for the retrieval-capable methods (color)." in note
+
+    def test_should_explain_why_document_code_is_classification_only_when_retrieval_reported(self) -> None:
+        assert "documents that share a palette code tie" in _results_note(DEFAULT_METHODS, True, {})
+
+    def test_should_not_mention_document_code_in_the_note_when_it_does_not_run(self) -> None:
+        assert "document_code" not in _results_note(["color", "tfidf", "hnsw"], True, {})
+
+    def test_should_state_that_no_method_ranks_when_only_classification_methods_run(self) -> None:
+        note = _results_note(["tfidf"], True, {})
+
+        assert note.startswith("Classification metrics for every method; no method run here supports retrieval.")
+
+    def test_should_name_the_neighbour_count_when_building_the_reproduce_command(self) -> None:
+        assert "--k-neighbors 7" in _reproduce_command(EvalSuiteArgs(k_neighbors=7))
+
+    def test_should_skip_no_retrieval_cells_in_the_note_when_every_method_ranks(self) -> None:
+        assert "skipped" not in _results_note(["color", "hnsw"], True, {})
 
     def test_should_state_classification_only_note_when_retrieval_not_reported(self) -> None:
-        assert "measured separately" in _results_note(False)
+        assert "measured separately" in _results_note(DEFAULT_METHODS, False, {})
+
+    def test_should_name_each_dataset_majority_class_accuracy_when_floors_are_given(self) -> None:
+        note = _results_note(DEFAULT_METHODS, True, {"ag_news": AG_NEWS_FLOOR, "imdb": IMDB_FLOOR})
+
+        assert "label scores ag_news 0.2625, imdb 0.5000." in note
+
+    def test_should_omit_the_majority_class_sentence_when_there_are_no_floors(self) -> None:
+        assert "most frequent" not in _results_note(DEFAULT_METHODS, True, {})
 
     def test_should_emit_methods_in_reproduce_command(self) -> None:
         command = _reproduce_command(EvalSuiteArgs(methods=["color", "hnsw"]))
@@ -422,55 +665,111 @@ class TestEvalSuiteReporting:
         assert "--task" not in command
 
 
-def _run_main(tmp_path: Path, evaluated: List[EvaluatedCell]) -> Path:
+class TestEvalSuiteChanceRows:
+    def test_should_place_one_chance_row_after_each_dataset_method_rows_when_floors_are_given(self) -> None:
+        cells = [_evaluated_cell("ag_news"), _evaluated_cell("ag_news", method="hnsw"), _evaluated_cell("imdb")]
+
+        rows = _result_rows(cells, {"ag_news": AG_NEWS_FLOOR, "imdb": IMDB_FLOOR})
+
+        assert _row_methods(rows) == ["color", "hnsw", "chance", "color", "chance"]
+
+    def test_should_write_the_floor_accuracy_and_not_available_cells_when_classification_only(self) -> None:
+        rows = _result_rows([_evaluated_cell("ag_news")], {"ag_news": AG_NEWS_FLOOR})
+
+        assert _chance_rows(rows) == ["| ag_news | chance | n/a | 4000 | 0.2500 | n/a | n/a | n/a |"]
+
+    def test_should_write_the_ranking_floors_when_retrieval_is_reported(self) -> None:
+        rows = _result_rows([_retrieval_evaluated_cell()], {"ag_news": AG_NEWS_FLOOR})
+
+        assert _chance_rows(rows) == [
+            "| ag_news | chance | n/a | 4000 | 0.2500 | n/a | n/a | 0.4580 | 1:0.2500 5:0.7629 10:0.9439 | n/a |"
+        ]
+
+    def test_should_write_no_chance_row_when_a_dataset_has_no_floor(self) -> None:
+        rows = _result_rows([_evaluated_cell("ag_news")], {})
+
+        assert _chance_rows(rows) == []
+
+    def test_should_compute_one_floor_per_dataset_when_budgets_differ_by_dataset(self) -> None:
+        args = EvalSuiteArgs(datasets=["ag_news", "imdb"], budgets=[4000, 600], k_values=[1, 5])
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{SUITE_MODULE}._setup_dataset"))
+            use_case_class = stack.enter_context(patch(f"{SUITE_MODULE}.ChanceFloorUseCase"))
+
+            _chance_floors(args, seed=42)
+
+        assert [call.kwargs for call in use_case_class.return_value.execute.call_args_list] == [
+            {"k_values": [1, 5], "max_samples": 4000, "seed": 42},
+            {"k_values": [1, 5], "max_samples": 600, "seed": 42},
+        ]
+
+    def test_should_build_each_floor_from_its_own_dataset_adapter_when_several_datasets_run(self) -> None:
+        with patch(f"{SUITE_MODULE}._setup_dataset", return_value=_in_memory_dataset()) as setup_dataset:
+            _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
+
+        assert setup_dataset.call_args_list == [call("ag_news"), call("imdb")]
+
+    def test_should_compute_each_floor_from_its_own_labels_when_datasets_differ(self) -> None:
+        datasets = {"ag_news": _in_memory_dataset(classes=2), "imdb": _in_memory_dataset(classes=3)}
+        with patch(f"{SUITE_MODULE}._setup_dataset", side_effect=datasets.__getitem__):
+            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
+
+        assert floors == {
+            "ag_news": ChanceFloor.from_labels([0, 1, 0, 1], [0, 1, 0, 1], [1]),
+            "imdb": ChanceFloor.from_labels([0, 1, 2, 0], [0, 1, 2, 0], [1]),
+        }
+
+    def test_should_key_each_floor_by_its_dataset_when_several_datasets_run(self) -> None:
+        with patch(f"{SUITE_MODULE}._setup_dataset", return_value=_in_memory_dataset()):
+            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
+
+        assert list(floors) == ["ag_news", "imdb"]
+
+    def test_should_compute_the_floor_from_the_dataset_labels_when_one_dataset_runs(self) -> None:
+        with patch(f"{SUITE_MODULE}._setup_dataset", return_value=_in_memory_dataset()):
+            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news"], k_values=[1]), seed=42)
+
+        assert floors["ag_news"] == ChanceFloor.from_labels([0, 1, 0, 1], [0, 1, 0, 1], [1])
+
+
+def _run_main(tmp_path: Path, evaluated: List[EvaluatedCell], task: str = "classification") -> Mock:
     output_path = tmp_path / "eval_results.md"
-    args = EvalSuiteArgs(datasets=["ag_news"], output_path=str(output_path))
+    args = EvalSuiteArgs(datasets=["ag_news"], methods=["color"], task=task, output_path=str(output_path))  # type: ignore[arg-type]
     with ExitStack() as stack:
         config = Mock()
         config.training.seed = 42
-        stack.enter_context(
-            patch("colors_of_meaning.interface.cli.eval_suite.SynestheticConfig")
-        ).from_yaml.return_value = config
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SentenceEmbeddingAdapter"))
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_color_mapper"))
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.load_codebook"))
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._build_evaluate_use_case_factory"))
-        suite_class = stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.EvaluationSuiteUseCase"))
+        stack.enter_context(patch(f"{SUITE_MODULE}.SynestheticConfig")).from_yaml.return_value = config
+        stack.enter_context(patch(f"{SUITE_MODULE}.SentenceEmbeddingAdapter"))
+        stack.enter_context(patch(f"{SUITE_MODULE}.create_color_mapper"))
+        stack.enter_context(patch(f"{SUITE_MODULE}.load_codebook")).return_value.num_bins = 4096
+        stack.enter_context(patch(f"{SUITE_MODULE}._build_evaluate_use_case_factory"))
+        stack.enter_context(patch(f"{SUITE_MODULE}._setup_dataset", return_value=_in_memory_dataset()))
+        suite_class = stack.enter_context(patch(f"{SUITE_MODULE}.EvaluationSuiteUseCase"))
         suite_class.return_value.execute.return_value = evaluated
         stack.enter_context(patch("builtins.print"))
         main(args)
-    return output_path
+    return suite_class
 
 
 class TestEvalSuiteMain:
     def test_should_write_report_when_cells_are_evaluated(self, tmp_path: Path) -> None:
-        output_path = _run_main(tmp_path, [_evaluated_cell("ag_news")])
+        _run_main(tmp_path, [_evaluated_cell("ag_news")])
 
-        assert output_path.exists()
+        assert (tmp_path / "eval_results.md").exists()
 
     def test_should_write_evaluated_cell_into_report(self, tmp_path: Path) -> None:
-        output_path = _run_main(tmp_path, [_evaluated_cell("ag_news")])
+        _run_main(tmp_path, [_evaluated_cell("ag_news")])
 
-        assert "| ag_news | color | wasserstein |" in output_path.read_text()
+        assert "| ag_news | color | wasserstein |" in (tmp_path / "eval_results.md").read_text()
+
+    def test_should_write_the_chance_row_into_report_when_main_runs(self, tmp_path: Path) -> None:
+        _run_main(tmp_path, [_evaluated_cell("ag_news")])
+
+        assert (
+            "| ag_news | chance | n/a | 4000 | 0.5000 | n/a | n/a | n/a |" in (tmp_path / "eval_results.md").read_text()
+        )
 
     def test_should_pass_a_retrieval_factory_to_the_suite_when_task_is_both(self, tmp_path: Path) -> None:
-        output_path = tmp_path / "eval_results.md"
-        args = EvalSuiteArgs(datasets=["ag_news"], methods=["color"], task="both", output_path=str(output_path))
-        with ExitStack() as stack:
-            config = Mock()
-            config.training.seed = 42
-            stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval_suite.SynestheticConfig")
-            ).from_yaml.return_value = config
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SentenceEmbeddingAdapter"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_color_mapper"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.load_codebook"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._build_evaluate_use_case_factory"))
-            suite_class = stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval_suite.EvaluationSuiteUseCase")
-            )
-            suite_class.return_value.execute.return_value = [_evaluated_cell("ag_news")]
-            stack.enter_context(patch("builtins.print"))
-            main(args)
+        suite_class = _run_main(tmp_path, [_evaluated_cell("ag_news")], task="both")
 
         assert suite_class.call_args.kwargs["retrieval_use_case_factory"] is not None
