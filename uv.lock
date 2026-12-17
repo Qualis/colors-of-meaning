@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -47,7 +47,7 @@ wheels = [
 
 [[package]]
 name = "anthropic"
-version = "2.16.0"
+version = "2.19.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -59,9 +59,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e1/59/01a1d6c753dad07b2f977e39002f6ada598f3b677dbfdc1f2c8606b5118a/anthropic-2.16.0.tar.gz", hash = "sha256:c6386ded247ae56db35e34a3d828229cf07847934f1cbdc7dbb696b2944b4510", size = 2203841, upload-time = "2026-12-01T16:39:41.986Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2a/64/c755df4625c539ca1b37755cecc5a1ad15c6ec65275d80fbf26aea3723e8/anthropic-2.19.0.tar.gz", hash = "sha256:05bdc16b62ba850d11b9ba94caa02b357e43a672fd7c035ea0c64e7209a299a1", size = 2320147, upload-time = "2026-12-09T18:49:58.138Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/aa/23/f8a12a7c3d6877618b87ec3e86c9dab6948deb67158e9e764507e2db264d/anthropic-2.16.0-py3-none-any.whl", hash = "sha256:fda498e294f8e29cda37862d8cdfa9721dd8ac9489b1c6d5fefadcd6f01d3b33", size = 2873549, upload-time = "2026-12-01T16:39:39.97Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/04/f62f97d2bb546f2f8c7210aae7be041288515e9b438902f694d929dd36c8/anthropic-2.19.0-py3-none-any.whl", hash = "sha256:b17f45259afcfe1ae0332833c48769ad793487ace46404fb18718bb8ecd98014", size = 3035431, upload-time = "2026-12-09T18:49:56.033Z" },
 ]
 
 [[package]]
@@ -792,7 +792,7 @@ wheels = [
 
 [[package]]
 name = "fastapi"
-version = "0.165.0"
+version = "0.166.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -803,9 +803,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/27/f9/e7820ef181026fea100bde02d811445bf8e883362d7092b6928767147056/fastapi-0.165.0.tar.gz", hash = "sha256:dd94d4128319c1e1d50535ab023ab698f850a4d2822f0e181747b46f4ff3c0ab", size = 557984, upload-time = "2026-11-18T19:15:37.076Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f5/63/f2aeefc037d4057c2c8d81fe7f1062c62e62a33b3e04339a2b5f5e036e65/fastapi-0.166.0.tar.gz", hash = "sha256:187beb3fa5a749e0644fe90fd4b4cd9f0569e67dc04901b04da9a941a19c2db7", size = 562581, upload-time = "2026-12-09T00:21:14.793Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/c1/3b74c030262a1b38b1fee180f80b4007bbc11c9ac12028cb18c7bcecaec9/fastapi-0.165.0-py3-none-any.whl", hash = "sha256:896f48462042bb4f162147eb8fac7e858753dc1f486765709baf105d70e4fc5b", size = 159475, upload-time = "2026-11-18T19:15:35.345Z" },
+    { url = "https://files.pythonhosted.org/packages/df/48/610571d52434f658a11439e19273e8231c3de266533137153d998c017670/fastapi-0.166.0-py3-none-any.whl", hash = "sha256:1fe7c83e328de6931066ac4c46eb442a5591ea4aa7232373d61cc61e606b0011", size = 161541, upload-time = "2026-12-09T00:21:13.262Z" },
 ]
 
 [[package]]
@@ -2718,7 +2718,7 @@ wheels = [
 
 [[package]]
 name = "pydantic-settings"
-version = "2.16.3"
+version = "2.16.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
@@ -2726,9 +2726,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/59/28/227c843eedd29bd78e132e5aafa420d83154b10465c312f9c21ff2eaf77d/pydantic_settings-2.16.3.tar.gz", hash = "sha256:10e36f616623ebb586c05ca3d3cd22927146869db413d4f14c20c514442a1337", size = 311716, upload-time = "2026-11-13T11:18:30.102Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5b/4f/bc9ffaa137ad0f0b0391632531e089cb0a6cfc879d7ef3185cfc00af60ab/pydantic_settings-2.16.4.tar.gz", hash = "sha256:673acf91cd87e608bdebb9fe45796ba643714357299f9484642d5601b145b508", size = 318325, upload-time = "2026-12-03T10:49:00.357Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4c/26/3e68379ca313b6aa58e11fbd8b28d5c6f1b9f4428d70222ba021a76797ec/pydantic_settings-2.16.3-py3-none-any.whl", hash = "sha256:d1db16a2d34006323a1b42c0640898da58adfbad7ec30baaa9e2b18aafc08999", size = 82679, upload-time = "2026-11-13T11:18:28.73Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/35/b4540541f66c9bd9508e44e1147af2032a43bed1f279a696c22dfa4e0e4e/pydantic_settings-2.16.4-py3-none-any.whl", hash = "sha256:4847e7bee4579e8cc3c74beb22e462807270811e6aaadb4d07271a481e9daa75", size = 85055, upload-time = "2026-12-03T10:48:59.138Z" },
 ]
 
 [[package]]
@@ -2851,15 +2851,15 @@ wheels = [
 
 [[package]]
 name = "pytest-testmon"
-version = "2.4.1"
+version = "2.4.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "coverage" },
     { name = "pytest" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/73/d3/e44b70397100c06ec5a41a0a91adb486dff24caf87273620c9e0291945bb/pytest_testmon-2.4.1.tar.gz", hash = "sha256:e3142c42344b1f20452a48a3c6c4dbce0423869a4dd1d59ba8d4202168a2d63b", size = 27926, upload-time = "2026-11-26T13:09:47.277Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/49/4b/90cd67b95eb31591d687d7c4479aba5d217eadc42c0099d579b3224f92cc/pytest_testmon-2.4.2.tar.gz", hash = "sha256:f0e6f14ca5703c9f4fcacb1a03539c8ba0b468fcf2487e4ebce85314287961b7", size = 50842, upload-time = "2026-12-08T12:32:26.171Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/e9/2841b4fd99ca69eead97cb827012cfe326cd8a698c68fc1da0b0b75b77b5/pytest_testmon-2.4.1-py3-none-any.whl", hash = "sha256:ac54271449cb02fa549b533bc9a8a8434e753fb0af52d8e0665bb355bcf9c923", size = 29967, upload-time = "2026-11-26T13:09:46.247Z" },
+    { url = "https://files.pythonhosted.org/packages/79/a1/f85447aca8a983160142f7fb3506e05df19fe1815c4db9747b4d2aa998d1/pytest_testmon-2.4.2-py3-none-any.whl", hash = "sha256:db98c302341f6b52c87a6c23c1c0611ec2f635f93d7cf681929cde6df86f49e3", size = 54344, upload-time = "2026-12-08T12:32:24.871Z" },
 ]
 
 [[package]]
