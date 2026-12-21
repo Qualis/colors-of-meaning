@@ -335,21 +335,41 @@ def test_should_confine_interpretability_evaluator_sklearn_to_infrastructure() -
     )
 
 
+def test_should_import_sklearn_when_building_interpretability_references() -> None:
+    (
+        archrule(
+            "Interpretability References Infrastructure",
+            comment="The PCA and probe references live in infrastructure and may depend on scikit-learn",
+        )
+        .match("colors_of_meaning.infrastructure.evaluation.sklearn_interpretability_references")
+        .should_import("sklearn.decomposition")
+        .check("colors_of_meaning")
+    )
+
+
+def _imports_numerics(module: str, all_imports: dict) -> bool:
+    return any(
+        imported == package or imported.startswith(f"{package}.")
+        for imported in all_imports.get(module, set())
+        for package in ("scipy", "sklearn")
+    )
+
+
 def test_should_keep_interpretability_numerics_out_of_domain() -> None:
     (
         archrule(
             "Interpretability Domain Numerics Isolation",
-            comment="The interpretability report model and evaluator port must stay free of scipy/sklearn",
+            comment="The interpretability model, request and ports must stay free of scipy/sklearn",
         )
         .match(
             "colors_of_meaning.domain.model.interpretability_report",
+            "colors_of_meaning.domain.model.association_request",
             "colors_of_meaning.domain.service.interpretability_evaluator",
+            "colors_of_meaning.domain.service.interpretability_references",
         )
-        .should_not_import(
-            "scipy",
-            "scipy.*",
-            "sklearn",
-            "sklearn.*",
+        .should(
+            lambda module, direct_imports, all_imports: not _imports_numerics(module, all_imports),
+            "does_not_import_scipy_or_sklearn",
         )
         .check("colors_of_meaning")
     )
