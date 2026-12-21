@@ -358,9 +358,9 @@ class MatplotlibFigureRenderer(FigureRenderer):
     def render_narrative_arc(self, arc: NarrativeArc, output_path: str) -> None:
         fig, axes = plt.subplots(5, 1, figsize=NARRATIVE_ARC_FIGURE_SIZE)
         beat_indices = list(range(arc.beat_count))
-        self._plot_curve(axes[0], beat_indices, arc.lightness_series, "Lightness (sentiment)", "tab:orange")
-        self._plot_curve(axes[1], beat_indices, arc.chroma_series, "Chroma (concreteness)", "tab:green")
-        self._plot_curve(axes[2], beat_indices, arc.hue_series, "Hue deg (topic)", "tab:blue")
+        self._plot_curve(axes[0], beat_indices, arc.lightness_series, "Lightness", "tab:orange")
+        self._plot_curve(axes[1], beat_indices, arc.chroma_series, "Chroma", "tab:green")
+        self._plot_curve(axes[2], beat_indices, arc.hue_series, "Hue (deg)", "tab:blue")
         self._plot_drift(axes[3], arc.drift_series)
         self._plot_swatch_strip(axes[4], arc.colours)
         fig.suptitle("Narrative color compass")
