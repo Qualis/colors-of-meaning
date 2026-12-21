@@ -39,8 +39,11 @@ tox -e train -- --config configs/interpretability.yaml --mapper-type structured 
 
 - `--config` (`configs/base.yaml`) — experiment configuration
 - `--mapper-type` (`unconstrained`) — `unconstrained`, `structured`, or `supervised`
-- `--dataset-path` (`data/train.txt`) — line-delimited corpus for the mapper types that train on
-  free text. The default file is not committed; `data/sample_train.txt` is a five-line smoke run
+- `--dataset-path` (`data/train.txt`) — line-delimited corpus for the unconstrained mapper. The
+  structured and supervised mappers load the configured dataset (`dataset.name`) instead, and the
+  structured mapper uses its labels as sentiment only when `structured_mapper.sentiment_source:
+  labels` is set. The default file is not committed; `data/sample_train.txt` is a five-line smoke
+  run
 - `--output-model` (`artifacts/models/projector.pth`), `--output-codebook` (`codebook_4096`)
 - `--codebook-mode` (`uniform`) — `uniform` fixed Lab grid, or a learned k-means palette
 - `--deterministic` (off) — `torch.use_deterministic_algorithms(True)` for stricter cross-run
