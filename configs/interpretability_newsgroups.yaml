@@ -33,4 +33,4 @@ structured_mapper:
   num_clusters: 16
   max_chroma: 128.0
   sentiment_source: none
-  concreteness_resource: concreteness_norms.tsv
+  concreteness_resource: concreteness_placeholder.tsv

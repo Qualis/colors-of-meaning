@@ -72,7 +72,7 @@ class TestInterpretabilityHelpers:
     def test_should_build_use_case_from_collaborators(self) -> None:
         config = Mock()
         config.structured_mapper.num_clusters = 8
-        config.structured_mapper.concreteness_resource = "concreteness_norms.tsv"
+        config.structured_mapper.concreteness_resource = "concreteness_placeholder.tsv"
         with ExitStack() as stack:
             stack.enter_context(patch("colors_of_meaning.interface.cli.interpretability.SentenceEmbeddingAdapter"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.interpretability._build_structured_mapper"))
@@ -80,7 +80,7 @@ class TestInterpretabilityHelpers:
             stack.enter_context(
                 patch("colors_of_meaning.interface.cli.interpretability.SklearnInterpretabilityEvaluator")
             )
-            stack.enter_context(patch("colors_of_meaning.interface.cli.interpretability.BrysbaertConcretenessLexicon"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.interpretability.TsvConcretenessLexicon"))
             use_case_class = stack.enter_context(
                 patch("colors_of_meaning.interface.cli.interpretability.EvaluateInterpretabilityUseCase")
             )

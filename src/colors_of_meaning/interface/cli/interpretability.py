@@ -25,8 +25,8 @@ from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter impor
 from colors_of_meaning.infrastructure.evaluation.sklearn_interpretability_evaluator import (
     SklearnInterpretabilityEvaluator,
 )
-from colors_of_meaning.infrastructure.ml.brysbaert_concreteness_lexicon import (
-    BrysbaertConcretenessLexicon,
+from colors_of_meaning.infrastructure.ml.tsv_concreteness_lexicon import (
+    TsvConcretenessLexicon,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
 from colors_of_meaning.shared.synesthetic_config import (
@@ -94,7 +94,7 @@ def _build_use_case(args: InterpretabilityArgs, config: SynestheticConfig) -> Ev
         structured_mapper=_build_structured_mapper(args, config),
         control_mapper=_build_control_mapper(args, config),
         interpretability_evaluator=SklearnInterpretabilityEvaluator(num_hue_bins=structured_config.num_clusters),
-        concreteness_lexicon=BrysbaertConcretenessLexicon(resource_name=structured_config.concreteness_resource),
+        concreteness_lexicon=TsvConcretenessLexicon(resource_name=structured_config.concreteness_resource),
         thresholds=_build_thresholds(args),
     )
 
@@ -155,7 +155,7 @@ def _report_lines(args: InterpretabilityArgs, report: InterpretabilityReport) ->
         "",
         "Method: each document's Lab color is read from its document embedding (the same granularity",
         "the mapper is trained at); the sentiment signal is the IMDB binary label; concreteness is the",
-        "bundled Brysbaert lexicon score (offline). hue<->topic is normalized mutual information of",
+        "bundled placeholder lexicon score (offline). hue<->topic is normalized mutual information of",
         "binned hue angle vs the gold class; the other two axes are rank/point-biserial correlation.",
         "",
         _provenance_line(),

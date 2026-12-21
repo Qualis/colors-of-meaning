@@ -340,7 +340,7 @@ class TestStructuredMapperConfig:
     def test_should_default_concreteness_resource(self) -> None:
         config = StructuredMapperConfig()
 
-        assert config.concreteness_resource == "concreteness_norms.tsv"
+        assert config.concreteness_resource == "concreteness_placeholder.tsv"
 
 
 class TestSupervisedMapperConfig:

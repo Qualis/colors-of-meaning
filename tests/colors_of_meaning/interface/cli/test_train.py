@@ -197,7 +197,7 @@ class TestCreateColorMapper:
         mock_config.structured_mapper.num_clusters = 16
         mock_config.structured_mapper.max_chroma = 128.0
         mock_config.structured_mapper.sentiment_source = "none"
-        mock_config.structured_mapper.concreteness_resource = "concreteness_norms.tsv"
+        mock_config.structured_mapper.concreteness_resource = "concreteness_placeholder.tsv"
 
         args = TrainArgs(mapper_type="structured")
 
@@ -222,7 +222,7 @@ class TestCreateColorMapper:
         mock_config.structured_mapper.num_clusters = 16
         mock_config.structured_mapper.max_chroma = 128.0
         mock_config.structured_mapper.sentiment_source = "none"
-        mock_config.structured_mapper.concreteness_resource = "concreteness_norms.tsv"
+        mock_config.structured_mapper.concreteness_resource = "concreteness_placeholder.tsv"
 
         mapper = _create_color_mapper(TrainArgs(mapper_type="structured"), mock_config)
 
