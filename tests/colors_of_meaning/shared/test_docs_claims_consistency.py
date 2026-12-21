@@ -96,6 +96,22 @@ NON_COMMAND_ENVIRONMENTS = frozenset({"format", "watch", "clean", "build", "publ
 ENVIRONMENT_HEADER_PREFIX = "[testenv:"
 
 
+RETIRED_AXIS_CLAIMS = (
+    "validated",
+    "hue↔topic nmi",
+    "brysbaert concreteness lexicon",
+    "hue tracks topic",
+    "chroma tracks concreteness",
+    "negative control",
+    "reported as a falsification",
+)
+
+
+def _retired_axis_claims_in(document: str) -> list[str]:
+    normalised = _normalised(document).lower()
+    return [claim for claim in RETIRED_AXIS_CLAIMS if claim in normalised]
+
+
 def _status_emoji_in(document: str) -> list[str]:
     return [glyph for glyph in STATUS_EMOJI if glyph in document]
 
@@ -192,6 +208,23 @@ class TestDocsDiscloseTheEvaluationShortlist:
 
     def test_should_mention_the_shortlist_when_reading_cli_doc(self) -> None:
         assert_that(_normalised(_read_cli_doc())).contains("shortlist")
+
+
+class TestDocsStateWhatEachColorAxisCarries:
+    def test_should_not_repeat_the_retired_axis_claims_when_reading_readme(self) -> None:
+        assert_that(_retired_axis_claims_in(_read_readme())).is_empty()
+
+    def test_should_not_repeat_the_retired_axis_claims_when_reading_design_doc(self) -> None:
+        assert_that(_retired_axis_claims_in(_read_design_doc())).is_empty()
+
+    def test_should_not_repeat_the_retired_axis_claims_when_reading_cli_doc(self) -> None:
+        assert_that(_retired_axis_claims_in(_read_cli_doc())).is_empty()
+
+    def test_should_name_the_glasgow_norms_when_reading_readme(self) -> None:
+        assert_that(_normalised(_read_readme())).contains("Glasgow")
+
+    def test_should_name_the_glasgow_norms_when_reading_design_doc(self) -> None:
+        assert_that(_normalised(_read_design_doc())).contains("Glasgow")
 
 
 class TestReadmeStaysSuccinct:

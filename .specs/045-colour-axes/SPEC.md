@@ -539,3 +539,88 @@ Each item gives the recommendation first.
     line stays.
 13. **Work on branch `045-colour-axes`**, created from `main` with no commits yet. Commit in the
     PLAN's six commits, gating each tree with `tox`, and open a PR without attribution lines.
+
+## Verification of the implementation
+
+The implementation was verified on the development VM on 2026-12-17 and 2026-12-21, with the tox
+environment from `uv.lock`:
+
+- **Gate after every commit.** Each commit's tree was checked out into a clean worktree, without
+  `artifacts/` and `documents/` as in CI, and passed a full `tox -r` at 100% coverage with every
+  static gate green and semgrep at 0 findings: 2,275, 2,296, 2,417, 2,420, 2,420 and 2,425
+  passed, 4 skipped each, against 2,263 on `main`. After `main` took three dependency and workflow
+  updates, the six commits were rebased onto it, and their trees passed again on 2026-12-21 with
+  the same counts.
+- **Tests that can fail.** The fourteen mutants in the PLAN's testing strategy, applied one at a
+  time to commit 3's code, were each caught by at least one test. The folded difference first
+  survived: bias correction re-centres a folded distribution on the unfolded estimate, so the fold
+  shows only when the score's resamples straddle zero, and a test on such a score now catches it.
+  The domain numerics rule, rewritten as a predicate, fails when the association request imports
+  scikit-learn. The five docs guards fail on `main`'s README.MD, `docs/design.md` and
+  `docs/cli.md`.
+- **Norms fetch.** With `curl` stubbed, `fetch_concreteness_norms` downloads and verifies an
+  absent file, reuses a verified one without downloading, re-downloads a corrupted one, and on a
+  checksum mismatch prints both sums, removes the download and exits 1. The real download from the
+  publisher matched the pinned SHA-256.
+- **Regeneration.** `./bin/generate --only compass` took 13 s and `--only interpretability`
+  363 s, including the download and both topic trainings. A script compared the four claimed
+  rows, the diagnostic row, both specificity rows and the spread line with the values this SPEC's
+  acceptance criteria record for the committed report: every printed decimal matches. The three
+  runs after the last change to the report's text, the last of them after the review fixes
+  below, wrote byte-identical reports. The shipped projector kept its SHA-256 (`399f18cb…f2f4`),
+  and both topic projectors hold the investigation's weights, tensor for tensor. Only
+  `reports/interpretability.md`, `reports/story_compass.md` and
+  `reports/figures/story_compass.png` changed; every compass beat row equals `main`'s, and the
+  figure changed only in its three y-axis labels.
+- **Found while implementing.** 135 test names that this branch adds or rewrites had no `when`
+  clause: 134 new names, and `main`'s `test_should_be_abstract`, whose test was rewritten. Each
+  was renamed in the commit that adds or rewrites it; test names the branch does not touch keep
+  `main`'s naming. The report's
+  first paragraph said every axis was scored against a signal it was not trained on, which is
+  false for lightness; it now names each axis's signal, and a test rejects the old sentence.
+- **Review.** An adversarial review covered five areas (statistics, wiring, claims, tests and the
+  pipeline), and a second agent tried to refute each finding. It confirmed 17 of 20 findings,
+  which come to eleven distinct defects:
+  - nine gaps where a mutant survived every test: three of the six channel-to-component
+    assignments of the label-free projections; the stronger label-free projection when it comes
+    first or is sign-reversed; standardising by the training SD; the hue bin edges (a half- or
+    quarter-bin shift); the training labels of the two hue probes; the axis and colours the
+    specificity rows are scored on; the CLI passing the cluster count, the resample count and
+    both seeds; `main` passing `--max-samples` to every corpus; and the Glasgow header skip,
+    whose test could not fail because the header rows do not parse anyway. Each now has a test,
+    and 22 mutants built from the reviewers' reports are each caught;
+  - the specificity table printed its values in the dict's insertion order under a fixed header;
+    it now reads each column by its signal, and the report's bytes did not change;
+  - with `--retrain`, a run that included both stages trained each topic projector twice. The
+    interpretability stage now trains only a missing topic projector, and only when the models
+    stage is not in the run. A harness with `tox` stubbed counts at most one training per
+    projector in eight combinations of `--retrain`, `--only` and projectors already present; the
+    old stage counted two whenever both stages ran with `--retrain`.
+  - Two of the three refuted findings were upheld later. They said that "hue carries topic only
+    when trained on the corpus" and the README's "carries the sentiment label instead" deny the
+    shipped projector any topic signal, when its hue scores AMI 0.056 on both topic corpora,
+    above the untrained structured networks (0.041 and 0.023). The verifier refuted them because
+    random linear projections of the embedding reached about 0.06. The fact-check below
+    recomputed fifty of them (seeds 0 to 49) on the same documents: their 97.5th percentiles are
+    0.053 on AG News and 0.055 on 20 Newsgroups, and their medians 0.023 and 0.032. The shipped
+    projector sits just above those percentiles, though one of the fifty scores higher on each
+    corpus, and with 250 projections 2.4% and 3.2% of them reach it. So the README article row
+    and `docs/design.md` say "hue carries topic when trained on the corpus", without "only",
+    which departs from the wording under README and docs above, and the README drops "instead".
+  - Declined: that `--only interpretability` on a fresh clone fails without the shipped
+    projector, which the models stage provides. That is the design on `main`, since this spec
+    does not retrain the shipped projector.
+- **Fact-check.** An independent agent checked the six commit messages, the PR description and
+  this section against the commit trees, the gate logs, the reports and the harnesses. It
+  confirmed every count and report value, re-ran all 36 mutants against the rebased third commit
+  (each caught), and found fifteen problems, most of wording or attribution, all fixed. Among
+  them: the PR title said every axis is scored against a signal it was not trained toward; the
+  compass strings are y-axis labels, not titles; and the third and fourth commits left
+  `bin/generate` passing interpretability flags their CLI no longer accepts, so the
+  `bin/generate` change moved from the fifth commit into the third. A second pass over the
+  revised text found seven more, all fixed. Among them: the README's reason for hue moving with
+  lightness on the shipped projector (that its hue carries the sentiment label) was not shown.
+  The pass measured the coupling at a circular-linear correlation of 0.93, and 0.90 within each
+  sentiment class, so the README keeps the coupling and drops the reason. And the
+  `interpretability` tox environment's description claimed an independent signal for every axis;
+  it now names each axis's signal.
