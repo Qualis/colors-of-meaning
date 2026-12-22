@@ -12,7 +12,7 @@ dependency groups that `tox -e build` and `tox -e publish` install with `--only-
 `setuptools_scm`), which are resolved fresh into an isolated environment on every wheel build —
 see the coverage gaps below.
 
-**Last reviewed:** 2026-12-12
+**Last reviewed:** 2026-12-22
 
 ## Active suppressions
 
@@ -21,6 +21,7 @@ see the coverage gaps below.
 | PYSEC-2026-3447 | setuptools | 81.0.0 | 83.0.0 | Held at 81.0.0 by `uv.lock` and not independently upgradable: `torch` 2.12.1 declares `Requires-Dist: setuptools<82`, so the pinned torch caps setuptools below the fix version. Clearing this advisory therefore depends on the torch bump below, not on a separate setuptools bump. This is the runtime/`testing`-extra copy — the one `pip-audit` actually sees. | 2027-01-11 |
 | GHSA-xmj3-9gf7-h52w | setuptools | 81.0.0 | 84.1.0 | Same torch cap as PYSEC-2026-3447: the fix is above `setuptools<82`, so it clears with the torch bump, not separately. Low severity, Windows-only path escape in setuptools' legacy `Wheel.install_as_egg` path; the gate environment is installed by uv, which never routes a wheel through that path. | 2027-01-11 |
 | PYSEC-2025-194 | torch | 2.12.1 | 2.13.0 | `torch` is held at 2.12.1 by `constraint-dependencies` in `pyproject.toml` for reproducibility of the committed evaluation results. Bumping to ≥2.13.0 shifts the whole ML stack and requires re-validating the pipeline and regenerating reported numbers; scheduled as a deliberate, separately-verified change. Load-bearing only on macOS — see the coverage gap below. | 2027-01-11 |
+| CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) | pillow | 13.0.0 | none yet | No fixed release exists: the advisory, published 2026-12-22, marks every release up to and including 13.0.0 as affected, and 13.0.0 is the latest on PyPI. The flaw is a crash (a hardware exception from integer division or modulo) in `PIL.ImageMath` expression evaluation. Nothing in `src` or the installed closure imports `ImageMath`: the project uses only `Image` and `ImageDraw` (`pillow_document_image_renderer.py`, `pillow_data_image_codec.py`). Remove this suppression and upgrade as soon as a fixed pillow clears the 7-day `exclude-newer` window. | 2027-01-11 |
 
 ## Dependabot ignore list
 
