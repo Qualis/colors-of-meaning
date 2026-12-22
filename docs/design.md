@@ -46,10 +46,10 @@ out of the domain layer entirely.
 | `Retriever` | `color_histogram_retriever`, `document_color_retriever`, `embedding_retriever` |
 | `CompressionBaseline` | `color_vq`, `gzip`, `pq` |
 | `MetricsCalculator` | `sklearn_metrics_calculator` |
-| `StructurePreservationEvaluator`, `InterpretabilityEvaluator` | `structure_preservation_evaluator`, `sklearn_interpretability_evaluator` |
+| `StructurePreservationEvaluator`, `AxisAssociationEstimator`, `InterpretabilityReferences` | `structure_preservation_evaluator`, `sklearn_interpretability_evaluator`, `sklearn_interpretability_references` |
 | `FigureRenderer`, `DocumentImageRenderer`, `DataImageCodec` | `matplotlib_figure_renderer`, `pillow_document_image_renderer`, `pillow_data_image_codec` |
 | `ColorCodebookFactory` | `learned_color_codebook_factory` (k-means), plus the uniform grid on the entity |
-| `ConcretenessLexicon` | `brysbaert_concreteness_lexicon` (bundled, offline) |
+| `ConcretenessLexicon` | `tsv_concreteness_lexicon` (the bundled placeholder list, offline), `glasgow_concreteness_lexicon` (the Glasgow Norms, fetched and checksummed) |
 | `TextGenerator` | `anthropic_text_generator_adapter` |
 | `ColorCodebookRepository`, `DatasetRepository`, `AuthorshipScalingRepository` | file, in-memory, JSON, and the four dataset adapters |
 
@@ -120,7 +120,8 @@ class-contrastive loss plus a classification head, which is discarded afterwards
 **Why a histogram.** A document as a bag of colors is orderless, like a bag of words, and is already
 a normalized probability distribution, so it works directly with Wasserstein and Jensen-Shannon
 distances. It also survives aggregation in a way a mean of sentence colors does not: averaging Lab
-across sentences cancels chroma through `sqrt(a² + b²)` and destroys the concreteness axis. A mean
+across sentences cancels chroma through `sqrt(a² + b²)`, which destroys the axis trained toward
+concreteness. A mean
 of sentence colors is not one color for the whole text, though. The evaluation's whole-document
 controls map each document's whole-text embedding to one color. Stored as three float32, that color
 is not distinguishable from the histogram in classification on any task measured; stored as its
@@ -168,12 +169,19 @@ depth 10 for retrieval, which `eval_suite` reports beside the exact expectation 
 random ranking; a difference smaller than 2·√(SE₁² + SE₂²) between two rows is reported as not
 distinguishable at that test size; bits per document for representation size and bits per token for
 compression; ΔE and MSE for distortion; Spearman rank correlation for structure preservation;
-normalized mutual information and point-biserial or Spearman correlation for the interpretable axes.
+adjusted mutual information (AMI) for hue and point-biserial or Spearman correlation for lightness
+and chroma.
 
-**Falsifiability.** The interpretability claim is measured on a held-out split against a negative
-control — an untrained noise projector, or a mapper never trained toward those axes — and an axis
-is only asserted where its margin over the control clears a documented threshold. An axis that
-fails is reported as a falsification rather than dropped.
+**Falsifiability.** Each color axis is scored on 4,000 held-out documents against a signal that is
+not its own training target where one exists: hue against the gold topics of AG News and 20
+Newsgroups, chroma against the Glasgow concreteness norms rather than the placeholder list it was
+trained on, and lightness against the IMDB sentiment label. Every score sits beside the 97.5th
+percentile of 50 untrained networks of the same architecture, a label-free reference (the
+embedding's top three principal components read as Lab) and what the full embedding holds about
+the same signal. Instead of a verdict, each row states three facts: whether its interval clears the
+untrained networks, whether it beats the label-free reference, and, for lightness and chroma,
+whether the claimed signal is the strongest of sentiment, concreteness and length. A fact that does
+not hold is reported, not dropped (`reports/interpretability.md`).
 
 **Determinism.** Training honours a configured seed and regenerates bit-identical weights on the
 reference environment. Evaluation is deterministic given fixed weights: seeded single-thread HNSW
@@ -209,10 +217,11 @@ build, deterministic forward pass, exact EMD. Reported figures carry a stated to
 
 ## Future work
 
-- Strengthen the interpretable axes. All three clear their negative control on held-out data, but
-  with modest absolute effect sizes (hue↔topic NMI 0.129, chroma↔concreteness 0.331,
-  lightness↔sentiment 0.572 and only with its opt-in sentiment head). Making all three hold
-  strongly and simultaneously is open.
+- Make the axes carry their meanings (the recipe follow-up recorded in spec 045). Lightness tracks
+  sentiment specifically; hue carries topic when trained on the corpus, and less than the
+  angle of the embedding's top two principal components; chroma carries a weak concreteness signal
+  that tracks sentiment and length more strongly. Rebalancing the loss weights, training chroma on
+  real norms and a selection rule that waits for hue to learn are the open steps.
 - Per-dataset projectors, and a projector trained jointly across datasets.
 - Remaining ablations: continuous Lab against quantized bins, histogram against histogram plus
   temporal statistics, exhaustive exact Earth-Mover search without the cosine shortlist, and a

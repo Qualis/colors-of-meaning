@@ -26,6 +26,7 @@ from colors_of_meaning.interface.cli.compass import (
     _provenance_line,
     _print_table,
     _read_outline,
+    _report_lines,
     _reproduce_command,
     _title_or_placeholder,
     _write_report,
@@ -165,6 +166,16 @@ class TestReporting:
         _write_report(CompassArgs(output_path=str(output_path)), _arc([1.0, 2.0]))
 
         assert "Narrative color compass" in output_path.read_text()
+
+    def test_should_point_to_the_interpretability_report_when_describing_the_axes(self) -> None:
+        text = "\n".join(_report_lines(CompassArgs(), _arc([1.0, 2.0])))
+
+        assert "`reports/interpretability.md`" in text
+
+    def test_should_not_assert_axis_meanings_when_describing_the_axes(self) -> None:
+        text = " ".join(_report_lines(CompassArgs(), _arc([1.0, 2.0])))
+
+        assert "tracks sentiment" not in text and "tracks topic" not in text
 
     def test_should_print_beat_rows(self) -> None:
         with patch("builtins.print") as print_mock:

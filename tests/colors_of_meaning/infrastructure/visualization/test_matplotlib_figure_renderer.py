@@ -800,6 +800,19 @@ class TestRenderNarrativeArc:
 
     @patch(f"{MODULE}.plt")
     @patch(f"{MODULE}.lab_to_rgb")
+    def test_should_label_the_axis_panels_without_a_meaning_when_rendering_an_arc(
+        self, mock_lab_to_rgb: Mock, mock_plt: Mock, tmp_path: Path
+    ) -> None:
+        mock_lab_to_rgb.return_value = (128, 128, 128)
+        axes = np.array([Mock() for _ in range(5)])
+        mock_plt.subplots.return_value = (Mock(), axes)
+
+        MatplotlibFigureRenderer().render_narrative_arc(_narrative_arc(), str(tmp_path / "arc.png"))
+
+        assert [axis.set_ylabel.call_args.args[0] for axis in axes[:3]] == ["Lightness", "Chroma", "Hue (deg)"]
+
+    @patch(f"{MODULE}.plt")
+    @patch(f"{MODULE}.lab_to_rgb")
     def test_should_draw_one_swatch_per_beat(self, mock_lab_to_rgb: Mock, mock_plt: Mock, tmp_path: Path) -> None:
         mock_lab_to_rgb.return_value = (128, 128, 128)
         axes = np.array([Mock() for _ in range(5)])

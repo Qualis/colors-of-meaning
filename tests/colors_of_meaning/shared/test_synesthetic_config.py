@@ -1,5 +1,10 @@
 from pathlib import Path
+from typing import Any, Dict, Set, Tuple
 
+import pytest
+import yaml  # type: ignore
+
+from colors_of_meaning.resources import get_resource_path
 from colors_of_meaning.shared.synesthetic_config import (
     SynestheticConfig,
     ProjectorConfig,
@@ -335,7 +340,7 @@ class TestStructuredMapperConfig:
     def test_should_default_concreteness_resource(self) -> None:
         config = StructuredMapperConfig()
 
-        assert config.concreteness_resource == "concreteness_norms.tsv"
+        assert config.concreteness_resource == "concreteness_placeholder.tsv"
 
 
 class TestSupervisedMapperConfig:
@@ -678,3 +683,69 @@ class TestDocsConsistency:
         readme_text = README_PATH.read_text()
 
         assert "1024:1" in readme_text
+
+
+REPOSITORY_CONFIGS_DIR = Path(__file__).resolve().parents[3] / "configs"
+SENTIMENT_INTERPRETABILITY_CONFIG = REPOSITORY_CONFIGS_DIR / "interpretability.yaml"
+TOPIC_INTERPRETABILITY_CONFIGS = [
+    REPOSITORY_CONFIGS_DIR / "interpretability_ag_news.yaml",
+    REPOSITORY_CONFIGS_DIR / "interpretability_newsgroups.yaml",
+]
+SETTINGS_A_TOPIC_CONFIG_MAY_CHANGE = {("dataset", "name"), ("structured_mapper", "sentiment_source")}
+
+
+def _flattened_settings(section: Dict[str, Any], prefix: Tuple[str, ...] = ()) -> Dict[Tuple[str, ...], Any]:
+    flattened: Dict[Tuple[str, ...], Any] = {}
+    for key, value in section.items():
+        flattened.update(_flattened_entry(prefix + (key,), value))
+    return flattened
+
+
+def _flattened_entry(path: Tuple[str, ...], value: Any) -> Dict[Tuple[str, ...], Any]:
+    if isinstance(value, dict):
+        return _flattened_settings(value, path)
+    return {path: value}
+
+
+def _committed_settings(config_path: Path) -> Dict[Tuple[str, ...], Any]:
+    return _flattened_settings(yaml.safe_load(config_path.read_text(encoding="utf-8")))
+
+
+def _settings_that_differ(config_path: Path) -> Set[Tuple[str, ...]]:
+    reference = _committed_settings(SENTIMENT_INTERPRETABILITY_CONFIG)
+    candidate = _committed_settings(config_path)
+    return {key for key in reference.keys() | candidate.keys() if reference.get(key) != candidate.get(key)}
+
+
+class TestInterpretabilityConfigs:
+    @pytest.mark.parametrize("config_path", TOPIC_INTERPRETABILITY_CONFIGS, ids=lambda path: path.name)
+    def test_should_differ_only_in_dataset_and_sentiment_source_when_compared_with_the_sentiment_config(
+        self, config_path: Path
+    ) -> None:
+        assert _settings_that_differ(config_path) <= SETTINGS_A_TOPIC_CONFIG_MAY_CHANGE
+
+    @pytest.mark.parametrize("config_path", TOPIC_INTERPRETABILITY_CONFIGS, ids=lambda path: path.name)
+    def test_should_name_the_dataset_in_its_file_name_when_config_is_for_a_topic_dataset(
+        self, config_path: Path
+    ) -> None:
+        expected_dataset = config_path.stem.removeprefix("interpretability_")
+
+        assert SynestheticConfig.from_yaml(str(config_path)).dataset.name == expected_dataset
+
+    @pytest.mark.parametrize("config_path", TOPIC_INTERPRETABILITY_CONFIGS, ids=lambda path: path.name)
+    def test_should_train_topic_projectors_without_label_sentiment_when_config_is_for_a_topic_dataset(
+        self, config_path: Path
+    ) -> None:
+        assert SynestheticConfig.from_yaml(str(config_path)).structured_mapper.sentiment_source == "none"
+
+    @pytest.mark.parametrize(
+        "config_path",
+        [SENTIMENT_INTERPRETABILITY_CONFIG, *TOPIC_INTERPRETABILITY_CONFIGS],
+        ids=lambda path: path.name,
+    )
+    def test_should_name_a_bundled_concreteness_resource_when_config_is_for_interpretability(
+        self, config_path: Path
+    ) -> None:
+        resource_name = SynestheticConfig.from_yaml(str(config_path)).structured_mapper.concreteness_resource
+
+        assert Path(get_resource_path(resource_name)).is_file()

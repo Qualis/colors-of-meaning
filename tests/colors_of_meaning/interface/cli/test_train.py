@@ -25,6 +25,9 @@ from colors_of_meaning.interface.cli.train import (
     _uses_label_sentiment,
     _execute_training,
 )
+from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
+    NewsgroupsDatasetAdapter,
+)
 from colors_of_meaning.infrastructure.ml.learned_color_codebook_factory import (
     LearnedColorCodebookFactory,
 )
@@ -194,7 +197,7 @@ class TestCreateColorMapper:
         mock_config.structured_mapper.num_clusters = 16
         mock_config.structured_mapper.max_chroma = 128.0
         mock_config.structured_mapper.sentiment_source = "none"
-        mock_config.structured_mapper.concreteness_resource = "concreteness_norms.tsv"
+        mock_config.structured_mapper.concreteness_resource = "concreteness_placeholder.tsv"
 
         args = TrainArgs(mapper_type="structured")
 
@@ -219,7 +222,7 @@ class TestCreateColorMapper:
         mock_config.structured_mapper.num_clusters = 16
         mock_config.structured_mapper.max_chroma = 128.0
         mock_config.structured_mapper.sentiment_source = "none"
-        mock_config.structured_mapper.concreteness_resource = "concreteness_norms.tsv"
+        mock_config.structured_mapper.concreteness_resource = "concreteness_placeholder.tsv"
 
         mapper = _create_color_mapper(TrainArgs(mapper_type="structured"), mock_config)
 
@@ -274,9 +277,9 @@ class TestCreateDatasetAdapter:
         assert adapter is not None
 
     def test_should_create_newsgroups_adapter(self) -> None:
-        adapter = _create_dataset_adapter("20newsgroups")
+        adapter = _create_dataset_adapter("newsgroups")
 
-        assert adapter is not None
+        assert isinstance(adapter, NewsgroupsDatasetAdapter)
 
     def test_should_raise_for_unknown_dataset(self) -> None:
         with pytest.raises(ValueError, match="Unknown dataset"):
@@ -634,17 +637,55 @@ class TestLoadTrainingData:
 
         assert labels is None and sentiment is not None
 
+    @patch("colors_of_meaning.interface.cli.train._load_supervised_data")
     @patch("builtins.print")
-    def test_should_load_file_texts_when_structured_source_is_none(self, mock_print: Mock, tmp_path: Path) -> None:
-        dataset_path = tmp_path / "texts.txt"
-        dataset_path.write_text("a\nb\n")
+    def test_should_load_configured_dataset_texts_when_structured_source_is_none(
+        self, mock_print: Mock, mock_load: Mock
+    ) -> None:
+        mock_load.return_value = (["t1", "t2"], np.array([3, 1]))
         config = Mock()
         config.structured_mapper.sentiment_source = "none"
-        args = TrainArgs(mapper_type="structured", dataset_path=str(dataset_path))
 
-        texts, labels, sentiment = _load_training_data(args, config)
+        texts, _, _ = _load_training_data(TrainArgs(mapper_type="structured"), config)
 
-        assert texts == ["a", "b"] and labels is None and sentiment is None
+        assert texts == ["t1", "t2"]
+
+    @patch("colors_of_meaning.interface.cli.train._load_supervised_data")
+    @patch("builtins.print")
+    def test_should_not_use_dataset_labels_when_structured_source_is_none(
+        self, mock_print: Mock, mock_load: Mock
+    ) -> None:
+        mock_load.return_value = (["t1", "t2"], np.array([3, 1]))
+        config = Mock()
+        config.structured_mapper.sentiment_source = "none"
+
+        _, labels, sentiment = _load_training_data(TrainArgs(mapper_type="structured"), config)
+
+        assert labels is None and sentiment is None
+
+    @patch("colors_of_meaning.interface.cli.train._load_supervised_data")
+    @patch("builtins.print")
+    def test_should_ignore_dataset_path_when_mapper_is_structured(
+        self, mock_print: Mock, mock_load: Mock, tmp_path: Path
+    ) -> None:
+        mock_load.return_value = (["t1"], np.array([0]))
+        config = Mock()
+        config.structured_mapper.sentiment_source = "none"
+        args = TrainArgs(mapper_type="structured", dataset_path=str(tmp_path / "absent.txt"))
+
+        _load_training_data(args, config)
+
+        mock_load.assert_called_once_with(config)
+
+    @patch("builtins.print")
+    def test_should_load_file_texts_when_mapper_is_unconstrained(self, mock_print: Mock, tmp_path: Path) -> None:
+        dataset_path = tmp_path / "texts.txt"
+        dataset_path.write_text("a\nb\n")
+        args = TrainArgs(mapper_type="unconstrained", dataset_path=str(dataset_path))
+
+        texts, _, _ = _load_training_data(args, Mock())
+
+        assert texts == ["a", "b"]
 
     def test_should_raise_when_sentiment_source_is_unknown(self) -> None:
         config = Mock()

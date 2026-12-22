@@ -11,8 +11,8 @@ from sklearn.decomposition import PCA  # type: ignore[import-untyped]
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.service.concreteness_lexicon import ConcretenessLexicon
-from colors_of_meaning.infrastructure.ml.brysbaert_concreteness_lexicon import (
-    BrysbaertConcretenessLexicon,
+from colors_of_meaning.infrastructure.ml.tsv_concreteness_lexicon import (
+    TsvConcretenessLexicon,
 )
 from colors_of_meaning.infrastructure.ml.structured_lab_projector_network import (
     StructuredLabProjectorNetwork,
@@ -58,7 +58,7 @@ class StructuredPyTorchColorMapper(ColorMapper):
             dropout_rate=dropout_rate,
             max_chroma=max_chroma,
         ).to(self.device)
-        self._concreteness_lexicon = concreteness_lexicon or BrysbaertConcretenessLexicon()
+        self._concreteness_lexicon = concreteness_lexicon or TsvConcretenessLexicon()
         self._sentiment_scores: Optional[npt.NDArray] = None
         self._training_texts: Optional[List[str]] = None
         self._epoch_checkpoints: List[Any] = []

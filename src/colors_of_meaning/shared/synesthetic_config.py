@@ -52,7 +52,7 @@ class StructuredMapperConfig:
     num_clusters: int = 16
     max_chroma: float = 128.0
     sentiment_source: str = "none"
-    concreteness_resource: str = "concreteness_norms.tsv"
+    concreteness_resource: str = "concreteness_placeholder.tsv"
 
 
 @dataclass

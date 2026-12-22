@@ -10,7 +10,7 @@ This project implements the **Colors of Meaning** experiment ([research article]
 - **Color Codebook**: 4,096-color fixed uniform Lab grid; Lab colors quantize to the nearest grid point (not learned vector quantization until `007-p1-1-learned-vq-codebook`)
 - **Colored Document**: Document represented as a histogram over codebook colors
 - **Semantic Color Mapping**: Neural projector from 384-dim sentence-transformers embeddings to 3-dim Lab space
-- **Structured Mapping**: Self-supervised variant where hue encodes semantic clusters, lightness encodes sentiment, chroma encodes concreteness
+- **Structured Mapping**: Variant trained toward unsupervised semantic clusters (hue), sentiment labels (lightness, opt-in) and a concreteness lexicon (chroma); `reports/interpretability.md` records what each axis is shown to carry
 - **Wasserstein Distance**: Earth mover's distance on color histograms for document comparison
 
 ### Processing Pipeline

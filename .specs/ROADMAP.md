@@ -50,6 +50,15 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > rewrites the README from the regenerated reports: in classification, one colour per document is
 > not distinguishable from the histogram, and every colour row trails the full embedding.
 >
+> `045` re-tests the structured mapper's colour axes against signals that are not their own training
+> targets where one exists: hue against the gold topics of AG News and 20 Newsgroups on projectors
+> trained on each corpus, chroma against the Glasgow concreteness norms, and lightness against the
+> IMDB sentiment label, each beside 50 untrained networks, a label-free PCA reference and a
+> full-embedding probe. Three facts per axis replace the single verdict: lightness tracks sentiment
+> specifically; hue carries topic, but less than the embedding's top two principal components;
+> chroma carries a weak, non-specific concreteness signal. `train` now trains the structured mapper
+> on its configured dataset, and the placeholder concreteness list is named for what it is.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

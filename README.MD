@@ -182,16 +182,38 @@ tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_v
 
 ### Interpretable axes
 
-The structured mapper trains hue toward topic clusters, lightness toward sentiment, and chroma
-toward concreteness, which makes those axes true by construction on the training split and
-therefore proves nothing. On a held-out split, measured against an untrained noise projector as a
-negative control, all three clear their margin: hue↔topic NMI 0.129 against 0.001,
-lightness↔sentiment 0.572 against −0.003, chroma↔concreteness 0.331 against −0.037. The verdict is
-VALIDATED; an axis that failed would be reported as a falsification —
-[`reports/interpretability.md`](reports/interpretability.md).
+The structured mapper is trained toward unsupervised semantic clusters (hue), the sentiment label
+(lightness) and a placeholder concreteness list (chroma). Each axis is scored on 4,000 held-out
+documents: lightness against the IMDB sentiment label it was trained toward, chroma against the
+published Glasgow concreteness norms (Scott et al., 2019) instead of the placeholder, and hue
+against the gold topics of AG News and 20 Newsgroups, which it never sees. Beside each score sit
+the 97.5th percentile of 50 untrained networks, a label-free PCA projection of the embedding, and
+what the full embedding holds about the same signal. Intervals are 95% paired bootstrap
+intervals.
+
+| Axis ↔ signal | Score [95% CI] | Above untrained | Beyond label-free | Specific |
+|---|---|---|---|---|
+| lightness ↔ IMDB sentiment (point-biserial) | 0.600 [0.581, 0.619] | yes | yes | yes |
+| chroma ↔ Glasgow concreteness (Spearman) | 0.157 [0.126, 0.187] | yes | yes | no |
+| hue ↔ AG News topic (AMI) | 0.308 [0.297, 0.321] | yes | no | n/a |
+| hue ↔ 20 Newsgroups topic (AMI) | 0.184 [0.176, 0.192] | yes | no | n/a |
+
+- Lightness tracks sentiment, beyond the untrained networks and the label-free reference, and
+  specifically.
+- Chroma carries a weak concreteness signal, above untrained networks and the label-free
+  reference, but it tracks the sentiment label (−0.357) and review length (+0.245) more strongly,
+  and it barely varies: SD 1.2 on a 0–128 scale.
+- Hue carries topic when the mapper is trained on the corpus, but less than the angle of the
+  embedding's top two principal components (0.355 on AG News, 0.255 on 20 Newsgroups). On the
+  shipped IMDB projector it carries the sentiment label (AMI 0.149 against 0.012 for
+  untrained networks).
+
+[`reports/interpretability.md`](reports/interpretability.md) gives the method, every reference and
+the specificity table. `./bin/generate --only interpretability` downloads and checksums the norms
+and trains the two topic projectors when they are absent.
 
 ```bash
-tox -e interpretability -- --config configs/interpretability.yaml --dataset imdb --structured-model artifacts/models/structured_projector.pth --control noise
+tox -e interpretability -- --config configs/interpretability.yaml --structured-model artifacts/models/structured_projector.pth --topic-datasets ag_news newsgroups --topic-models artifacts/models/structured_ag_news.pth artifacts/models/structured_newsgroups.pth --concreteness-norms artifacts/lexicons/glasgow_norms.csv --max-samples 4000 --null-seeds 50 --bootstrap-resamples 1000
 ```
 
 ### Measured against the article
@@ -199,7 +221,7 @@ tox -e interpretability -- --config configs/interpretability.yaml --dataset imdb
 | The article proposed | Where this landed |
 |---|---|
 | Full pipeline: Lab mapping → 4,096-color palette → color-histogram documents → Wasserstein retrieval, with topic, sentiment, and search tasks | Shipped. Evaluation re-ranks a cosine shortlist by the histogram distance; the corpus-search commands rank the whole corpus by it |
-| Interpretable hue / lightness / chroma axes | Shipped, and validated against a negative control |
+| Interpretable hue / lightness / chroma axes | Partial: lightness tracks sentiment; hue carries topic when trained on the corpus, and less than an untrained PCA projection; chroma carries a weak, non-specific concreteness signal |
 | ~2,000:1 compression, assuming 768-dim embeddings | Partial: an exact 1024:1 per sentence code at the shipped 384-dim model, about 490× per AG News document as a code list |
 | "Competitive accuracy with dramatically less space" | Partial: the representation is smaller, but the evaluation index holds dense histograms, so the saving is not realised in memory; in classification every color row trails TF-IDF and the full embedding, and one color per document is not distinguishable from the histogram at the test sizes used |
 | Lossless storage (the article is lossy-only) | Beyond the article: a byte-exact A4 color-barcode codec |
@@ -361,12 +383,14 @@ tox -e visualize_corpus -- --corpus-specs "Darwin=data/darwin.txt,Austen=data/au
 ```
 
 **Read a story as a color trajectory.** The narrative compass reads each beat of an ordered
-outline as a color: taken from the beat's whole-text embedding, so lightness tracks sentiment,
-chroma tracks concreteness, and hue tracks topic. Each beat is also a histogram, giving drift
-between consecutive beats and coherence against the whole-book palette. The committed sample is a
-seven-chapter seafaring arc with a *Quarterly Earnings Review* dropped into it, and the compass
-isolates that beat: hue 16° where every narrative chapter sits between 185° and 201°, the lowest
-lightness, and the largest distance from the book's palette.
+outline as a color, taken from the beat's whole-text embedding through the structured mapper;
+[`reports/interpretability.md`](reports/interpretability.md) records what each axis is shown to
+carry. Each beat is also a histogram, giving drift between consecutive beats and coherence against
+the whole-book palette. The committed sample is a seven-chapter seafaring arc with a *Quarterly
+Earnings Review* dropped into it, and the compass isolates that beat: hue 16° where every
+narrative chapter sits between 185° and 201°, the lowest lightness, and the largest distance from
+the book's palette. On this projector hue moves with lightness, so the two are not independent
+evidence.
 
 ![Narrative color compass](reports/figures/story_compass.png)
 

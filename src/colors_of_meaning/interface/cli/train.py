@@ -92,7 +92,7 @@ def _create_dataset_adapter(dataset_name: str) -> DatasetRepository:
     adapters: dict[str, type[DatasetRepository]] = {
         "ag_news": AGNewsDatasetAdapter,
         "imdb": IMDBDatasetAdapter,
-        "20newsgroups": NewsgroupsDatasetAdapter,
+        "newsgroups": NewsgroupsDatasetAdapter,
     }
     adapter_class = adapters.get(dataset_name)
     if adapter_class is None:
@@ -208,12 +208,17 @@ def _load_training_data(args: TrainArgs, config: SynestheticConfig) -> tuple:
         print(f"Loading labeled dataset: {config.dataset.name}...")
         texts, labels = _load_supervised_data(config)
         return texts, labels, None
-    if _uses_label_sentiment(args, config):
-        print(f"Loading sentiment-labeled dataset: {config.dataset.name}...")
-        texts, sentiment_scores = _load_supervised_data(config)
-        return texts, None, sentiment_scores
+    if args.mapper_type == "structured":
+        return _load_structured_data(args, config)
     print(f"Loading dataset from {args.dataset_path}...")
     return _load_texts_from_file(args.dataset_path), None, None
+
+
+def _load_structured_data(args: TrainArgs, config: SynestheticConfig) -> tuple:
+    print(f"Loading dataset for the structured mapper: {config.dataset.name}...")
+    texts, labels = _load_supervised_data(config)
+    sentiment_scores = labels if _uses_label_sentiment(args, config) else None
+    return texts, None, sentiment_scores
 
 
 def _apply_determinism(args: TrainArgs, config: SynestheticConfig) -> None:

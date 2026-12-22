@@ -18,6 +18,10 @@ AGNEWS_MODEL="artifacts/models/projector.pth"
 AGNEWS_CODEBOOK="codebook_4096"
 STRUCTURED_MODEL="artifacts/models/structured_projector.pth"
 STRUCTURED_CODEBOOK="interpretability_codebook"
+TOPIC_DATASETS=(ag_news newsgroups)
+GLASGOW_NORMS="artifacts/lexicons/glasgow_norms.csv"
+GLASGOW_NORMS_URL="https://static-content.springer.com/esm/art%3A10.3758%2Fs13428-018-1099-3/MediaObjects/13428_2018_1099_MOESM2_ESM.csv"
+GLASGOW_NORMS_SHA256="30d7776eed9219767f8a6aabdf95d7120cd050ddeab431acef13d435807bbc39"
 DOCUMENTS_MODEL="artifacts/models/projector_documents_valsel.pth"
 DOCUMENTS_CODEBOOK="codebook_documents_valsel"
 LOSSLESS_BOOK="dickens/a_christmas_carol.txt"
@@ -56,7 +60,7 @@ stage_description() {
     eval-suite)
       echo "reports/eval_results.md" ;;
     interpretability)
-      echo "reports/interpretability.md" ;;
+      echo "reports/interpretability.md (fetches and verifies the Glasgow norms into artifacts/lexicons/)" ;;
     rate-distortion)
       echo "reports/rate_distortion.md, reports/figures/rate_distortion.png (long-running: 6 sweep cells)" ;;
     structure-objective)
@@ -283,6 +287,69 @@ train_structured_projector() {
     --output-codebook "${STRUCTURED_CODEBOOK}"
 }
 
+topic_model() {
+  echo "artifacts/models/structured_$1.pth"
+}
+
+train_topic_structured_projector() {
+  local model
+  local codebook="interpretability_$1_codebook"
+  model="$(topic_model "$1")"
+  if ! needs_training "${model}" "${codebook}"; then
+    return 0
+  fi
+  run tox -e train -- \
+    --config "configs/interpretability_$1.yaml" \
+    --mapper-type structured \
+    --output-model "${model}" \
+    --output-codebook "${codebook}"
+}
+
+train_topic_structured_projectors() {
+  local dataset
+  for dataset in "${TOPIC_DATASETS[@]}"; do
+    train_topic_structured_projector "${dataset}"
+  done
+}
+
+train_missing_topic_structured_projectors() {
+  local dataset
+  for dataset in "${TOPIC_DATASETS[@]}"; do
+    if model_artifacts_present "$(topic_model "${dataset}")" "interpretability_${dataset}_codebook"; then
+      echo "Reusing $(topic_model "${dataset}") and artifacts/codebooks/interpretability_${dataset}_codebook.pkl"
+    else
+      train_topic_structured_projector "${dataset}"
+    fi
+  done
+}
+
+file_sha256() {
+  sha256sum "$1" | cut -d' ' -f1
+}
+
+fetch_concreteness_norms() {
+  if [ -f "${GLASGOW_NORMS}" ] && [ "$(file_sha256 "${GLASGOW_NORMS}")" = "${GLASGOW_NORMS_SHA256}" ]; then
+    echo "Reusing ${GLASGOW_NORMS} (sha256 ${GLASGOW_NORMS_SHA256})"
+    return 0
+  fi
+  run mkdir -p "$(dirname "${GLASGOW_NORMS}")"
+  run curl -fsSL --proto '=https' -o "${GLASGOW_NORMS}.download" "${GLASGOW_NORMS_URL}"
+  if [ "${DRY_RUN}" = "true" ]; then
+    return 0
+  fi
+  local actual
+  actual="$(file_sha256 "${GLASGOW_NORMS}.download")"
+  if [ "${actual}" != "${GLASGOW_NORMS_SHA256}" ]; then
+    echo "Error: the downloaded Glasgow norms do not match the pinned checksum" >&2
+    echo "  expected sha256 ${GLASGOW_NORMS_SHA256}" >&2
+    echo "  actual   sha256 ${actual}" >&2
+    rm -f "${GLASGOW_NORMS}.download"
+    exit 1
+  fi
+  mv "${GLASGOW_NORMS}.download" "${GLASGOW_NORMS}"
+  echo "Verified ${GLASGOW_NORMS} (sha256 ${actual})"
+}
+
 train_documents_projector() {
   if ! needs_training "${DOCUMENTS_MODEL}" "${DOCUMENTS_CODEBOOK}"; then
     return 0
@@ -304,6 +371,7 @@ train_documents_projector() {
 stage_models() {
   train_agnews_projector
   train_structured_projector
+  train_topic_structured_projectors
   train_documents_projector
 }
 
@@ -320,12 +388,24 @@ stage_eval_suite() {
 }
 
 stage_interpretability() {
+  fetch_concreteness_norms
+  if ! is_selected models; then
+    train_missing_topic_structured_projectors
+  fi
+  local topic_models=()
+  local dataset
+  for dataset in "${TOPIC_DATASETS[@]}"; do
+    topic_models+=("$(topic_model "${dataset}")")
+  done
   run tox -e interpretability -- \
-    --dataset imdb \
+    --config configs/interpretability.yaml \
     --structured-model "${STRUCTURED_MODEL}" \
-    --control noise \
-    --max-samples 400 \
-    --config configs/interpretability.yaml
+    --topic-datasets "${TOPIC_DATASETS[@]}" \
+    --topic-models "${topic_models[@]}" \
+    --concreteness-norms "${GLASGOW_NORMS}" \
+    --max-samples 4000 \
+    --null-seeds 50 \
+    --bootstrap-resamples 1000
 }
 
 stage_rate_distortion() {

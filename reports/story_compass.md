@@ -2,8 +2,8 @@
 
 An ordered outline read as a measured colour trajectory. Each beat's colour is read from its
 whole-text (document-level) embedding through the structured mapper -- never the mean of its
-sentence colours, which would cancel chroma -- so lightness tracks sentiment, chroma tracks
-concreteness, and hue tracks topic. Drift is the perceptual distance between consecutive beat
+sentence colours, which would cancel chroma. What each axis is shown to carry is measured in
+`reports/interpretability.md`. Drift is the perceptual distance between consecutive beat
 colour histograms; coherence is each beat's distance to the whole-book palette. Beats whose
 coherence exceeds the threshold (48.2, metric: exact) are flagged.
 

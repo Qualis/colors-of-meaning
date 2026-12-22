@@ -39,8 +39,11 @@ tox -e train -- --config configs/interpretability.yaml --mapper-type structured 
 
 - `--config` (`configs/base.yaml`) — experiment configuration
 - `--mapper-type` (`unconstrained`) — `unconstrained`, `structured`, or `supervised`
-- `--dataset-path` (`data/train.txt`) — line-delimited corpus for the mapper types that train on
-  free text. The default file is not committed; `data/sample_train.txt` is a five-line smoke run
+- `--dataset-path` (`data/train.txt`) — line-delimited corpus for the unconstrained mapper. The
+  structured and supervised mappers load the configured dataset (`dataset.name`) instead, and the
+  structured mapper uses its labels as sentiment only when `structured_mapper.sentiment_source:
+  labels` is set. The default file is not committed; `data/sample_train.txt` is a five-line smoke
+  run
 - `--output-model` (`artifacts/models/projector.pth`), `--output-codebook` (`codebook_4096`)
 - `--codebook-mode` (`uniform`) — `uniform` fixed Lab grid, or a learned k-means palette
 - `--deterministic` (off) — `torch.use_deterministic_algorithms(True)` for stricter cross-run
@@ -53,11 +56,13 @@ tox -e train -- --config configs/interpretability.yaml --mapper-type structured 
   `authorship`, and `visualize_documents`
 
 The structured mapper trains a multi-objective loss: angular hue loss, MSE lightness, MSE chroma,
-weighted by alpha/beta/gamma from the config. Hue targets are k-means clusters ordered by
-centroid so neighbouring hues carry neighbouring meanings; lightness comes from dataset sentiment
-labels when `structured_mapper.sentiment_source: labels` is set, and chroma from the bundled
-Brysbaert concreteness lexicon. Without those inputs each head falls back to a constant target
-and learns no signal. The supervised mapper adds `classification_weight × CrossEntropyLoss` to
+weighted by alpha/beta/gamma from the config. Hue targets are k-means clusters placed around the
+hue circle in the order of their centroids' first principal component, so the two ends of that
+order sit 22.5° apart; lightness comes from dataset sentiment labels when
+`structured_mapper.sentiment_source: labels` is set, and chroma from the bundled placeholder
+concreteness list (`concreteness_placeholder.tsv`, 65 hand-written words). Without those inputs
+each head falls back to a constant target and learns no signal. `interpretability` measures what
+each axis carries. The supervised mapper adds `classification_weight × CrossEntropyLoss` to
 the projection loss and discards its classification head after training.
 
 ### `encode`
@@ -266,21 +271,46 @@ back to `configs/base.yaml` and trains on 12,000 samples instead of 400.
 
 ### `interpretability`
 
-Measure hue↔topic, lightness↔sentiment, and chroma↔concreteness on a held-out split for the
-structured mapper and for a negative control, and write a per-axis verdict. An axis whose margin
-over the control misses its threshold is reported as a falsification.
+Score each color axis of the structured mapper on held-out documents and write
+`reports/interpretability.md`. Lightness is scored against the IMDB sentiment label
+(point-biserial), chroma against the Glasgow concreteness norms (Spearman), and hue against the
+gold topics of each topic dataset (adjusted mutual information over 16 hue bins), using a projector
+trained by the same recipe on that corpus with `sentiment_source: none`. The shipped projector's
+hue is also scored against the IMDB sentiment label, as a diagnostic row.
+
+Every row sits beside the 97.5th percentile of the same statistic over untrained networks of the
+same architecture (seeds 0 to `--null-seeds` − 1), a label-free reference (PCA of the training
+embeddings read as Lab, in two orders, the stronger kept) and a full-embedding reference (a
+logistic or ridge probe on the 384-dim embedding, context only). Intervals are bias-corrected
+paired bootstrap intervals. Each claimed row states three facts: above the untrained networks,
+beyond the label-free reference, and, for lightness and chroma, specific (the claimed signal is
+the strongest of sentiment, Glasgow concreteness and length).
 
 ```bash
-tox -e interpretability -- --config configs/interpretability.yaml --dataset imdb \
-  --structured-model artifacts/models/structured_projector.pth --control noise
+tox -e interpretability -- --config configs/interpretability.yaml \
+  --structured-model artifacts/models/structured_projector.pth \
+  --topic-datasets ag_news newsgroups \
+  --topic-models artifacts/models/structured_ag_news.pth artifacts/models/structured_newsgroups.pth \
+  --concreteness-norms artifacts/lexicons/glasgow_norms.csv --max-samples 4000
 ```
 
 - `--structured-model` (`artifacts/models/structured_projector.pth`)
-- `--control` (`noise`) — an untrained noise projector, or `unconstrained` for a mapper never
-  trained toward these axes; `--control-model` (`artifacts/models/projector.pth`)
-- `--hue-topic-margin` (`0.02`), `--lightness-sentiment-margin` (`0.05`),
-  `--chroma-concreteness-margin` (`0.05`)
-- `--max-samples` (`500`), `--output-path` (`reports/interpretability.md`)
+- `--topic-datasets` (`ag_news newsgroups`) and `--topic-models`
+  (`artifacts/models/structured_ag_news.pth artifacts/models/structured_newsgroups.pth`), one
+  model per dataset in the same order. `./bin/generate --only models` trains them with
+  `configs/interpretability_ag_news.yaml` and `configs/interpretability_newsgroups.yaml`.
+- `--concreteness-norms` (`artifacts/lexicons/glasgow_norms.csv`)
+- `--max-samples` (`4000`) test documents per dataset; the training split size and the seed come
+  from the config (`dataset.max_samples`, `training.seed`)
+- `--null-seeds` (`50`), `--bootstrap-resamples` (`1000`), `--output-path`
+  (`reports/interpretability.md`)
+
+The Glasgow Norms (Scott et al., 2019) are not committed. `./bin/generate --only interpretability`
+downloads the publisher's supplementary file into `artifacts/lexicons/glasgow_norms.csv` and checks
+its SHA-256 before use. To place a copy by hand, download
+`https://static-content.springer.com/esm/art%3A10.3758%2Fs13428-018-1099-3/MediaObjects/13428_2018_1099_MOESM2_ESM.csv`
+to that path and confirm its SHA-256 is
+`30d7776eed9219767f8a6aabdf95d7120cd050ddeab431acef13d435807bbc39`.
 
 ### `authorship`
 
@@ -436,9 +466,10 @@ the decoder reads the row count from the page's header row.
 ### `compass`
 
 Read an ordered story outline — headings or blank lines delimit beats — as a color trajectory.
-Each beat's color comes from its whole-text embedding, so lightness tracks sentiment, chroma
-tracks concreteness, and hue tracks topic; each beat is also rendered as a histogram to measure
-drift between consecutive beats and coherence against the whole-book palette. Beats over the
+Each beat's color comes from its whole-text embedding through the structured mapper
+(`reports/interpretability.md` records what each axis is shown to carry); each beat is also
+rendered as a histogram to measure drift between consecutive beats and coherence against the
+whole-book palette. Beats over the
 threshold are flagged. Never calls an external service.
 
 ```bash
