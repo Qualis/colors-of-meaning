@@ -53,14 +53,14 @@ Identify which existing files to modify vs. new files to create.
 - Dataset adapters, embedding adapter, evaluation classifiers, visualization (`dataset/`, `embedding/`, `evaluation/`, `visualization/`)
 - Repository implementations (`persistence/`)
 - Health checks (`system/`)
-- Observability: structured logging with correlation-id, metrics, tracing (`observability/`)
+- Observability: JSON logging with correlation-id (`observability/`); metrics and tracing are not implemented
 - Implements domain interfaces
 
 ### Interface Layer (`src/colors_of_meaning/interface/`)
 - FastAPI controllers with route definitions (`api/controller/`)
 - Pydantic DTOs for all request/response shapes (`api/data_transfer_object/`)
 - Click/tyro CLI commands (`cli/`)
-- Uses Depends() with Lagom for dependency injection
+- Use cases take their collaborators through constructors; the API's Lagom container composes them
 
 ### Shared Layer (`src/colors_of_meaning/shared/`)
 - Configuration changes
@@ -88,14 +88,13 @@ Follow inside-out order: domain → application → infrastructure → interface
 - Test names follow `test_should_<behaviour>_when_<condition>` pattern
 - Unit tests per layer with mocked dependencies
 - Architectural tests to validate layer boundaries (pytest-archon)
-- CDCT tests for any service integrations
+- API contract tests (OpenAPI snapshot) for any route change
 - Verify with `tox` (not pytest directly) — enforces all 8 quality gates
 - Target: 100% coverage
 
 ## Observability Plan
 - Structured log entries with correlation-id
-- Metrics to collect (counters, gauges, histograms)
-- Tracing decorators for use cases
+- Metrics and tracing are not implemented; add them behind a port only if the feature needs them
 
 ## Risks and Mitigations
 - Risk: <description> → Mitigation: <approach>

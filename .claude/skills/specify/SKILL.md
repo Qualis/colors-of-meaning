@@ -70,7 +70,7 @@ New Lagom container registrations needed.
 Which abstract interfaces map to which concrete implementations.
 
 ## Observability
-Required structured logging (with correlation-id), metrics, and tracing additions.
+Required structured logging (JSON lines with correlation-id). Metrics and tracing are not implemented.
 
 ## Open Questions
 List any ambiguities or decisions that need resolution.

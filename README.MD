@@ -484,7 +484,7 @@ the lock.
 | `tox -e format` | Format with ruff |
 | `tox -e watch` | Re-run affected tests on change |
 | `./bin/run-local -c` | Run the API locally |
-| `./bin/smoke-service <image>` | Start a service image and check it is live, non-root, and stops cleanly |
+| `./bin/smoke-service <image>` | Start a service image and check it is live, non-root, echoes and logs a request's correlation ID, and stops cleanly |
 | `./bin/generate` | Regenerate every artifact under `reports/` |
 
 Every science and visualization command is in [`docs/cli.md`](docs/cli.md). Shell scripts are
@@ -502,13 +502,21 @@ It is a research service for exploring the color pipeline, not a multi-tenant on
 
 ### Service image
 
-`./build-service.sh` builds the API image with Packer and Ansible. Runtime dependencies are
-installed from `uv.lock` with `pip --require-hashes` into a root-owned virtual environment, and
-the API runs as the unprivileged `runner` user (uid 1000) from `/home/runner` on port 8000.
+`./build-service.sh [amd64|arm64]` builds the API image with Packer and Ansible and tags it
+`svanosselaer/colors-of-meaning-service:<version>-<arch>`. With no argument it builds both
+architectures, the foreign one under emulation, which needs QEMU registered with the Docker host.
+Runtime dependencies are installed from `uv.lock` with `pip --require-hashes` into a root-owned
+virtual environment, and the API runs as the unprivileged `runner` user (uid 1000) from
+`/home/runner` on port 8000.
 
-Before every push, CI runs `./bin/smoke-service <image>`: the image must answer
-`GET /health/live` with `{"status":"up"}`, run PID 1 as non-root, start without the uvicorn
-reloader, and exit cleanly on `docker stop`. `artifacts/` is not part of the image, so
+CI builds each architecture natively, amd64 on `ubuntu-latest` and arm64 on `ubuntu-24.04-arm`,
+and runs `./bin/smoke-service <image>` on each image before it is pushed: the image must answer
+`GET /health/live` with `{"status":"up"}`, answer `GET /health/ready` with 503 (the image carries
+no artifacts), echo the `X-Correlation-ID` sent with it and log that ID in the JSON line its
+unhealthy-readiness warning writes, run PID 1 as non-root, start without the
+uvicorn reloader, and exit cleanly on `docker stop`. On `main`, CI pushes the `<version>-amd64`
+and `<version>-arm64` tags, then publishes `<version>` and `latest` as multi-arch manifest lists
+over them. `artifacts/` is not part of the image, so
 `GET /health/ready` answers 503 until the codebook and projector exist under
 `/home/runner/artifacts/`, and `POST /query/palette` answers 503 unless the encoded corpus is
 there when the container starts. The default experiment config ships inside the package; set
@@ -533,9 +541,16 @@ The coding standards and architectural rules the suite enforces are in
 [`.claude/CLAUDE.md`](.claude/CLAUDE.md), and the development skills that support them are in
 [`.claude/skills/`](.claude/skills/README.md).
 
-Dependency injection uses [Lagom](https://github.com/meadsteve/lagom). Logging is structured with
-correlation IDs. Service interactions are covered by consumer-driven contract tests. Images are
-multi-arch (amd64, arm64), built with Packer and Ansible.
+Use cases receive their collaborators through their constructors; a
+[Lagom](https://github.com/meadsteve/lagom) container composes the API, and each CLI wires its own
+adapters at its entry point. The application logs JSON lines on stderr, and every record carries a
+correlation ID: one per CLI run, and one per HTTP request, taken from a valid `X-Correlation-ID`
+request header or generated, and echoed in the response (except on an unhandled-error 500).
+uvicorn's own server and access lines, and other libraries' output such as progress bars, keep
+their own format. The API's declared responses are
+pinned by a committed OpenAPI snapshot test, and mypy checks the Anthropic adapter's requests
+against the SDK's published types. The builder, development and service images are built natively
+on amd64 and arm64 runners with Packer and Ansible and published as multi-arch manifest lists.
 
 ## Contributing
 

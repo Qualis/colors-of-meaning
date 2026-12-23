@@ -7,6 +7,8 @@ from typing import Any
 import yaml  # type: ignore
 from assertpy import assert_that
 
+from colors_of_meaning.interface.api.correlation_id_middleware import CORRELATION_HEADER
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 README_PATH = REPOSITORY_ROOT / "README.MD"
 DESIGN_DOC_PATH = REPOSITORY_ROOT / "docs" / "design.md"
@@ -97,6 +99,13 @@ def _normalised(document: str) -> str:
 def _retired_compression_claims_in(document: str) -> list[str]:
     normalised = _normalised(document)
     return [claim for claim in RETIRED_COMPRESSION_CLAIMS if claim in normalised]
+
+
+RETIRED_CONTRACT_TESTING_CLAIM = "consumer-driven"
+
+
+def _mentions_consumer_driven_contracts(document: str) -> bool:
+    return RETIRED_CONTRACT_TESTING_CLAIM in _normalised(document).lower()
 
 
 STATUS_EMOJI = ("✅", "◑", "➕", "⬜", "✓", "\U0001f4c2", "\U0001f4c4")
@@ -423,3 +432,19 @@ class TestCreateLatestKeepsTheArchitectureTags:
         failing_creation = _manifest_creation(SERVICE_REPOSITORY, "latest", "1.2.3-")
 
         assert_that(_create_latest_exit_status(tmp_path, ("service", "1.2.3"), failing_creation)).is_not_equal_to(0)
+
+
+class TestDocsDescribeTheContractTestsThatExist:
+    def test_should_not_claim_consumer_driven_contract_tests_when_reading_readme(self) -> None:
+        assert_that(_mentions_consumer_driven_contracts(_read_readme())).is_false()
+
+    def test_should_not_claim_consumer_driven_contract_tests_when_reading_design_doc(self) -> None:
+        assert_that(_mentions_consumer_driven_contracts(_read_design_doc())).is_false()
+
+    def test_should_not_claim_consumer_driven_contract_tests_when_reading_cli_doc(self) -> None:
+        assert_that(_mentions_consumer_driven_contracts(_read_cli_doc())).is_false()
+
+
+class TestReadmeNamesTheCorrelationHeader:
+    def test_should_name_the_header_the_middleware_reads_when_reading_readme(self) -> None:
+        assert_that(_read_readme()).contains(f"`{CORRELATION_HEADER}`")

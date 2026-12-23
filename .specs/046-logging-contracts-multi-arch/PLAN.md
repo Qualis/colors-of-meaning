@@ -419,8 +419,11 @@ paths, gated in a clean worktree, and committed only on the owner's approval, as
   14. The healthy probe logs at INFO.
   15. The query 200 response is not declared.
   16. Liveness returns 200 when down.
-  17. The `effort` `cast` comes back (mypy, not pytest).
-  18. `create-latest.sh`'s no-version branch stops amending `:amd64` (guard test).
+  17. The `effort` `cast` comes back. mypy cannot see it: a dict display is never the TypedDict
+      type, so `warn_redundant_casts` never fires. An AST guard in `test_architecture.py` fails
+      instead. Widening either `effort` field to `str` fails mypy.
+  18. `create-latest.sh` builds a manifest list from the wrong tags, with or without a version
+      (guard tests that run the script against a recording `docker`).
   19. `service-latest` is set to `if: false` (guard test).
   20. The smoke script against main's image (task 11).
 - Real tox for every SDK-sensitive test: the fast venv has `anthropic` 2.16.0 against 2.19.0 in

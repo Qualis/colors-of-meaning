@@ -154,8 +154,9 @@ of every spec 046 snapshot and disappear in the rebase.
 - [ ] `infrastructure/packer/service.pkr.hcl` declares an `amd64` source (`linux/amd64`) and an
       `arm64` source (`linux/arm64/v8`). As in `builder.pkr.hcl`, each has its own container name
       and Ansible host. Each tags only `<version>-<arch>`, so no leg writes a shared tag. The
-      repository becomes a variable that defaults to the published name, so a local build can
-      tag under another name.
+      repository becomes a variable that defaults to the published name, so `bin/create-service`
+      run directly with `PKR_VAR_repository` set tags under another name. `build-service.sh`
+      runs it inside the builder container and does not pass that variable through.
 - [ ] `bin/create-service` and `build-service.sh` take an optional architecture and build only
       that source when one is given. With none, both sources build, as today's single source does.
 - [ ] `bin/create-service` no longer copies `build/openapi.json`, which only the test run writes.
@@ -186,7 +187,9 @@ of every spec 046 snapshot and disappear in the rebase.
   - `service-latest` is not guarded by exactly `github.ref == 'refs/heads/main'`;
   - `service-latest` does not pass the build's version to `create-latest.sh service`;
   - the `concurrency` group is missing or cancels in-progress runs;
-  - `create-latest.sh`'s no-version branch stops amending the `:amd64` and `:arm64` tags.
+  - `create-latest.sh` builds `latest` from anything but the `:amd64` and `:arm64` tags when run
+    without a version, or, with a version, builds `<version>` and `latest` from anything but
+    `<version>-amd64` and `<version>-arm64`, or pushes `latest` before `<version>`.
 
 ### README and docs
 
@@ -304,7 +307,9 @@ No change. The domain has no log calls and stays free of I/O.
 | every route | No correlation header | Echoes `X-Correlation-ID`, except on an unhandled-error 500 |
 
 Response bodies keep their fields. The health `status` values were already the ones the enums
-name, so the only body-level change is that the schema now lists them.
+name, so the only body-level change is that the schema now lists them. The `X-Correlation-ID`
+echo is runtime behaviour, checked by the middleware tests and the smoke run; the OpenAPI
+document does not declare the header.
 
 ## CLI Impact
 
@@ -430,6 +435,11 @@ Evidence scripts and outputs are in the session scratchpad: `spec046/logging`,
   consumer appears.
 - Unifying CLI wiring behind the Lagom container (review fix #7). This spec only makes the
   sentence about it true.
+- The `hexagonal-architecture-scaffolder` skill's templates. They mint entity ids with
+  `uuid.uuid4()` in the use case, which the architecture guard now allows only in
+  `shared/correlation_id.py`, raise 404, 409, 400 and 500 without declaring them, and return a
+  plain dict from the create route. Bringing them in line is a `.claude/` change beyond
+  Decision 15, for the owner to approve.
 - The `colors-of-meaning-cli` click scaffold (`interface/cli/main.py`). It has no `__main__`
   block and is not part of the pipeline.
 
@@ -535,4 +545,88 @@ Evidence scripts and outputs are in the session scratchpad: `spec046/logging`,
 
 ## Open Questions
 
-None beyond Decision 15's approval and Decision 14's branch run.
+Decision 15's wording was approved. Decision 14's branch run is still to happen.
+
+## Verification of the implementation
+
+The implementation was verified on the development VM on 2026-12-22, and again on 2026-12-23
+after the two reviews below, with the tox environment from `uv.lock` and the CI toolchain
+(tox 4.71.1, tox-uv 1.40.1, uv 0.14.0):
+
+- **Gate after every commit.** Each commit, rebased onto `main` after PR #32 merged, was checked
+  out into a clean worktree, without `artifacts/` and `documents/` as in CI, and passed a full
+  `tox -r` at 100% coverage with every static gate green and semgrep at 0 findings: 2,489, 2,524, 2,542, 2,550, 2,567 and 2,571 passed, 4 skipped each,
+  against 2,425 on `main`.
+- **Tests that can fail.** Each mutation target in the PLAN, applied alone to its commit's code,
+  failed at least one test; target 20, which needs an image, is under the arm64 image below.
+  Beyond the list:
+  - the middleware accepting a trailing newline, the run without `configure_logging`, the app
+    without the middleware, a CLI that bypasses `run_cli`, and the interpretability use case
+    minting an ID per event;
+  - readiness without its 503 declaration, the unavailable query route answering 200, the two
+    corpus states getting different operation IDs, the liveness enum widened to `str`, and the
+    wire field `distance` renamed `score`, which the old producer test let through;
+  - `create-latest.sh` building `latest` from the wrong tag, dropping an `:arm64` amend with or
+    without a version, routing the no-version call into the versioned branch, and publishing
+    `latest` before `<version>` or alone.
+- **The `cast` is invisible to mypy.** Target 17 as first written could not fail: a dict display
+  is never the TypedDict type, so restoring `cast(OutputConfigParam, {...})` passes mypy, even
+  with the config field widened back to `str`. An AST guard now fails on it. Widening either
+  `effort` field to `str`, or a typo in the alias, fails mypy. At both SDK calls, passing
+  `effort` as a top-level keyword in place of `output_config` fails 25 adapter tests with the
+  autospecced `Messages`, against 1 with `main`'s `MagicMock`; an unknown extra keyword fails the
+  same 25, against none.
+- **The running service.** Under uvicorn, `GET /health/ready` with `X-Correlation-ID:
+  smoke-e2e-1` answered 503, echoed the ID, and wrote it in a JSON line on stderr after
+  uvicorn's own `dictConfig`. The snippets `bin/smoke-service` runs found that line and did not
+  find an ID that was never sent.
+- **The arm64 image.** The development VM's Docker daemon is arm64. In a clean worktree of the
+  last commit, `./bin/create-service arm64`, with `PKR_VAR_repository` set to a local name, built
+  only the arm64 source, in 3 minutes 24 seconds, and tagged only `<version>-arm64`.
+  `./bin/smoke-service` passed on it: live as uid 1000, the ID echoed and logged as JSON, no
+  reloader, a clean stop. With `create_app`'s `configure_logging()` and middleware removed from
+  that image, the smoke check failed and reported both the missing echo and the missing JSON line
+  (target 20).
+- **Regeneration.** `./bin/generate --only compass`, run as its CLI, rewrote
+  `reports/story_compass.md` and its figure byte for byte, and its JSON lines carried one ID.
+- **Found while implementing.**
+  - The planned `cp build/openapi.json` in the new OpenAPI:Stage step would fail on every run:
+    Test writes `build/` as root inside the builder container, and the step runs on the host.
+    It uses `sudo cp`, as the workflow already does for container-written files.
+  - `packer build -only=docker.<arch>` with an unknown architecture prints "No builds to run" and
+    exits 1, so a mistyped argument to `./build-service.sh` fails rather than building nothing.
+  - The first `create-latest.sh` guard read the script as text after its last `fi`, so a change
+    that routed the no-version call elsewhere passed, and the versioned path the service uses
+    had no guard. The guards now run the script against a `docker` that records its calls.
+- **Review.** An adversarial review of the six commits found, and the branch now fixes:
+  - an `extra` named `level`, `logger` or `timestamp` overwrote the core field, one named
+    `exception` posed as a traceback, and a numpy-integer, tuple or NaN dict key made
+    `json.dumps` raise, losing the record. Clashing extras now keep the core field and log as
+    `extra_<name>`, keys JSON cannot carry become strings, a self-reference inside an extra logs
+    `<cycle>` instead of recursing, and `stack_info` logs as `stack`;
+  - the contract projection left out parameters and whether a request body is required, and the
+    conformance check accepted any declared status, so a 422 passed as the unavailable 503. The
+    projection now carries both, each conformance test names the status it expects, bodies
+    validate strictly from the response text, and the two corpus states must publish the same
+    OpenAPI document;
+  - `create-latest.sh` had no test of a failing `docker`, and the workflow guard ignored a
+    step-level `if` or `continue-on-error`. The script must now exit non-zero, and leave `latest`
+    alone, when pushing `<version>` fails; the build matrix sets `fail-fast: false`;
+  - the uuid guard missed an aliased import; it now also fails on `from uuid import uuid4` under
+    any name. The smoke check reports readiness's status, because the log line it reads is the
+    unhealthy-readiness warning;
+  - this section's mutation counts for the adapter tests, the `PKR_VAR_repository` sentence and
+    the ROADMAP's "every response" wording, corrected above.
+- **Second review.** An independent review of those fixes found, and the branch now fixes:
+  - a clashing extra's `extra_<name>` could overwrite an extra already called that; it now takes
+    a further prefix. Each protected name is now tested, where only `level` and `exception` were;
+  - bool and None keys had started logging as `True` and `None`; they log as JSON literals again;
+  - the uuid guard, widened to every `uuid` import, also rejected the `UUID` type, which the
+    criterion above allows; it now rejects only minting, by call or by importing `uuid4`;
+  - the `create-latest.sh` path without a version had lost its exit-status check, and a
+    job-level `continue-on-error` on `service-latest`, which would hide a failed publish, was
+    unguarded;
+  - the snapshot now carries each parameter's schema, so a parameter's type cannot change
+    unnoticed once a route has one.
+- **Still to do.** The branch `workflow_dispatch` run (Decision 14, task 13) and the post-merge
+  check of the published manifest lists (task 14).

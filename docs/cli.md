@@ -519,8 +519,10 @@ ones in context, and runs the compass over the beats so far after each one. A ch
 past the threshold is regenerated with a corrective note within the retry budget, and recorded as
 a flagged beat if it still drifts.
 
-**Needs a live `ANTHROPIC_API_KEY` and is not run in CI.** The unit suite mocks the SDK client
-entirely, and a consumer-driven contract test pins the request shape.
+**Needs a live `ANTHROPIC_API_KEY` and is not run in CI.** The unit suite replaces the SDK
+client with a mock specified from the SDK's `Messages` class, so a call to a method or keyword the
+real class lacks fails the test, and mypy checks the adapter's requests against the SDK's
+published types.
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
@@ -532,7 +534,7 @@ tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends
 - `--summary`, or `--summary-file` to read it from disk
 - `--num-beats` (`8`), `--words-per-beat` (`400`), `--tone` (empty)
 - `--retry-budget` (`2`), `--drift-threshold` (`25.0`) — uncalibrated, as under `compass`
-- `--model` (`claude-opus-4-8`), `--effort` (`high`)
+- `--model` (`claude-opus-4-8`), `--effort` (`high`) — or `low`, `medium`, `xhigh`, `max`
 - `--mapper` (`structured`), `--metric` (`exact`) — or `jensen_shannon`
 - `--output-dir` (`reports/book`), `--figure-path` (`reports/figures/story_book.png`)
 
