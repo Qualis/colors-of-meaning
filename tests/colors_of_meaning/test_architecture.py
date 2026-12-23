@@ -214,3 +214,14 @@ def test_should_start_every_cli_through_run_cli_when_run_as_module():
 
 def test_should_find_every_cli_entry_point_when_scanning_cli_modules():
     assert_that(_cli_main_guards()).is_length(CLI_ENTRY_POINT_COUNT)
+
+
+ANTHROPIC_ADAPTER_MODULE = SOURCE_ROOT / "infrastructure" / "generation" / "anthropic_text_generator_adapter.py"
+
+
+def _cast_call_lines(path: Path) -> List[int]:
+    return [node.lineno for node in ast.walk(_parsed(path)) if _is_call_to(node, "cast")]
+
+
+def test_should_build_sdk_requests_without_cast_when_reading_the_anthropic_adapter():
+    assert_that(_cast_call_lines(ANTHROPIC_ADAPTER_MODULE)).is_empty()

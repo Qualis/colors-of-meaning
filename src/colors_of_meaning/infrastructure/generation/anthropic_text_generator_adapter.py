@@ -1,4 +1,4 @@
-from typing import List, Optional, cast
+from typing import List, Optional
 
 import anthropic
 from anthropic.types import Message, OutputConfigParam, TextBlockParam, ThinkingConfigParam
@@ -89,7 +89,7 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
             raise GenerationError(f"prose request failed: {error}") from error
 
     def _output_config(self) -> OutputConfigParam:
-        return cast(OutputConfigParam, {"effort": self._config.effort})
+        return OutputConfigParam(effort=self._config.effort)
 
     def _accumulate(self, input_tokens: int, output_tokens: int) -> None:
         self._input_tokens += input_tokens

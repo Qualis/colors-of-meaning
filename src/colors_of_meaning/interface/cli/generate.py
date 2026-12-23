@@ -29,7 +29,7 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import GenerationConfig, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import Effort, GenerationConfig, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -51,7 +51,7 @@ class GenerateArgs:
     retry_budget: int = 2
     drift_threshold: float = 25.0
     model: str = "claude-opus-4-8"
-    effort: str = "high"
+    effort: Effort = "high"
     mapper: Literal["structured", "plain"] = "structured"
     metric: Literal["jensen_shannon", "exact"] = "exact"
     output_dir: str = "reports/book"
