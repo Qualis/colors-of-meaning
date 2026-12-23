@@ -1,6 +1,5 @@
 import logging
 import time
-import uuid
 from concurrent.futures import Executor, ProcessPoolExecutor
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple, cast
@@ -51,6 +50,7 @@ from colors_of_meaning.shared.synesthetic_config import (
     SupervisedMapperConfig,
     SynestheticConfig,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ class AuthorshipScalingSweep:
         logger.info(
             "Completed scaling sweep training",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "paragraphs_per_work": cap,
                 "seed": seed,
                 "train_paragraphs": train_count,

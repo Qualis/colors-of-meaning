@@ -1,9 +1,9 @@
 import logging
-import uuid
 from typing import List
 
 from colors_of_meaning.domain.service.data_image_codec import DataImageCodec
 from colors_of_meaning.domain.service.data_payload import compress_text
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +21,7 @@ class EncodeTextToImageUseCase:
         logger.info(
             "Encoded text to a lossless A4 data image",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "chars": len(text),
                 "compressed_bytes": len(compress_text(text)),
                 "pages": len(paths),

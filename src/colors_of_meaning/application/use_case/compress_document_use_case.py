@@ -1,12 +1,12 @@
 import logging
 import math
-import uuid
 from typing import List
 
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.compression_baseline import CompressedResult
 from colors_of_meaning.shared.lab_utils import delta_e
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ class CompressDocumentUseCase:
         logger.info(
             "Compressed color sequence with color-VQ codec",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "num_colors": num_colors,
                 "compressed_size_bits": result.compressed_size_bits,
                 "original_size_bits": result.original_size_bits,

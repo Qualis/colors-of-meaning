@@ -1,5 +1,4 @@
 import logging
-import uuid
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -15,6 +14,7 @@ from colors_of_meaning.domain.model.generated_book import (
 )
 from colors_of_meaning.domain.model.narrative_arc import NarrativeBeat
 from colors_of_meaning.domain.service.text_generator import TextGenerator
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ class GenerateBookUseCase:
         self._retry_budget = retry_budget
 
     def execute(self, specification: BookSpecification) -> GeneratedBook:
-        correlation_id = str(uuid.uuid4())
+        correlation_id = current_correlation_id()
         outline = self._text_generator.generate_outline(specification)
         if not outline:
             raise ValueError("generated outline must contain at least one beat")

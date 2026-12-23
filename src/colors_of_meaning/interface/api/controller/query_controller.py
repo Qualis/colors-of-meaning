@@ -1,4 +1,4 @@
-from typing import List, Tuple
+from typing import Any, Callable, Dict, List, Tuple, Union
 
 from fastapi import APIRouter, status
 
@@ -13,6 +13,39 @@ from colors_of_meaning.interface.api.data_transfer_object.palette_query_dto impo
     PaletteMatchDTO,
     QueryUnavailableDTO,
 )
+
+QUERY_PALETTE_PATH = "/query/palette"
+QUERY_PALETTE_ROUTE_NAME = "query_by_palette"
+QUERY_PALETTE_SUMMARY = "Query documents by color palette"
+QUERY_PALETTE_DESCRIPTION = (
+    "Find documents matching a specified color distribution; answers 503 until the encoded corpus artifact "
+    "is provisioned"
+)
+QUERY_PALETTE_RESPONSES: Dict[Union[int, str], Dict[str, Any]] = {
+    status.HTTP_200_OK: {
+        "model": PaletteQueryResponseDTO,
+        "description": "Documents nearest the palette, closest first",
+    },
+    status.HTTP_503_SERVICE_UNAVAILABLE: {
+        "model": QueryUnavailableDTO,
+        "description": "The encoded corpus artifact is not provisioned",
+    },
+}
+
+
+def _add_query_palette_route(router: APIRouter, endpoint: Callable[..., Any], status_code: int) -> None:
+    router.add_api_route(
+        QUERY_PALETTE_PATH,
+        endpoint,
+        methods=["POST"],
+        name=QUERY_PALETTE_ROUTE_NAME,
+        summary=QUERY_PALETTE_SUMMARY,
+        description=QUERY_PALETTE_DESCRIPTION,
+        status_code=status_code,
+        response_model=QUERY_PALETTE_RESPONSES[status_code]["model"],
+        response_description=QUERY_PALETTE_RESPONSES[status_code]["description"],
+        responses=QUERY_PALETTE_RESPONSES,
+    )
 
 
 def create_query_controller(
@@ -37,14 +70,7 @@ def create_query_controller(
             query_colors=len(request.colors),
         )
 
-    router.add_api_route(
-        "/query/palette",
-        query_by_palette,
-        methods=["POST"],
-        summary="Query documents by color palette",
-        description="Find documents matching a specified color distribution",
-        status_code=status.HTTP_200_OK,
-    )
+    _add_query_palette_route(router, query_by_palette, status.HTTP_200_OK)
 
     return router
 
@@ -55,14 +81,6 @@ def create_unavailable_query_controller(detail: str) -> APIRouter:
     async def query_by_palette_unavailable(request: PaletteQueryRequestDTO) -> QueryUnavailableDTO:
         return QueryUnavailableDTO(detail=detail)
 
-    router.add_api_route(
-        "/query/palette",
-        query_by_palette_unavailable,
-        methods=["POST"],
-        summary="Query documents by color palette",
-        description="Color retrieval is unavailable until the encoded corpus artifact is provisioned",
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        response_model=QueryUnavailableDTO,
-    )
+    _add_query_palette_route(router, query_by_palette_unavailable, status.HTTP_503_SERVICE_UNAVAILABLE)
 
     return router

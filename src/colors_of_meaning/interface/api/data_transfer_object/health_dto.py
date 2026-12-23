@@ -1,4 +1,4 @@
-from typing import Dict
+from typing import Dict, Literal
 
 from pydantic import BaseModel, Field
 
@@ -9,9 +9,9 @@ class HealthComponentDataTransferObject(BaseModel):
 
 
 class LivenessResponseDataTransferObject(BaseModel):
-    status: str = Field(...)
+    status: Literal["up", "down"] = Field(...)
 
 
 class ReadinessResponseDataTransferObject(BaseModel):
-    status: str = Field(...)
+    status: Literal["ready", "not_ready"] = Field(...)
     checks: Dict[str, HealthComponentDataTransferObject] = Field(default_factory=dict)

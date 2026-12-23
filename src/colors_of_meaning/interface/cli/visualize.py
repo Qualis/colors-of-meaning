@@ -1,4 +1,3 @@
-import tyro
 from dataclasses import dataclass
 from typing import List, Literal
 
@@ -49,6 +48,7 @@ from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
 @dataclass
@@ -212,4 +212,4 @@ def main(args: VisualizeArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(VisualizeArgs))
+    run_cli(main, VisualizeArgs)

@@ -1,3 +1,4 @@
+import contextvars
 import logging
 from typing import Any, List, Sequence, Tuple
 from unittest.mock import Mock, call
@@ -353,11 +354,13 @@ class TestEvaluateInterpretabilityUseCaseLogging:
 
         assert len(caplog.records) == 5
 
-    def test_should_give_each_event_its_own_correlation_id_when_logging(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_should_share_one_correlation_id_across_events_when_executed(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         with caplog.at_level(logging.INFO, logger="colors_of_meaning.application.use_case"):
-            _Harness().run()
+            contextvars.Context().run(_Harness().run)
 
-        assert len({vars(record)["correlation_id"] for record in caplog.records}) == 5
+        assert len({vars(record)["correlation_id"] for record in caplog.records}) == 1
 
     def test_should_report_each_axis_specificity_when_summarising(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.INFO, logger="colors_of_meaning.application.use_case"):

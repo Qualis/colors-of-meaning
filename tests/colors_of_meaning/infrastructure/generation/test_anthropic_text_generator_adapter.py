@@ -1,11 +1,12 @@
 from types import SimpleNamespace
 from typing import List, Optional
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import httpx
 import pytest
 
 import anthropic
+from anthropic.resources.messages import Messages
 
 from colors_of_meaning.domain.model.book_specification import (
     BeatBrief,
@@ -75,8 +76,8 @@ def _client(
     message: Optional[SimpleNamespace] = None,
     parse_side_effect: Optional[BaseException] = None,
     stream_side_effect: Optional[BaseException] = None,
-) -> MagicMock:
-    client = MagicMock()
+) -> SimpleNamespace:
+    client = SimpleNamespace(messages=create_autospec(Messages, instance=True))
     if parse_side_effect is not None:
         client.messages.parse.side_effect = parse_side_effect
     else:
@@ -92,7 +93,7 @@ def _client(
     return client
 
 
-def _adapter(client: MagicMock) -> AnthropicTextGeneratorAdapter:
+def _adapter(client: SimpleNamespace) -> AnthropicTextGeneratorAdapter:
     return AnthropicTextGeneratorAdapter(GenerationConfig(), client=client)
 
 
@@ -135,6 +136,13 @@ class TestOutlineRequest:
         _adapter(client).generate_outline(_SPEC)
 
         assert client.messages.parse.call_args.kwargs["output_config"] == {"effort": "high"}
+
+    def test_should_request_the_configured_effort_when_effort_is_not_the_default(self) -> None:
+        client = _client()
+
+        AnthropicTextGeneratorAdapter(GenerationConfig(effort="max"), client=client).generate_outline(_SPEC)
+
+        assert client.messages.parse.call_args.kwargs["output_config"] == {"effort": "max"}
 
     def test_should_request_the_structured_outline_schema(self) -> None:
         client = _client()
@@ -179,6 +187,15 @@ class TestProseRequest:
         _adapter(client).generate_beat_prose(_brief(), preceding_context="")
 
         assert client.messages.stream.call_args.kwargs["model"] == "claude-opus-4-8"
+
+    def test_should_stream_prose_with_the_configured_effort_when_effort_is_not_the_default(self) -> None:
+        client = _client()
+
+        AnthropicTextGeneratorAdapter(GenerationConfig(effort="low"), client=client).generate_beat_prose(
+            _brief(), preceding_context=""
+        )
+
+        assert client.messages.stream.call_args.kwargs["output_config"] == {"effort": "low"}
 
     def test_should_prompt_cache_the_bible_system_block(self) -> None:
         client = _client()
@@ -283,6 +300,16 @@ class TestRefusalAndErrors:
 
         with pytest.raises(GenerationError):
             _adapter(client).generate_beat_prose(_brief(), preceding_context="")
+
+
+class TestClientDouble:
+    def test_should_reject_a_keyword_when_the_sdk_messages_resource_lacks_it(self) -> None:
+        with pytest.raises(TypeError):
+            _client().messages.parse(model="claude-opus-4-8", max_tokens=1, messages=[], effort="high")
+
+    def test_should_reject_a_method_when_the_sdk_messages_resource_lacks_it(self) -> None:
+        with pytest.raises(AttributeError):
+            _client().messages.generate()
 
 
 class TestClientConstruction:

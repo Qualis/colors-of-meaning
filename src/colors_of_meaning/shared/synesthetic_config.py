@@ -1,7 +1,9 @@
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 import yaml  # type: ignore
 from pathlib import Path
+
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
 
 @dataclass
@@ -74,7 +76,7 @@ class CompassConfig:
 @dataclass
 class GenerationConfig:
     model: str = "claude-opus-4-8"
-    effort: str = "high"
+    effort: Effort = "high"
     outline_max_tokens: int = 4096
     prose_max_tokens: int = 16000
     num_beats: int = 8

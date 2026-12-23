@@ -1,4 +1,3 @@
-import tyro
 import pickle  # nosec B403
 from dataclasses import dataclass
 from typing import List
@@ -16,6 +15,7 @@ from colors_of_meaning.application.use_case.compare_documents_use_case import (
     CompareDocumentsUseCase,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 DEFAULT_CODEBOOK_NAME = "codebook_4096"
 
@@ -59,4 +59,4 @@ def main(args: CompareArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(CompareArgs))
+    run_cli(main, CompareArgs)

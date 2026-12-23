@@ -1,9 +1,9 @@
 import logging
-import uuid
 from typing import List, Optional
 
 from colors_of_meaning.domain.model.chance_floor import ChanceFloor
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ class ChanceFloorUseCase:
         logger.info(
             "Computed chance floor",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "dataset": type(self.dataset_repository).__name__,
                 "reference_count": len(reference_labels),
                 "query_count": len(query_labels),

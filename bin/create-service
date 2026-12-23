@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+architecture=${1:-}
+
 tox -e build
 
 wheel=$(basename "$(find dist -name "*.whl" -exec ls -t1 {} + | head -1)")
@@ -18,10 +20,8 @@ if [ -z "$version" ]; then
   exit 1
 fi
 
-cp build/openapi.json "build/${version}.json"
-
 uv export --quiet --format requirements.txt --locked --no-dev --no-emit-project --emit-index-url --output-file build/service-requirements.txt
 
-packer build -color=false -var "whl=${wheel}" -var "version=${version}" infrastructure/packer/service.pkr.hcl
+packer build -color=false ${architecture:+-only=docker.${architecture}} -var "whl=${wheel}" -var "version=${version}" infrastructure/packer/service.pkr.hcl
 
 echo "VERSION=${version}"

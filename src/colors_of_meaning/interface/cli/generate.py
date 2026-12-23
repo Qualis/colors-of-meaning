@@ -1,10 +1,7 @@
 import logging
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Literal, Set
-
-import tyro
 
 from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case import (
     AnalyzeNarrativeArcUseCase,
@@ -32,7 +29,9 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import GenerationConfig, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import Effort, GenerationConfig, SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +51,7 @@ class GenerateArgs:
     retry_budget: int = 2
     drift_threshold: float = 25.0
     model: str = "claude-opus-4-8"
-    effort: str = "high"
+    effort: Effort = "high"
     mapper: Literal["structured", "plain"] = "structured"
     metric: Literal["jensen_shannon", "exact"] = "exact"
     output_dir: str = "reports/book"
@@ -210,7 +209,7 @@ def _log_startup(args: GenerateArgs, correlation_id: str) -> None:
 
 def main(args: GenerateArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
-    correlation_id = str(uuid.uuid4())
+    correlation_id = current_correlation_id()
     specification = _build_specification(args)
     _log_startup(args, correlation_id)
     book = _build_use_case(args, config).execute(specification)
@@ -220,4 +219,4 @@ def main(args: GenerateArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(GenerateArgs))
+    run_cli(main, GenerateArgs)

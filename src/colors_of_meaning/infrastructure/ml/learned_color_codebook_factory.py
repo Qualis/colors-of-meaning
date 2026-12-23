@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import List
 
 import numpy as np
@@ -10,6 +9,7 @@ from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.color_codebook_factory import ColorCodebookFactory
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,7 @@ class LearnedColorCodebookFactory(ColorCodebookFactory):
         logger.info(
             "Fitted learned color codebook",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "codebook_mode": "learned",
                 "num_bins": num_bins,
                 "num_projected_colors": num_projected_colors,

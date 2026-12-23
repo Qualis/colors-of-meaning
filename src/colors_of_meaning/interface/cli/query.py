@@ -1,5 +1,4 @@
 import json
-import tyro
 import pickle  # nosec B403
 from dataclasses import dataclass
 from typing import List
@@ -16,6 +15,7 @@ from colors_of_meaning.application.use_case.query_by_palette_use_case import (
     QueryByPaletteUseCase,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
 @dataclass
@@ -71,4 +71,4 @@ def main(args: QueryArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(QueryArgs))
+    run_cli(main, QueryArgs)

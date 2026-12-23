@@ -1,8 +1,6 @@
 import logging
-import uuid
 import numpy as np
 import numpy.typing as npt
-import tyro
 from dataclasses import dataclass
 from typing import Literal, Optional, cast
 
@@ -56,6 +54,8 @@ from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter im
     DocumentCorpusDatasetAdapter,
 )
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +116,7 @@ def _log_structured_setup(config: SynestheticConfig) -> None:
     logger.info(
         "Configured structured mapper honest axes",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "sentiment_source": structured_config.sentiment_source,
             "concreteness_resource": structured_config.concreteness_resource,
         },
@@ -226,7 +226,7 @@ def _apply_determinism(args: TrainArgs, config: SynestheticConfig) -> None:
     logger.info(
         "Applied training determinism settings",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "seed": config.training.seed,
             "deterministic": args.deterministic,
         },
@@ -353,4 +353,4 @@ def _print_selection_score(args: TrainArgs, score: float) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(TrainArgs))
+    run_cli(main, TrainArgs)

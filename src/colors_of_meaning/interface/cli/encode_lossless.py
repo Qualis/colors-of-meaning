@@ -1,4 +1,3 @@
-import tyro
 from dataclasses import dataclass
 
 from colors_of_meaning.application.use_case.encode_text_to_image_use_case import (
@@ -8,6 +7,7 @@ from colors_of_meaning.infrastructure.visualization.pillow_data_image_codec impo
     DEFAULT_CELL_SIZE,
     PillowDataImageCodec,
 )
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
 @dataclass
@@ -38,4 +38,4 @@ def main(args: EncodeLosslessArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(EncodeLosslessArgs))
+    run_cli(main, EncodeLosslessArgs)

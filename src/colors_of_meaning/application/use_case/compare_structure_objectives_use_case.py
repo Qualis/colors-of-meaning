@@ -2,7 +2,6 @@ import logging
 import math
 import statistics
 import time
-import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -23,6 +22,7 @@ from colors_of_meaning.domain.model.objective_comparison import (
 from colors_of_meaning.domain.service.structure_preservation_evaluator import (
     StructurePreservationEvaluator,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def _resolved(downstream_seeds: Optional[Sequence[int]], seeds: Sequence[int]) -
 
 
 def _resolved_correlation_id(correlation_id: Optional[str]) -> str:
-    return correlation_id if correlation_id is not None else str(uuid.uuid4())
+    return correlation_id if correlation_id is not None else current_correlation_id()
 
 
 def _reject_undefined_correlation(arm: str, seed: int, correlation: float) -> None:

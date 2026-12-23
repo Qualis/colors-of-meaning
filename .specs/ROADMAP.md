@@ -59,6 +59,15 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > chroma carries a weak, non-specific concreteness signal. `train` now trains the structured mapper
 > on its configured dataset, and the placeholder concreteness list is named for what it is.
 >
+> `046` makes the README's logging, contract and multi-arch claims true. The package logs JSON
+> lines on stderr with one correlation ID per CLI run and per HTTP request, honoured from and
+> echoed in `X-Correlation-ID` (except on an unhandled-error 500), and a palette query logs an
+> audit event. Every status code a route returns by design is declared, liveness answers 503 when
+> down, and a committed OpenAPI snapshot plus per-outcome
+> conformance tests pin the contract; the Anthropic adapter's `effort` is typed and its tests use
+> an autospecced `Messages`. The service image is built natively for amd64 and arm64 and published
+> as a multi-arch manifest list from `main`.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

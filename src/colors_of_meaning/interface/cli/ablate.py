@@ -1,12 +1,10 @@
 import json
 import logging
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Literal, Tuple
 
 import numpy.typing as npt
-import tyro
 
 from colors_of_meaning.application.use_case.ablation_sweep_use_case import (
     AblationSweepUseCase,
@@ -53,6 +51,8 @@ from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import 
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +169,7 @@ def _log_startup(args: AblateArgs, config: SynestheticConfig) -> None:
     logger.info(
         "Starting ablation sweep",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "dataset": args.dataset,
             "codebooks": args.codebooks,
             "metrics": args.metrics,
@@ -207,4 +207,4 @@ def main(args: AblateArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(AblateArgs))
+    run_cli(main, AblateArgs)

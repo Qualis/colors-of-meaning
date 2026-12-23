@@ -334,25 +334,14 @@ def test_should_embed_to_lab(self):
     assert isinstance(result, LabColor)
 ```
 
-### Consumer Driven Contract Testing (CDCT)
+### API Contract Testing
 
-**Required for:**
-- Any internal service your project calls (consumer tests)
-- Any API routes your project provides (producer tests)
-
-**Consumer Test Example:**
-```python
-def test_should_return_expected_user_schema_when_calling_user_service(self):
-    # Test that external service returns expected contract
-    pass
-```
-
-**Producer Test Example:**
-```python
-def test_should_return_palette_match_schema_in_query_endpoint_response(self):
-    # Test that your API returns expected contract
-    pass
-```
+**Required for:** every API route the project provides. Its declared responses are pinned by the
+OpenAPI snapshot test, and every status code a handler returns by design must be declared (an
+unhandled-error 500 excepted). Where an external provider ships typed request bindings (today the
+Anthropic SDK), call it through them so mypy checks each request against the provider's published
+types. Untyped providers (Hugging Face, the sklearn 20 Newsgroups download, the Glasgow norms
+download) stay behind one adapter or script each and are mocked in unit tests.
 
 ### Architectural Unit Testing
 
@@ -465,7 +454,7 @@ The qualities below describe the intended architecture. Items are marked **(impl
 
 ### Testability (implemented)
 
-- 100% test coverage, integration tests, and consumer/producer contract tests.
+- 100% test coverage, integration tests, and API contract tests (a committed OpenAPI snapshot).
 
 ### Portability
 
@@ -622,7 +611,7 @@ tox -e format
 5. **Direct instantiation** - Use dependency injection
 6. **Missing `__init__.py`** - Add to all packages
 7. **Wrong test names** - Follow sentence pattern
-8. **Skipping CDCT tests** - Required for service interactions
+8. **Skipping API contract tests** - every route's declared responses must match the OpenAPI snapshot
 9. **Missing observability** - Add logging with correlation-id
 10. **Using pytest instead of tox for final verification** - Bypasses 8 quality gates (ruff check, ruff format, bandit, semgrep, mypy, xenon, radon, pip-audit)
 11. **Creating new files unnecessarily** - Prefer editing existing
@@ -638,7 +627,7 @@ Work is complete when:
 - [ ] No comments exist in code
 - [ ] Layer boundaries are respected
 - [ ] Dependency injection is used throughout
-- [ ] CDCT tests exist for service interactions
+- [ ] The OpenAPI contract snapshot matches the API
 - [ ] Architectural unit tests validate structure
 - [ ] Structured logging with a `correlation-id` is in place
 - [ ] No secrets are committed

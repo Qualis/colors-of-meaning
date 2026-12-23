@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy.typing as npt
@@ -15,6 +14,7 @@ from colors_of_meaning.domain.service.metrics_calculator import MetricsCalculato
 from colors_of_meaning.domain.service.structure_preservation_evaluator import (
     StructurePreservationEvaluator,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ class AblationSweepUseCase:
         logger.info(
             "Resolved ablation sweep matrix",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "codebook_labels": [label for label, _ in self._codebooks],
                 "metric_names": list(self._metric_names),
                 "seed": seed,
@@ -92,7 +92,7 @@ class AblationSweepUseCase:
         logger.info(
             "Completed ablation sweep cell",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "codebook_label": result.codebook_label,
                 "metric_name": result.metric_name,
                 "accuracy": result.result.accuracy,

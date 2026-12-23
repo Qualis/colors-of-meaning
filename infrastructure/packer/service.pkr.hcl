@@ -2,11 +2,20 @@ locals {
   venv = "/opt/colors-of-meaning"
 }
 
-source "docker" "colors-of-meaning-service" {
+source "docker" "amd64" {
   changes     = ["USER 1000:1000", "WORKDIR /home/runner", "EXPOSE 8000", "CMD [\"${local.venv}/bin/colors-of-meaning\"]"]
   commit      = "true"
   image       = "debian:12-slim"
-  run_command = ["-d", "-i", "-t", "--name", "packer-service", "{{.Image}}", "/bin/bash"]
+  run_command = ["-d", "-i", "-t", "--name", "packer-service-amd64", "{{.Image}}", "/bin/bash"]
+  platform    = "linux/amd64"
+}
+
+source "docker" "arm64" {
+  changes     = ["USER 1000:1000", "WORKDIR /home/runner", "EXPOSE 8000", "CMD [\"${local.venv}/bin/colors-of-meaning\"]"]
+  commit      = "true"
+  image       = "debian:12-slim"
+  run_command = ["-d", "-i", "-t", "--name", "packer-service-arm64", "{{.Image}}", "/bin/bash"]
+  platform    = "linux/arm64/v8"
 }
 
 variable "whl" {
@@ -17,8 +26,16 @@ variable "version" {
   type = string
 }
 
+variable "repository" {
+  type    = string
+  default = "svanosselaer/colors-of-meaning-service"
+}
+
 build {
-  sources = ["source.docker.colors-of-meaning-service"]
+  sources = [
+    "source.docker.amd64",
+    "source.docker.arm64",
+  ]
 
   provisioner "shell" {
     inline = [
@@ -32,7 +49,7 @@ build {
   }
 
   provisioner "ansible" {
-    extra_arguments = ["--extra-vars", "ansible_host=packer-service ansible_connection=docker"]
+    extra_arguments = ["--extra-vars", "ansible_host=packer-service-${source.name} ansible_connection=docker"]
     playbook_file   = "infrastructure/ansible/playbook-service.yml"
     user            = "root"
   }
@@ -60,7 +77,7 @@ build {
   }
 
   post-processor "docker-tag" {
-    repository = "svanosselaer/colors-of-meaning-service"
-    tags       = ["latest", var.version]
+    repository = var.repository
+    tags       = ["${var.version}-${source.name}"]
   }
 }

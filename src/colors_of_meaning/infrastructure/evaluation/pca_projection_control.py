@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -7,6 +6,7 @@ import numpy.typing as npt
 from sklearn.decomposition import PCA  # type: ignore
 
 from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ class PcaProjectionControl:
         logger.info(
             "Fitted the PCA-3 projection control",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "seed": self._seed,
                 "sample_count": sample_count,
                 "explained_variance_ratio": [float(value) for value in self._pca.explained_variance_ratio_],

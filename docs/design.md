@@ -53,8 +53,20 @@ out of the domain layer entirely.
 | `TextGenerator` | `anthropic_text_generator_adapter` |
 | `ColorCodebookRepository`, `DatasetRepository`, `AuthorshipScalingRepository` | file, in-memory, JSON, and the four dataset adapters |
 
-Dependency injection uses [Lagom](https://github.com/meadsteve/lagom): components receive their
-dependencies and depend on the abstractions, so a test container can substitute any adapter.
+Use cases receive their collaborators through their constructors and depend on the abstractions,
+so a test can substitute any adapter. A [Lagom](https://github.com/meadsteve/lagom) container
+composes the API once, at import in `interface/api/main.py`; each CLI wires its own adapters at
+its entry point.
+
+Logging is the observability surface; there is no metrics or tracing backend. The correlation ID
+lives in a context variable in `shared/correlation_id`, so any layer can read it without importing
+infrastructure. `infrastructure/observability/json_logging` formats the `colors_of_meaning`
+logger's records as JSON lines on stderr and stamps each with the current ID; it attaches one
+handler to that logger and leaves the root logger alone. Every CLI starts through
+`interface/cli/entry_point.run_cli`, which configures logging and binds one ID for the run. The
+API binds one ID for its startup, and `interface/api/correlation_id_middleware` binds one per
+request, taken from a valid `X-Correlation-ID` header or generated, and echoes it in the response,
+except on an unhandled-error 500.
 
 ## Module map
 
@@ -87,12 +99,15 @@ colors_of_meaning/
     generation/       Anthropic text generator
     visualization/    matplotlib figures, Pillow document images, Pillow data codec
     persistence/      file codebook repository, JSON scaling manifest, in-memory
+    observability/    JSON-lines log formatter, correlation-ID filter, logging setup
     system/           health checks
   interface/
-    api/              FastAPI app, health and palette-query controllers, Pydantic DTOs
-    cli/              one tyro module per command (see docs/cli.md)
+    api/              FastAPI app, correlation-ID middleware, health and
+                      palette-query controllers, Pydantic DTOs
+    cli/              one tyro module per command (see docs/cli.md), each started
+                      through entry_point.run_cli
   shared/             configuration, synesthetic config, Lab utilities, determinism,
-                      document corpus parsing, outline parsing
+                      correlation ID, document corpus parsing, outline parsing
 ```
 
 ## Design rationale

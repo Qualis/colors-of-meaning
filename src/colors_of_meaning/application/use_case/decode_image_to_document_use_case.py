@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import List, Tuple
 
 import numpy as np
@@ -12,6 +11,7 @@ from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.service.document_image_renderer import (
     DocumentImageRenderer,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ class DecodeImageToDocumentUseCase:
         logger.info(
             "Decoded A4 colors-of-meaning image",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "recovered_bins": len(color_sequence),
                 "histogram_entropy": self._entropy(document),
                 "top_match_id": top_match_id,

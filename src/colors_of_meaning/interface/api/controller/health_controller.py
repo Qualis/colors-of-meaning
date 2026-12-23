@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import Any
 
 from fastapi import APIRouter, Response, status
@@ -10,18 +9,15 @@ from colors_of_meaning.interface.api.data_transfer_object.health_dto import (
     LivenessResponseDataTransferObject,
     ReadinessResponseDataTransferObject,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
 
-def _correlation_id() -> str:
-    return str(uuid.uuid4())
-
-
 def _log_probe_outcome(probe_name: str, is_healthy: bool, **details: Any) -> None:
-    log_payload = {"correlation_id": _correlation_id(), "probe": probe_name, **details}
+    log_payload = {"correlation_id": current_correlation_id(), "probe": probe_name, **details}
     if is_healthy:
-        logger.info("Health probe healthy", extra=log_payload)
+        logger.debug("Health probe healthy", extra=log_payload)
     else:
         logger.warning("Health probe unhealthy", extra=log_payload)
 
@@ -29,8 +25,12 @@ def _log_probe_outcome(probe_name: str, is_healthy: bool, **details: Any) -> Non
 def create_health_controller(health_use_case: HealthUseCase) -> APIRouter:
     router = APIRouter(tags=["health"])
 
-    def liveness_handler() -> LivenessResponseDataTransferObject:
+    def liveness_handler(response: Response) -> LivenessResponseDataTransferObject:
         result = health_use_case.check_liveness()
+
+        if not result.is_healthy:
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
         _log_probe_outcome("liveness", result.is_healthy)
         return LivenessResponseDataTransferObject(status="up" if result.is_healthy else "down")
 
@@ -57,6 +57,12 @@ def create_health_controller(health_use_case: HealthUseCase) -> APIRouter:
         description="Indicates whether the application is running",
         status_code=status.HTTP_200_OK,
         response_model=LivenessResponseDataTransferObject,
+        responses={
+            status.HTTP_503_SERVICE_UNAVAILABLE: {
+                "model": LivenessResponseDataTransferObject,
+                "description": "The application is not live",
+            }
+        },
     )
 
     router.add_api_route(
@@ -64,7 +70,14 @@ def create_health_controller(health_use_case: HealthUseCase) -> APIRouter:
         readiness_handler,
         summary="Readiness probe",
         description="Indicates whether the application is ready to accept requests",
+        status_code=status.HTTP_200_OK,
         response_model=ReadinessResponseDataTransferObject,
+        responses={
+            status.HTTP_503_SERVICE_UNAVAILABLE: {
+                "model": ReadinessResponseDataTransferObject,
+                "description": "A required artifact is missing",
+            }
+        },
     )
 
     return router

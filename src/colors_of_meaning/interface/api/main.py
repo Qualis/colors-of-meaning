@@ -1,7 +1,6 @@
 import logging
 import pickle  # nosec B403
 import sys
-import uuid
 from typing import List, Optional, cast
 
 import uvicorn
@@ -15,6 +14,7 @@ from colors_of_meaning.domain.health.health_checker import HealthChecker
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
+from colors_of_meaning.infrastructure.observability.json_logging import configure_logging
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
     JensenShannonDistanceCalculator,
 )
@@ -26,6 +26,7 @@ from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository
 )
 from colors_of_meaning.infrastructure.system.health_factory import create_health_checker
 from colors_of_meaning.interface.api.controller.health_controller import create_health_controller
+from colors_of_meaning.interface.api.correlation_id_middleware import CorrelationIdMiddleware
 from colors_of_meaning.interface.api.controller.query_controller import (
     create_query_controller,
     create_unavailable_query_controller,
@@ -40,6 +41,7 @@ from colors_of_meaning.shared.configuration import (
     get_application_setting_provider,
 )
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.correlation_id import bind_correlation_id, current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +57,6 @@ SMOOTHING_EPSILON = 1e-8
 CORPUS_UNAVAILABLE_DETAIL = "Color retrieval is unavailable: encoded corpus artifact is missing"
 
 
-def _correlation_id() -> str:
-    return str(uuid.uuid4())
-
-
 def _load_query_codebook(artifact_paths: ArtifactPaths = DEFAULT_ARTIFACT_PATHS) -> ColorCodebook:
     repository = FileColorCodebookRepository(artifact_paths.codebook_base_path)
     codebook = repository.load(artifact_paths.codebook_name)
@@ -67,7 +65,7 @@ def _load_query_codebook(artifact_paths: ArtifactPaths = DEFAULT_ARTIFACT_PATHS)
 
     logger.warning(
         "Codebook artifact absent; falling back to uniform grid",
-        extra={"correlation_id": _correlation_id(), "expected_codebook": artifact_paths.codebook_name},
+        extra={"correlation_id": current_correlation_id(), "expected_codebook": artifact_paths.codebook_name},
     )
     return ColorCodebook.create_uniform_grid(FALLBACK_BINS_PER_DIMENSION)
 
@@ -80,7 +78,7 @@ def _load_corpus(corpus_path: Optional[str] = None) -> Optional[List[ColoredDocu
     except FileNotFoundError:
         logger.warning(
             "Encoded corpus artifact absent; query endpoint degraded",
-            extra={"correlation_id": _correlation_id(), "expected_corpus": resolved_path},
+            extra={"correlation_id": current_correlation_id(), "expected_corpus": resolved_path},
         )
         return None
 
@@ -96,7 +94,7 @@ def _log_experiment_resolution(runtime_context: ExperimentRuntimeContext) -> Non
     logger.info(
         "Experiment configuration resolved",
         extra={
-            "correlation_id": _correlation_id(),
+            "correlation_id": current_correlation_id(),
             "experiment_config_path": runtime_context.experiment_config_path,
             "model_path": artifact_paths.model_path,
             "codebook_name": artifact_paths.codebook_name,
@@ -111,7 +109,7 @@ def _resolve_runtime_context() -> ExperimentRuntimeContext:
     except ExperimentConfigurationError as error:
         logger.error(
             "Experiment configuration could not be resolved",
-            extra={"correlation_id": _correlation_id(), "reason": str(error)},
+            extra={"correlation_id": current_correlation_id(), "reason": str(error)},
         )
         raise
 
@@ -161,7 +159,7 @@ def _log_query_readiness(codebook: ColorCodebook, corpus: Optional[List[ColoredD
     logger.info(
         "Query API wiring complete",
         extra={
-            "correlation_id": _correlation_id(),
+            "correlation_id": current_correlation_id(),
             "codebook_name": CODEBOOK_NAME,
             "codebook_num_bins": codebook.num_bins,
             "corpus_documents": len(corpus) if corpus is not None else "absent",
@@ -171,7 +169,10 @@ def _log_query_readiness(codebook: ColorCodebook, corpus: Optional[List[ColoredD
 
 
 def create_app() -> FastAPI:
+    configure_logging()
+    bind_correlation_id()
     application = FastAPI(title=APPLICATION_TITLE, version=APPLICATION_VERSION)
+    application.add_middleware(CorrelationIdMiddleware)
 
     container = get_container()
     codebook = container[ColorCodebook]

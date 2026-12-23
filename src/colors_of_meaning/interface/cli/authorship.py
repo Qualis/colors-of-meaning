@@ -1,11 +1,8 @@
 import logging
 import math
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
-
-import tyro
 
 from colors_of_meaning.application.use_case.authorship_report_use_case import (
     AuthorshipReportUseCase,
@@ -53,6 +50,8 @@ from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.eval import DistanceChoice, _create_distance_calculator
 from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumentsArgs
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -551,7 +550,7 @@ def _log_startup(args: AuthorshipArgs, config: SynestheticConfig, corpus: Author
     logger.info(
         "Generating authorship report",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "authors": corpus.author_count(),
             "works": corpus.total_works(),
             "split_counts": dict(corpus.split_counts),
@@ -590,4 +589,4 @@ def main(args: AuthorshipArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(AuthorshipArgs))
+    run_cli(main, AuthorshipArgs)

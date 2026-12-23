@@ -1,4 +1,3 @@
-import tyro
 from dataclasses import dataclass
 
 import numpy as np
@@ -19,6 +18,7 @@ from colors_of_meaning.infrastructure.ml.color_vq_compression_baseline import (
     ColorVqCompressionBaseline,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 DELTA_E_METHOD = "color_vq"
 
@@ -129,4 +129,4 @@ def main(args: CompressArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(CompressArgs))
+    run_cli(main, CompressArgs)

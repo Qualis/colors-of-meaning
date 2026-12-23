@@ -5,6 +5,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+import tyro
+from assertpy import assert_that
 
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
@@ -78,6 +80,17 @@ class TestGenerateArgs:
     def test_should_default_to_the_exact_metric_when_no_metric_is_given(self) -> None:
         assert GenerateArgs().metric == "exact"
 
+    def test_should_parse_the_effort_when_a_known_effort_level_is_given(self) -> None:
+        args = tyro.cli(GenerateArgs, args=["--effort", "max"])
+
+        assert_that(args.effort).is_equal_to("max")
+
+    def test_should_exit_with_a_usage_error_when_the_effort_level_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exit_info:
+            tyro.cli(GenerateArgs, args=["--effort", "hihg"])
+
+        assert_that(exit_info.value.code).is_equal_to(2)
+
 
 class TestReadSummary:
     def test_should_read_the_summary_from_a_file(self, tmp_path: Path) -> None:
@@ -100,6 +113,12 @@ class TestGenerationConfig:
         config.generation = GenerationConfig()
 
         assert _generation_config(GenerateArgs(model="claude-custom"), config).model == "claude-custom"
+
+    def test_should_override_the_configured_effort_when_effort_is_given_in_args(self) -> None:
+        config = Mock()
+        config.generation = GenerationConfig(effort="low")
+
+        assert_that(_generation_config(GenerateArgs(effort="max"), config).effort).is_equal_to("max")
 
     def test_should_keep_the_configured_token_budgets(self) -> None:
         config = Mock()
