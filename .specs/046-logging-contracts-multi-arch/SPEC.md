@@ -545,7 +545,7 @@ Evidence scripts and outputs are in the session scratchpad: `spec046/logging`,
 
 ## Open Questions
 
-Decision 15's wording was approved. Decision 14's branch run is still to happen.
+Decision 15's wording was approved. Decision 14's branch run passed on 2026-12-23.
 
 ## Verification of the implementation
 
@@ -628,5 +628,9 @@ after the two reviews below, with the tox environment from `uv.lock` and the CI 
     unguarded;
   - the snapshot now carries each parameter's schema, so a parameter's type cannot change
     unnoticed once a route has one.
-- **Still to do.** The branch `workflow_dispatch` run (Decision 14, task 13) and the post-merge
-  check of the published manifest lists (task 14).
+- **The branch run.** On 2026-12-23 a `workflow_dispatch` run of Build Service on this branch, at
+  `c377cfb` (PLAN task 13), built the image natively on `ubuntu-latest` and `ubuntu-24.04-arm`,
+  ran the tests and the OpenAPI upload on amd64 only, and passed `bin/smoke-service` on both
+  `<version>-amd64` and `<version>-arm64`, including the correlation ID echo and its JSON log
+  line. The push steps and `service-latest` were skipped, as they are off `main`.
+- **Still to do.** The post-merge check of the published manifest lists (task 14).
