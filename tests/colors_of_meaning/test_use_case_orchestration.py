@@ -37,7 +37,7 @@ from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.compression_baseline import CompressedResult
 
 
-class TestEncodeDocumentContract:
+class TestEncodeDocumentOrchestration:
     def test_should_return_colored_document_type(self) -> None:
         mock_mapper = Mock()
         mock_mapper.embed_batch_to_bins.return_value = [0, 1, 2]
@@ -92,7 +92,7 @@ class TestEncodeDocumentContract:
         assert all(isinstance(r, ColoredDocument) for r in results)
 
 
-class TestEvaluateContract:
+class TestEvaluateOrchestration:
     def test_should_return_evaluation_result(self) -> None:
         mock_classifier = Mock()
         mock_classifier.representation_bits_per_document.return_value = None
@@ -163,7 +163,7 @@ class TestEvaluateContract:
         mock_dataset.get_samples.assert_any_call(split="test", max_samples=50, seed=None)
 
 
-class TestCompareDocumentsContract:
+class TestCompareDocumentsOrchestration:
     def test_should_return_float_distance(self) -> None:
         mock_calculator = Mock()
         mock_calculator.compute_distance.return_value = 0.5
@@ -198,7 +198,7 @@ class TestCompareDocumentsContract:
         assert len(results) == 3
 
 
-class TestCompressDocumentContract:
+class TestCompressDocumentOrchestration:
     def test_should_return_compressed_result_when_compressing_colors(self) -> None:
         colors = [
             LabColor(l=10.0, a=0.0, b=0.0),
@@ -218,7 +218,7 @@ class TestCompressDocumentContract:
             use_case.execute([])
 
 
-class TestTrainColorMappingContract:
+class TestTrainColorMappingOrchestration:
     @staticmethod
     def _build_mapper() -> Mock:
         mock_mapper = Mock()
@@ -282,7 +282,7 @@ class TestTrainColorMappingContract:
         assert mock_repo.save.call_args[0][0].num_bins == 8
 
 
-class TestVisualizeCodebookContract:
+class TestVisualizeCodebookOrchestration:
     def test_should_load_codebook_then_render(self) -> None:
         mock_repo = Mock()
         mock_renderer = Mock()
@@ -306,7 +306,7 @@ class TestVisualizeCodebookContract:
             use_case.execute("missing", "/output/palette.png")
 
 
-class TestVisualizeDocumentsContract:
+class TestVisualizeDocumentsOrchestration:
     def test_should_delegate_histogram_rendering(self) -> None:
         mock_renderer = Mock()
         documents = [ColoredDocument.from_color_sequence([0, 1], num_bins=4, document_id="d0")]
@@ -334,7 +334,7 @@ class TestVisualizeDocumentsContract:
         mock_renderer.render_confusion_matrix.assert_called_once()
 
 
-class TestCompressionComparisonContract:
+class TestCompressionComparisonOrchestration:
     def test_should_return_list_of_results(self) -> None:
         mock_baseline = Mock()
         mock_baseline.name.return_value = "gzip"
@@ -371,7 +371,7 @@ class TestCompressionComparisonContract:
         mock_b2.compress.assert_called_once()
 
 
-class TestQueryByPaletteContract:
+class TestQueryByPaletteOrchestration:
     def test_should_return_list_of_matches(self) -> None:
         mock_compare = Mock()
         mock_compare.find_nearest_neighbors.return_value = [("doc_1", 0.5)]

@@ -6,6 +6,7 @@ import pytest
 from assertpy import assert_that
 from fastapi import FastAPI, Response, status
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from unittest.mock import MagicMock
 
 from colors_of_meaning.application.use_case.health_use_case import HealthUseCase
@@ -124,11 +125,27 @@ class TestHealthController:
 
         assert_that(response.json()).contains_entry({"status": "down"})
 
+    def test_should_return_503_when_liveness_is_unhealthy(self, client, mock_health_use_case):
+        mock_health_use_case.check_liveness.return_value = HealthResult(HealthStatus.UNHEALTHY)
+
+        response = client.get("/health/live")
+
+        assert_that(response.status_code).is_equal_to(status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    def test_should_set_503_on_passed_response_when_liveness_is_unhealthy(self, mock_health_use_case):
+        mock_health_use_case.check_liveness.return_value = HealthResult(HealthStatus.UNHEALTHY)
+        liveness_handler = _route_endpoint(create_health_controller(mock_health_use_case), "/health/live")
+        response = Response()
+
+        liveness_handler(response)
+
+        assert_that(response.status_code).is_equal_to(status.HTTP_503_SERVICE_UNAVAILABLE)
+
     def test_should_return_liveness_dto_instance(self, mock_health_use_case):
         controller = create_health_controller(mock_health_use_case)
         liveness_handler = _route_endpoint(controller, "/health/live")
 
-        result = liveness_handler()
+        result = liveness_handler(Response())
 
         assert_that(result).is_instance_of(LivenessResponseDataTransferObject)
 
@@ -157,3 +174,13 @@ class TestHealthProbeLogging:
             client.get("/health/ready")
 
         assert_that(_probe_levels(caplog)).is_equal_to([logging.WARNING])
+
+
+class TestHealthStatusVocabulary:
+    def test_should_reject_unknown_liveness_status_when_building_response(self):
+        with pytest.raises(ValidationError):
+            LivenessResponseDataTransferObject(status="dwn")
+
+    def test_should_reject_unknown_readiness_status_when_building_response(self):
+        with pytest.raises(ValidationError):
+            ReadinessResponseDataTransferObject(status="notready")

@@ -1,0 +1,213 @@
+{
+  "paths": {
+    "/health/live": {
+      "get": {
+        "operation_id": "liveness_handler_health_live_get",
+        "parameters": [],
+        "request": null,
+        "request_required": false,
+        "responses": {
+          "200": "#/components/schemas/LivenessResponseDataTransferObject",
+          "503": "#/components/schemas/LivenessResponseDataTransferObject"
+        }
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "operation_id": "readiness_handler_health_ready_get",
+        "parameters": [],
+        "request": null,
+        "request_required": false,
+        "responses": {
+          "200": "#/components/schemas/ReadinessResponseDataTransferObject",
+          "503": "#/components/schemas/ReadinessResponseDataTransferObject"
+        }
+      }
+    },
+    "/query/palette": {
+      "post": {
+        "operation_id": "query_by_palette_query_palette_post",
+        "parameters": [],
+        "request": "#/components/schemas/PaletteQueryRequestDTO",
+        "request_required": true,
+        "responses": {
+          "200": "#/components/schemas/PaletteQueryResponseDTO",
+          "422": "#/components/schemas/HTTPValidationError",
+          "503": "#/components/schemas/QueryUnavailableDTO"
+        }
+      }
+    }
+  },
+  "schemas": {
+    "HealthComponentDataTransferObject": {
+      "properties": {
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "status",
+        "message"
+      ],
+      "title": "HealthComponentDataTransferObject",
+      "type": "object"
+    },
+    "LivenessResponseDataTransferObject": {
+      "properties": {
+        "status": {
+          "enum": [
+            "up",
+            "down"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "LivenessResponseDataTransferObject",
+      "type": "object"
+    },
+    "PaletteColorDTO": {
+      "properties": {
+        "a": {
+          "maximum": 127.0,
+          "minimum": -128.0,
+          "title": "A",
+          "type": "number"
+        },
+        "b": {
+          "maximum": 127.0,
+          "minimum": -128.0,
+          "title": "B",
+          "type": "number"
+        },
+        "l": {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "title": "L",
+          "type": "number"
+        },
+        "weight": {
+          "default": 1.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Weight",
+          "type": "number"
+        }
+      },
+      "required": [
+        "l",
+        "a",
+        "b"
+      ],
+      "title": "PaletteColorDTO",
+      "type": "object"
+    },
+    "PaletteMatchDTO": {
+      "properties": {
+        "distance": {
+          "title": "Distance",
+          "type": "number"
+        },
+        "document_id": {
+          "title": "Document Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "distance"
+      ],
+      "title": "PaletteMatchDTO",
+      "type": "object"
+    },
+    "PaletteQueryRequestDTO": {
+      "properties": {
+        "colors": {
+          "items": {
+            "$ref": "#/components/schemas/PaletteColorDTO"
+          },
+          "minItems": 1,
+          "title": "Colors",
+          "type": "array"
+        },
+        "k": {
+          "default": 5,
+          "maximum": 100.0,
+          "minimum": 1.0,
+          "title": "K",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "colors"
+      ],
+      "title": "PaletteQueryRequestDTO",
+      "type": "object"
+    },
+    "PaletteQueryResponseDTO": {
+      "properties": {
+        "matches": {
+          "items": {
+            "$ref": "#/components/schemas/PaletteMatchDTO"
+          },
+          "title": "Matches",
+          "type": "array"
+        },
+        "query_colors": {
+          "title": "Query Colors",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "matches",
+        "query_colors"
+      ],
+      "title": "PaletteQueryResponseDTO",
+      "type": "object"
+    },
+    "QueryUnavailableDTO": {
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "detail"
+      ],
+      "title": "QueryUnavailableDTO",
+      "type": "object"
+    },
+    "ReadinessResponseDataTransferObject": {
+      "properties": {
+        "checks": {
+          "additionalProperties": {
+            "$ref": "#/components/schemas/HealthComponentDataTransferObject"
+          },
+          "title": "Checks",
+          "type": "object"
+        },
+        "status": {
+          "enum": [
+            "ready",
+            "not_ready"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "ReadinessResponseDataTransferObject",
+      "type": "object"
+    }
+  }
+}
