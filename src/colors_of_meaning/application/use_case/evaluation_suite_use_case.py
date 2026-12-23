@@ -1,6 +1,5 @@
 import logging
 import time
-import uuid
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -9,6 +8,7 @@ from colors_of_meaning.application.use_case.retrieval_evaluate_use_case import (
     RetrievalEvaluateUseCase,
 )
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,7 @@ class EvaluationSuiteUseCase:
 
 def _cell_log_payload(evaluated: EvaluatedCell) -> Dict[str, object]:
     payload: Dict[str, object] = {
-        "correlation_id": str(uuid.uuid4()),
+        "correlation_id": current_correlation_id(),
         "dataset": evaluated.cell.dataset,
         "method": evaluated.cell.method,
         "distance": evaluated.cell.distance,

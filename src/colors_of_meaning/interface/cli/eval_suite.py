@@ -1,11 +1,8 @@
 import logging
 import math
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
-
-import tyro
 
 from colors_of_meaning.application.use_case.chance_floor_use_case import ChanceFloorUseCase
 from colors_of_meaning.application.use_case.encode_document_use_case import (
@@ -66,6 +63,8 @@ from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_colo
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.eval import DistanceChoice, _create_distance_calculator
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -654,7 +653,7 @@ def _log_startup(args: EvalSuiteArgs, config: SynestheticConfig) -> None:
     logger.info(
         "Starting scaled evaluation suite",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "datasets": args.datasets,
             "methods": args.methods,
             "task": args.task,
@@ -694,4 +693,4 @@ def main(args: EvalSuiteArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(EvalSuiteArgs))
+    run_cli(main, EvalSuiteArgs)

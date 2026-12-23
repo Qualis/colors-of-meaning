@@ -1,10 +1,7 @@
 import logging
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Literal, Optional, Tuple
-
-import tyro
 
 from colors_of_meaning.application.use_case.encode_document_to_image_use_case import (
     EncodeDocumentToImageUseCase,
@@ -39,6 +36,8 @@ from colors_of_meaning.shared.document_corpus import (
     strip_gutenberg_boilerplate,
 )
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +196,7 @@ def _log_startup(args: VisualizeDocumentsArgs, paragraph_count: int, book_count:
     logger.info(
         "Rendering documents colour figures",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "documents_dir": args.documents_dir,
             "paragraphs": paragraph_count,
             "books": book_count,
@@ -227,4 +226,4 @@ def main(args: VisualizeDocumentsArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(VisualizeDocumentsArgs))
+    run_cli(main, VisualizeDocumentsArgs)

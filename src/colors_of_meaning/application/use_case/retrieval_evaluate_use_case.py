@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import Dict, List, Optional
 
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
@@ -8,6 +7,7 @@ from colors_of_meaning.domain.model.retrieval_evaluation import RetrievalEvaluat
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.metrics_calculator import MetricsCalculator
 from colors_of_meaning.domain.service.retriever import Retriever
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ class RetrievalEvaluateUseCase:
         logger.info(
             "Retrieval evaluation complete",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "retriever": type(self.retriever).__name__,
                 "dataset": type(self.dataset_repository).__name__,
                 "k_values": self.k_values,

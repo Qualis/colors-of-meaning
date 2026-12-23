@@ -224,7 +224,7 @@ class TestArmScoring:
 
         assert [control.arm for control in comparison.controls] == ["noise"]
 
-    def test_should_log_each_arm_and_seed_with_a_correlation_id(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_should_log_each_arm_and_seed_when_executed(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level("INFO"):
             _execute(_use_case(), arms=[BASELINE_ARM], seeds=[1])
 

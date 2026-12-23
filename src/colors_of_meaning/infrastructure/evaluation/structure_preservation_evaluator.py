@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -10,6 +9,7 @@ from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.structure_preservation_evaluator import (
     StructurePreservationEvaluator,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,7 @@ class SpearmanStructurePreservationEvaluator(StructurePreservationEvaluator):
         logger.info(
             "Computed structure-preservation correlation",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "metric": self.metric_name(),
                 "correlation": correlation,
                 "pair_count": pair_count,

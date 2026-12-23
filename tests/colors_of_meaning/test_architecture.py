@@ -1,4 +1,14 @@
+import ast
+from pathlib import Path
+from typing import List
+
+from assertpy import assert_that
 from pytest_archon.rule import archrule
+
+SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src" / "colors_of_meaning"
+CORRELATION_ID_MODULE = SOURCE_ROOT / "shared" / "correlation_id.py"
+CLI_ROOT = SOURCE_ROOT / "interface" / "cli"
+CLI_ENTRY_POINT_COUNT = 23
 
 
 def test_should_maintain_domain_layer_independence():
@@ -145,3 +155,62 @@ def test_should_maintain_shared_module_independence():
         )
         .check("colors_of_meaning")
     )
+
+
+def _called_name(function: ast.expr) -> str:
+    if isinstance(function, ast.Attribute):
+        return function.attr
+    return function.id if isinstance(function, ast.Name) else ""
+
+
+def _is_call_to(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Call) and _called_name(node.func) == name
+
+
+def _parsed(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def _imports_uuid4(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.ImportFrom)
+        and node.module == "uuid"
+        and any(alias.name == "uuid4" for alias in node.names)
+    )
+
+
+def _mints_uuids(path: Path) -> bool:
+    return any(_imports_uuid4(node) or _is_call_to(node, "uuid4") for node in ast.walk(_parsed(path)))
+
+
+def _uuid_minters() -> List[str]:
+    candidates = [path for path in sorted(SOURCE_ROOT.rglob("*.py")) if path != CORRELATION_ID_MODULE]
+    return [str(path.relative_to(SOURCE_ROOT)) for path in candidates if _mints_uuids(path)]
+
+
+def _is_main_guard(node: ast.stmt) -> bool:
+    return isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'"
+
+
+def _main_guards(path: Path) -> List[ast.stmt]:
+    return [node for node in _parsed(path).body if _is_main_guard(node)]
+
+
+def _calls_run_cli(guard: ast.stmt) -> bool:
+    return any(_is_call_to(node, "run_cli") for node in ast.walk(guard))
+
+
+def _cli_main_guards() -> List[ast.stmt]:
+    return [guard for path in sorted(CLI_ROOT.glob("*.py")) for guard in _main_guards(path)]
+
+
+def test_should_mint_uuids_only_in_the_shared_correlation_module_when_scanning_source():
+    assert_that(_uuid_minters()).is_empty()
+
+
+def test_should_start_every_cli_through_run_cli_when_run_as_module():
+    assert_that([guard for guard in _cli_main_guards() if not _calls_run_cli(guard)]).is_empty()
+
+
+def test_should_find_every_cli_entry_point_when_scanning_cli_modules():
+    assert_that(_cli_main_guards()).is_length(CLI_ENTRY_POINT_COUNT)

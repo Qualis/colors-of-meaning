@@ -1,10 +1,7 @@
 import logging
-import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Literal, Sequence, cast
-
-import tyro
 
 from colors_of_meaning.application.use_case.evaluate_interpretability_use_case import (
     EvaluateInterpretabilityUseCase,
@@ -35,6 +32,8 @@ from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_colo
 from colors_of_meaning.infrastructure.ml.glasgow_concreteness_lexicon import GlasgowConcretenessLexicon
 from colors_of_meaning.infrastructure.ml.tsv_concreteness_lexicon import TsvConcretenessLexicon
 from colors_of_meaning.shared.synesthetic_config import StructuredMapperConfig, SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -331,7 +330,7 @@ def _log_startup(args: InterpretabilityArgs, config: SynestheticConfig, glasgow_
     logger.info(
         "Starting the color axis evaluation",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "topic_datasets": list(args.topic_datasets),
             "null_seeds": args.null_seeds,
             "bootstrap_resamples": args.bootstrap_resamples,
@@ -361,4 +360,4 @@ def main(args: InterpretabilityArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(InterpretabilityArgs))
+    run_cli(main, InterpretabilityArgs)

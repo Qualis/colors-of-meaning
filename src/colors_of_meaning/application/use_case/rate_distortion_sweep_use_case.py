@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import Callable, List, Optional
 
 import numpy.typing as npt
@@ -10,6 +9,7 @@ from colors_of_meaning.domain.model.rate_distortion_point import (
     RateDistortionPoint,
 )
 from colors_of_meaning.domain.service.compression_baseline import CompressionBaseline
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ class RateDistortionSweepUseCase:
         seed: Optional[int] = None,
         correlation_id: Optional[str] = None,
     ) -> RateDistortionFrontier:
-        correlation_id = correlation_id if correlation_id is not None else str(uuid.uuid4())
+        correlation_id = correlation_id if correlation_id is not None else current_correlation_id()
         points: List[RateDistortionPoint] = []
         for method in methods:
             for budget in budgets:

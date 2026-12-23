@@ -1,6 +1,5 @@
 import logging
 import math
-import uuid
 from typing import Tuple
 
 import numpy as np
@@ -11,6 +10,7 @@ from colors_of_meaning.domain.service.compression_baseline import (
     CompressionBaseline,
     CompressedResult,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ class PQCompressionBaseline(CompressionBaseline):
         logger.info(
             "Scored product quantization on a held-out split",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "train_size": train_size,
                 "holdout_size": holdout_size,
                 "seed": self.seed,

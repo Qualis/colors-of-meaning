@@ -1,4 +1,3 @@
-import tyro
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
@@ -25,6 +24,7 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
 @dataclass
@@ -126,4 +126,4 @@ def main(args: VisualizeCorpusArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(VisualizeCorpusArgs))
+    run_cli(main, VisualizeCorpusArgs)

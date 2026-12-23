@@ -1,10 +1,7 @@
 import logging
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Literal
-
-import tyro
 
 from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case import (
     AnalyzeNarrativeArcUseCase,
@@ -29,6 +26,8 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.outline_parser import parse_outline
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +182,7 @@ def _log_startup(args: CompassArgs, config: SynestheticConfig, correlation_id: s
 
 def main(args: CompassArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
-    correlation_id = str(uuid.uuid4())
+    correlation_id = current_correlation_id()
     beats = _read_outline(args.outline, args.min_beat_chars)
     if not beats:
         raise ValueError(f"No beats parsed from outline: {args.outline}")
@@ -195,4 +194,4 @@ def main(args: CompassArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(CompassArgs))
+    run_cli(main, CompassArgs)

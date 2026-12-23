@@ -1,4 +1,3 @@
-import tyro
 import pickle  # nosec B403
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +14,7 @@ from colors_of_meaning.application.use_case.encode_document_use_case import (
 )
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
 @dataclass
@@ -93,4 +93,4 @@ def main(args: EncodeArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(EncodeArgs))
+    run_cli(main, EncodeArgs)

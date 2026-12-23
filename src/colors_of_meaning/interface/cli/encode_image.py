@@ -1,4 +1,3 @@
-import tyro
 from dataclasses import dataclass
 from typing import List
 
@@ -19,6 +18,7 @@ from colors_of_meaning.application.use_case.encode_document_to_image_use_case im
     EncodeDocumentToImageUseCase,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
 @dataclass
@@ -78,4 +78,4 @@ def main(args: EncodeImageArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(EncodeImageArgs))
+    run_cli(main, EncodeImageArgs)

@@ -13,6 +13,30 @@ with urllib.request.urlopen(f"http://{address}:8000/health/live", timeout=3) as 
     sys.exit(0 if json.load(response) == {"status": "up"} else 1)
 '
 
+correlation_probe='
+import socket, sys, urllib.error, urllib.request
+address = socket.gethostbyname(socket.gethostname())
+request = urllib.request.Request(f"http://{address}:8000/health/ready", headers={"X-Correlation-ID": sys.argv[1]})
+try:
+    response = urllib.request.urlopen(request, timeout=3)
+except urllib.error.HTTPError as error:
+    response = error
+print(response.status, response.headers.get("X-Correlation-ID", ""))
+'
+
+json_log_check='
+import json, sys
+
+def carries_correlation_id(line):
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(record, dict) and record.get("correlation_id") == sys.argv[1]
+
+sys.exit(0 if any(carries_correlation_id(line) for line in sys.stdin) else 1)
+'
+
 remove_container() {
   docker rm --force "$container_id" >/dev/null 2>&1 || true
 }
@@ -44,6 +68,30 @@ until docker exec "$container_id" python3 -c "$liveness_probe" >/dev/null 2>&1; 
   sleep 2
 done
 
+sent_correlation_id="smoke-$$"
+correlation_problems=()
+readiness_probe=$(docker exec "$container_id" python3 -c "$correlation_probe" "$sent_correlation_id") || fail "GET /health/ready could not be reached"
+read -r readiness_status echoed_correlation_id <<< "$readiness_probe"
+if [ "$readiness_status" != "503" ]; then
+  correlation_problems+=("GET /health/ready answered ${readiness_status}, not the 503 of an image without artifacts, whose unhealthy-probe WARNING is the log line this check reads")
+fi
+if [ "${echoed_correlation_id:-}" != "$sent_correlation_id" ]; then
+  correlation_problems+=("GET /health/ready did not echo X-Correlation-ID ${sent_correlation_id} (got '${echoed_correlation_id:-}')")
+fi
+
+log_deadline=$((SECONDS + 10))
+until docker logs "$container_id" 2>&1 | python3 -I -c "$json_log_check" "$sent_correlation_id"; do
+  if [ "$SECONDS" -ge "$log_deadline" ]; then
+    correlation_problems+=("no JSON log line carries correlation_id ${sent_correlation_id}")
+    break
+  fi
+  sleep 1
+done
+
+if [ "${#correlation_problems[@]}" -gt 0 ]; then
+  fail "$(printf '%s; ' "${correlation_problems[@]}")"
+fi
+
 pid_one_uid=$(docker exec "$container_id" stat -c %u /proc/1)
 [ "$pid_one_uid" != "0" ] || fail "PID 1 runs as root"
 
@@ -59,4 +107,4 @@ case "$exit_code" in
   *) fail "service exited ${exit_code} on SIGTERM, expected 0 or 143" ;;
 esac
 
-echo "smoke-service: ${image} is live on /health/live as uid ${pid_one_uid}, runs without the reloader, and stops cleanly"
+echo "smoke-service: ${image} is live on /health/live as uid ${pid_one_uid}, echoes and logs request correlation ids as JSON, runs without the reloader, and stops cleanly"

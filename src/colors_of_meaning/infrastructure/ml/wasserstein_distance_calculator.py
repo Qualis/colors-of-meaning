@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import Callable, Optional, Tuple
 
 import numpy as np
@@ -9,6 +8,7 @@ import ot  # type: ignore
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ class WassersteinDistanceCalculator(DistanceCalculator):
         logger.info(
             "Initialised perceptual Wasserstein distance calculator",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "codebook_size": self._codebook_size,
                 "palette_coordinates_shape": self._palette_coordinates.shape,
                 "transport_strategy": strategy,

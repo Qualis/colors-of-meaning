@@ -1,6 +1,5 @@
 import glob
 import os
-import tyro
 from dataclasses import dataclass
 from typing import List
 
@@ -11,6 +10,7 @@ from colors_of_meaning.infrastructure.visualization.pillow_data_image_codec impo
     DEFAULT_CELL_SIZE,
     PillowDataImageCodec,
 )
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
 @dataclass
@@ -51,4 +51,4 @@ def main(args: DecodeLosslessArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(DecodeLosslessArgs))
+    run_cli(main, DecodeLosslessArgs)

@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import Any
 
 from fastapi import APIRouter, Response, status
@@ -10,18 +9,15 @@ from colors_of_meaning.interface.api.data_transfer_object.health_dto import (
     LivenessResponseDataTransferObject,
     ReadinessResponseDataTransferObject,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
 
-def _correlation_id() -> str:
-    return str(uuid.uuid4())
-
-
 def _log_probe_outcome(probe_name: str, is_healthy: bool, **details: Any) -> None:
-    log_payload = {"correlation_id": _correlation_id(), "probe": probe_name, **details}
+    log_payload = {"correlation_id": current_correlation_id(), "probe": probe_name, **details}
     if is_healthy:
-        logger.info("Health probe healthy", extra=log_payload)
+        logger.debug("Health probe healthy", extra=log_payload)
     else:
         logger.warning("Health probe unhealthy", extra=log_payload)
 

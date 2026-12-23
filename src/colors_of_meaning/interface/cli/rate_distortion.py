@@ -1,13 +1,11 @@
 import logging
 import math
 import statistics
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy.typing as npt
-import tyro
 
 from colors_of_meaning.application.use_case.encode_document_use_case import (
     EncodeDocumentUseCase,
@@ -68,6 +66,8 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -627,7 +627,7 @@ def _comparable_diagnosis(args: RateDistortionArgs, runs: Sequence[SweepRun]) ->
 def main(args: RateDistortionArgs) -> None:
     _reject_empty_sweep_axes(args)
     config = SynestheticConfig.from_yaml(args.config)
-    inputs = _build_sweep_inputs(args, config, str(uuid.uuid4()))
+    inputs = _build_sweep_inputs(args, config, current_correlation_id())
     runs = _run_all_sweeps(inputs)
     frontier = runs[0].frontier
     diagnosis = _comparable_diagnosis(args, runs)
@@ -637,4 +637,4 @@ def main(args: RateDistortionArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(RateDistortionArgs))
+    run_cli(main, RateDistortionArgs)

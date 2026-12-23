@@ -1,5 +1,4 @@
 import logging
-import uuid
 from typing import Any, Callable, Optional, Tuple
 
 import numpy.typing as npt
@@ -13,6 +12,7 @@ from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.repository.color_codebook_repository import (
     ColorCodebookRepository,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -101,14 +101,14 @@ class TrainColorMappingUseCase:
     def _log_checkpoint_score(self, epoch: int, correlation: float) -> None:
         logger.info(
             "Scored checkpoint structure preservation",
-            extra={"correlation_id": str(uuid.uuid4()), "epoch": epoch, "correlation": correlation},
+            extra={"correlation_id": current_correlation_id(), "epoch": epoch, "correlation": correlation},
         )
 
     def _log_selection(self, best_correlation: float, candidate_count: int) -> None:
         logger.info(
             "Selected best structure-preservation checkpoint",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "best_correlation": best_correlation,
                 "candidate_count": candidate_count,
             },

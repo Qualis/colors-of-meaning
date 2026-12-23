@@ -1,10 +1,7 @@
 import logging
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
-
-import tyro
 
 from colors_of_meaning.application.use_case.visualize_lossless_use_case import (
     VisualizeLosslessUseCase,
@@ -16,6 +13,8 @@ from colors_of_meaning.shared.document_corpus import (
     discover_book_images,
     parse_book_image_caption,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +75,7 @@ def _log_startup(args: VisualizeLosslessArgs, page_count: int) -> None:
     logger.info(
         "Rendering lossless corpus figures",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "lossless_dir": args.lossless_dir,
             "pages": page_count,
             "book": args.book,
@@ -109,4 +108,4 @@ def main(args: VisualizeLosslessArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(VisualizeLosslessArgs))
+    run_cli(main, VisualizeLosslessArgs)

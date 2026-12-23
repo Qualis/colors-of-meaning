@@ -1,5 +1,4 @@
 import logging
-import uuid
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Protocol, Sequence
 
@@ -30,6 +29,7 @@ from colors_of_meaning.domain.service.interpretability_references import (
     CONTINUOUS_SIGNAL,
     InterpretabilityReferences,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +189,7 @@ class EvaluateInterpretabilityUseCase:
         logger.info(
             "Scored a colour axis against a document signal",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "axis": association.axis,
                 "signal": association.signal,
                 "dataset": association.dataset,
@@ -208,7 +208,7 @@ class EvaluateInterpretabilityUseCase:
         logger.info(
             "Evaluated what each colour axis carries",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "row_count": len(report.claimed) + len(report.diagnostics),
                 "specific_axes": {specificity.axis: specificity.is_specific for specificity in report.specificity},
             },

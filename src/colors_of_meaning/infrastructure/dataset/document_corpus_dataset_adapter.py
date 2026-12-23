@@ -1,5 +1,4 @@
 import logging
-import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -12,6 +11,7 @@ from colors_of_meaning.shared.document_corpus import (
     parse_author_work,
     strip_gutenberg_boilerplate,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +192,7 @@ def _log_discovery(qualifying: List[AuthorSplit], strategy: str) -> None:
     logger.info(
         "Discovered document corpus",
         extra={
-            "correlation_id": str(uuid.uuid4()),
+            "correlation_id": current_correlation_id(),
             "authors": len(qualifying),
             "works_per_author": {author: works for author, works, _train, _val, _test in qualifying},
             "total_paragraphs": train_size + validation_size + test_size,

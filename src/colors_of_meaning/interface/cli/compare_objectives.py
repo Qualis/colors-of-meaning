@@ -1,12 +1,10 @@
 import logging
 import math
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy.typing as npt
-import tyro
 
 from colors_of_meaning.application.use_case.compare_structure_objectives_use_case import (
     ArmRequest,
@@ -74,6 +72,8 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.eval import DistanceChoice, _create_distance_calculator
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
@@ -646,7 +646,7 @@ def _run_comparison(
 def main(args: CompareObjectivesArgs) -> None:
     _reject_unrunnable_request(args)
     config = SynestheticConfig.from_yaml(args.config)
-    correlation_id = str(uuid.uuid4())
+    correlation_id = current_correlation_id()
     _log_startup(args, correlation_id)
     dataset_repository = _setup_dataset(args.dataset)
     embedding_adapter = SentenceEmbeddingAdapter()
@@ -671,4 +671,4 @@ def main(args: CompareObjectivesArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(CompareObjectivesArgs))
+    run_cli(main, CompareObjectivesArgs)

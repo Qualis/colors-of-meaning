@@ -1,4 +1,3 @@
-import tyro
 from dataclasses import dataclass, field
 from typing import List, Literal, Optional
 
@@ -59,6 +58,7 @@ from colors_of_meaning.domain.model.retrieval_evaluation import RetrievalEvaluat
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.retriever import Retriever
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 DistanceChoice = Literal["wasserstein", "sinkhorn", "jensen_shannon"]
 DEFAULT_SINKHORN_REG = 1.0
@@ -259,4 +259,4 @@ def main(args: EvalArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(EvalArgs))
+    run_cli(main, EvalArgs)

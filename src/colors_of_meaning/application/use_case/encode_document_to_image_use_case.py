@@ -1,5 +1,4 @@
 import logging
-import uuid
 
 import numpy.typing as npt
 
@@ -11,6 +10,7 @@ from colors_of_meaning.domain.service.document_image_renderer import (
     DocumentImageLayout,
     DocumentImageRenderer,
 )
+from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ class EncodeDocumentToImageUseCase:
         logger.info(
             "Encoded document to A4 colors-of-meaning image",
             extra={
-                "correlation_id": str(uuid.uuid4()),
+                "correlation_id": current_correlation_id(),
                 "document_id": document.document_id,
                 "sentences": len(document.color_sequence or []),
                 "layout": layout,

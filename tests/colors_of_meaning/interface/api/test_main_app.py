@@ -1,7 +1,10 @@
+import contextvars
+import logging
 import sys
 import os
 import json
 import importlib
+from typing import Set
 
 import numpy as np
 import pytest
@@ -31,6 +34,8 @@ from colors_of_meaning.interface.api.data_transfer_object.palette_query_dto impo
     PaletteQueryResponseDTO,
     QueryUnavailableDTO,
 )
+from colors_of_meaning.interface.api.correlation_id_middleware import CORRELATION_HEADER
+from colors_of_meaning.shared.correlation_id import bind_correlation_id
 from colors_of_meaning.shared.configuration import (
     ArtifactPaths,
     ExperimentConfigurationError,
@@ -367,3 +372,27 @@ class TestContainerConstruction:
         second = get_global_container()
 
         assert_that(first).is_same_as(second)
+
+
+STARTUP_CORRELATION_ID = "startup-known"
+PRE_EXISTING_CORRELATION_ID = "pre-existing"
+
+
+def _startup_correlation_ids(caplog: pytest.LogCaptureFixture) -> Set[str]:
+    bind_correlation_id(PRE_EXISTING_CORRELATION_ID)
+    with patch.object(
+        main_module, "bind_correlation_id", side_effect=lambda: bind_correlation_id(STARTUP_CORRELATION_ID)
+    ):
+        with caplog.at_level(logging.INFO, logger="colors_of_meaning.interface.api.main"):
+            create_app()
+    return {vars(record)["correlation_id"] for record in caplog.records if record.name.endswith("api.main")}
+
+
+class TestCreateAppCorrelation:
+    def test_should_echo_correlation_header_when_app_answers_a_request(self):
+        response = TestClient(create_app()).get("/health/live", headers={CORRELATION_HEADER: "probe-7"})
+
+        assert_that(response.headers[CORRELATION_HEADER]).is_equal_to("probe-7")
+
+    def test_should_tag_startup_records_with_the_id_create_app_binds_when_app_is_created(self, caplog):
+        assert_that(contextvars.Context().run(_startup_correlation_ids, caplog)).is_equal_to({STARTUP_CORRELATION_ID})

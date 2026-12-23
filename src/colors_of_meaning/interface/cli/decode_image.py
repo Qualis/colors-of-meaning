@@ -1,4 +1,3 @@
-import tyro
 import pickle  # nosec B403
 from dataclasses import dataclass
 from typing import List
@@ -20,6 +19,7 @@ from colors_of_meaning.application.use_case.decode_image_to_document_use_case im
     DocumentMatch,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
 @dataclass
@@ -59,4 +59,4 @@ def main(args: DecodeImageArgs) -> None:
 
 
 if __name__ == "__main__":
-    main(tyro.cli(DecodeImageArgs))
+    run_cli(main, DecodeImageArgs)

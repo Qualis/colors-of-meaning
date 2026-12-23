@@ -1,4 +1,6 @@
 import asyncio
+import logging
+from typing import List
 
 import pytest
 from assertpy import assert_that
@@ -43,6 +45,13 @@ def client(app):
 
 def _route_endpoint(controller, path):
     return next(route.endpoint for route in controller.routes if route.path == path)
+
+
+HEALTH_CONTROLLER_LOGGER = "colors_of_meaning.interface.api.controller.health_controller"
+
+
+def _probe_levels(caplog: pytest.LogCaptureFixture) -> List[int]:
+    return [record.levelno for record in caplog.records if record.name == HEALTH_CONTROLLER_LOGGER]
 
 
 class TestHealthController:
@@ -130,3 +139,21 @@ class TestHealthController:
         result = asyncio.run(readiness_handler(Response()))
 
         assert_that(result).is_instance_of(ReadinessResponseDataTransferObject)
+
+
+class TestHealthProbeLogging:
+    def test_should_log_healthy_probe_at_debug_when_liveness_is_healthy(self, client, caplog):
+        with caplog.at_level(logging.DEBUG, logger=HEALTH_CONTROLLER_LOGGER):
+            client.get("/health/live")
+
+        assert_that(_probe_levels(caplog)).is_equal_to([logging.DEBUG])
+
+    def test_should_log_unhealthy_probe_at_warning_when_readiness_is_unhealthy(
+        self, client, mock_health_use_case, caplog
+    ):
+        mock_health_use_case.check_readiness.return_value = HealthResult(HealthStatus.UNHEALTHY)
+
+        with caplog.at_level(logging.DEBUG, logger=HEALTH_CONTROLLER_LOGGER):
+            client.get("/health/ready")
+
+        assert_that(_probe_levels(caplog)).is_equal_to([logging.WARNING])
