@@ -4,7 +4,7 @@ import numpy as np
 import numpy.typing as npt
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class ColoredDocument:
     histogram: npt.NDArray[np.float64]
     color_sequence: Optional[List[int]] = None
@@ -23,6 +23,18 @@ class ColoredDocument:
         if np.any(self.histogram < 0):
             raise ValueError("histogram values must be non-negative")
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ColoredDocument):
+            return NotImplemented
+        return (
+            self.document_id == other.document_id
+            and self.color_sequence == other.color_sequence
+            and np.array_equal(self.histogram, other.histogram)
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.document_id, tuple(self.histogram.tolist())))
+
     @property
     def num_bins(self) -> int:
         return len(self.histogram)
@@ -36,25 +48,6 @@ class ColoredDocument:
             color_sequence=self.color_sequence,
             document_id=self.document_id,
         )
-
-    def compute_variance(self) -> float:
-        if self.color_sequence is None or len(self.color_sequence) == 0:
-            return 0.0
-        return float(np.var(self.color_sequence))
-
-    def compute_autocorrelation(self, lag: int = 1) -> float:
-        if self.color_sequence is None or len(self.color_sequence) <= lag:
-            return 0.0
-
-        sequence = np.array(self.color_sequence, dtype=np.float64)
-        mean = np.mean(sequence)
-        c0 = np.sum((sequence - mean) ** 2) / len(sequence)
-
-        if c0 == 0:
-            return 0.0
-
-        c_lag = np.sum((sequence[:-lag] - mean) * (sequence[lag:] - mean)) / (len(sequence) - lag)
-        return float(c_lag / c0)
 
     @classmethod
     def from_color_sequence(

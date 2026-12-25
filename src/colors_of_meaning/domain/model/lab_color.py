@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from typing import Tuple
 
@@ -25,11 +26,15 @@ class LabColor:
 
     @classmethod
     def from_unclamped(cls, lightness: float, a_axis: float, b_axis: float) -> "LabColor":
+        _require_finite_coordinates((("L", lightness), ("a", a_axis), ("b", b_axis)))
         return cls(
             l=float(max(0.0, min(100.0, lightness))),
             a=float(max(-128.0, min(127.0, a_axis))),
             b=float(max(-128.0, min(127.0, b_axis))),
         )
 
-    def clamp(self) -> "LabColor":
-        return LabColor.from_unclamped(self.l, self.a, self.b)
+
+def _require_finite_coordinates(named_coordinates: Tuple[Tuple[str, float], ...]) -> None:
+    for axis_name, coordinate in named_coordinates:
+        if not math.isfinite(coordinate):
+            raise ValueError(f"{axis_name} must be finite, got {coordinate}")

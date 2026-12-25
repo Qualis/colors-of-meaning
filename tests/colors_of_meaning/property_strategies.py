@@ -1,3 +1,4 @@
+import math
 from typing import List, Tuple
 
 import numpy as np
@@ -8,6 +9,7 @@ from hypothesis.extra.numpy import arrays
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.domain.model.rate_distortion_point import RateDistortionPoint
 from colors_of_meaning.shared.lab_utils import delta_e, rgb_to_lab
 
 MAXIMUM_PALETTE_SIZE = 12
@@ -15,6 +17,9 @@ MAXIMUM_SEQUENCE_LENGTH = 200
 MAXIMUM_SEQUENCE_BINS = 64
 MINIMUM_PALETTE_SEPARATION = 2.0
 EMBEDDING_MAGNITUDE = 1.0e3
+MAXIMUM_FRONTIER_SIZE = 12
+COARSE_FRONTIER_LEVELS = 4
+RATE_DISTORTION_METHODS = ("color_vq", "pq")
 
 eight_bit_channels = st.integers(min_value=0, max_value=255)
 srgb_triples = st.tuples(eight_bit_channels, eight_bit_channels, eight_bit_channels)
@@ -22,6 +27,15 @@ lightnesses = st.floats(min_value=0.0, max_value=100.0)
 opponent_axis_values = st.floats(min_value=-128.0, max_value=127.0)
 lab_colors = st.builds(LabColor, l=lightnesses, a=opponent_axis_values, b=opponent_axis_values)
 finite_coordinates = st.floats(allow_nan=False, allow_infinity=False)
+non_finite_coordinates = st.sampled_from((math.nan, math.inf, -math.inf))
+coarse_frontier_values = st.integers(min_value=0, max_value=COARSE_FRONTIER_LEVELS).map(float)
+rate_distortion_points = st.builds(
+    RateDistortionPoint,
+    method=st.sampled_from(RATE_DISTORTION_METHODS),
+    bits_per_token=coarse_frontier_values,
+    reconstruction_error=coarse_frontier_values,
+)
+rate_distortion_point_lists = st.lists(rate_distortion_points, max_size=MAXIMUM_FRONTIER_SIZE)
 bin_masses = st.floats(min_value=0.0, max_value=1.0, allow_subnormal=False)
 palettes = st.lists(lab_colors, min_size=1, max_size=MAXIMUM_PALETTE_SIZE)
 embedding_values = st.floats(
@@ -68,6 +82,13 @@ def color_sequences(draw: st.DrawFn) -> Tuple[int, List[int]]:
     bins = st.integers(min_value=0, max_value=num_bins - 1)
     sequence = draw(st.lists(bins, min_size=1, max_size=MAXIMUM_SEQUENCE_LENGTH))
     return num_bins, sequence
+
+
+@st.composite
+def coordinate_triples_with_a_non_finite_component(draw: st.DrawFn) -> Tuple[float, float, float]:
+    coordinates = [draw(finite_coordinates), draw(finite_coordinates), draw(finite_coordinates)]
+    coordinates[draw(st.integers(min_value=0, max_value=2))] = draw(non_finite_coordinates)
+    return coordinates[0], coordinates[1], coordinates[2]
 
 
 def _well_separated(colors: List[LabColor]) -> List[LabColor]:
