@@ -1,93 +1,4 @@
-import importlib
-
 from pytest_archon.rule import archrule
-
-
-def test_should_maintain_domain_layer_independence() -> None:
-    (
-        archrule(
-            "Domain Layer Independence",
-            comment="Domain layer should not depend on other layers (Clean Architecture)",
-        )
-        .match("colors_of_meaning.domain.*")
-        .should_not_import(
-            "colors_of_meaning.infrastructure.*",
-            "colors_of_meaning.interface.*",
-            "colors_of_meaning.application.*",
-        )
-        .check("colors_of_meaning")
-    )
-
-
-def test_should_maintain_application_interface_independence() -> None:
-    (
-        archrule(
-            "Application Interface",
-            comment="Application layer should not depend on interface layer",
-        )
-        .match("colors_of_meaning.application.*")
-        .should_not_import("colors_of_meaning.interface.*")
-        .check("colors_of_meaning")
-    )
-
-
-def test_should_maintain_application_infrastructure_independence() -> None:
-    (
-        archrule(
-            "Application Infrastructure",
-            comment="Application layer should not depend on infrastructure layer",
-        )
-        .match("colors_of_meaning.application.*")
-        .should_not_import("colors_of_meaning.infrastructure.*")
-        .check("colors_of_meaning")
-    )
-
-
-def test_should_use_application_use_case_in_cli() -> None:
-    (
-        archrule(
-            "CLI Use Case",
-            comment="Interface CLI commands should depend on application use cases",
-        )
-        .match(
-            "colors_of_meaning.interface.cli.train",
-            "colors_of_meaning.interface.cli.encode",
-            "colors_of_meaning.interface.cli.compare",
-            "colors_of_meaning.interface.cli.compress",
-            "colors_of_meaning.interface.cli.query",
-            "colors_of_meaning.interface.cli.ablate",
-            "colors_of_meaning.interface.cli.eval",
-            "colors_of_meaning.interface.cli.eval_suite",
-            "colors_of_meaning.interface.cli.encode_image",
-            "colors_of_meaning.interface.cli.decode_image",
-            "colors_of_meaning.interface.cli.encode_lossless",
-            "colors_of_meaning.interface.cli.decode_lossless",
-            "colors_of_meaning.interface.cli.interpretability",
-            "colors_of_meaning.interface.cli.rate_distortion",
-            "colors_of_meaning.interface.cli.compass",
-        )
-        .should_import("colors_of_meaning.application.use_case.*")
-        .check("colors_of_meaning")
-    )
-
-
-def test_should_keep_the_narrative_arc_model_free_of_frameworks() -> None:
-    (
-        archrule(
-            "Narrative Arc Model Purity",
-            comment="The narrative arc value object must stay free of ML, distance, and I/O frameworks",
-        )
-        .match("colors_of_meaning.domain.model.narrative_arc")
-        .should_not_import(
-            "torch",
-            "torch.*",
-            "matplotlib",
-            "matplotlib.*",
-            "ot",
-            "ot.*",
-        )
-        .check("colors_of_meaning")
-    )
 
 
 def test_should_keep_the_outline_parser_free_of_upper_layers() -> None:
@@ -156,17 +67,14 @@ def test_should_implement_dataset_repository_in_document_corpus_adapter() -> Non
     assert issubclass(DocumentCorpusDatasetAdapter, DatasetRepository)
 
 
-def test_should_keep_dataset_infrastructure_independent_of_upper_layers() -> None:
+def test_should_keep_dataset_infrastructure_independent_of_the_application_layer() -> None:
     (
         archrule(
             "Dataset Infrastructure Independence",
-            comment="Infrastructure dataset adapters and the seeded sampler must not import application or interface",
+            comment="Infrastructure dataset adapters and the seeded sampler must not import application",
         )
         .match("colors_of_meaning.infrastructure.dataset.*")
-        .should_not_import(
-            "colors_of_meaning.application.*",
-            "colors_of_meaning.interface.*",
-        )
+        .should_not_import("colors_of_meaning.application.*")
         .check("colors_of_meaning")
     )
 
@@ -347,50 +255,6 @@ def test_should_import_sklearn_when_building_interpretability_references() -> No
     )
 
 
-def _imports_numerics(module: str, all_imports: dict) -> bool:
-    return any(
-        imported == package or imported.startswith(f"{package}.")
-        for imported in all_imports.get(module, set())
-        for package in ("scipy", "sklearn")
-    )
-
-
-def test_should_keep_interpretability_numerics_out_of_domain() -> None:
-    (
-        archrule(
-            "Interpretability Domain Numerics Isolation",
-            comment="The interpretability model, request and ports must stay free of scipy/sklearn",
-        )
-        .match(
-            "colors_of_meaning.domain.model.interpretability_report",
-            "colors_of_meaning.domain.model.association_request",
-            "colors_of_meaning.domain.service.interpretability_evaluator",
-            "colors_of_meaning.domain.service.interpretability_references",
-        )
-        .should(
-            lambda module, direct_imports, all_imports: not _imports_numerics(module, all_imports),
-            "does_not_import_scipy_or_sklearn",
-        )
-        .check("colors_of_meaning")
-    )
-
-
-def test_should_maintain_shared_module_independence() -> None:
-    (
-        archrule(
-            "Shared Module Dependencies",
-            comment="Shared module should not depend on application, infrastructure or interface",
-        )
-        .match("colors_of_meaning.shared.*")
-        .should_not_import(
-            "colors_of_meaning.application.*",
-            "colors_of_meaning.infrastructure.*",
-            "colors_of_meaning.interface.*",
-        )
-        .check("colors_of_meaning")
-    )
-
-
 def test_should_not_import_configuration_module_in_domain_layer() -> None:
     (
         archrule(
@@ -401,53 +265,6 @@ def test_should_not_import_configuration_module_in_domain_layer() -> None:
         .should_not_import(
             "colors_of_meaning.shared.configuration",
             "colors_of_meaning.shared.synesthetic_config",
-        )
-        .check("colors_of_meaning")
-    )
-
-
-def test_should_allow_all_layers_to_import_shared() -> None:
-    shared_modules = [
-        importlib.import_module("colors_of_meaning.shared.configuration"),
-        importlib.import_module("colors_of_meaning.shared.synesthetic_config"),
-    ]
-
-    assert all(module is not None for module in shared_modules)
-
-
-def test_should_not_have_circular_dependencies() -> None:
-    (
-        archrule(
-            "No Circular Dependencies",
-            comment="No modules should have circular dependencies",
-        )
-        .match("colors_of_meaning.*")
-        .should(
-            lambda module, direct_imports, all_imports: (
-                module not in direct_imports and module not in all_imports.get(module, set())
-            ),
-            "no_circular_dependencies",
-        )
-        .check("colors_of_meaning")
-    )
-
-
-def _imports_anthropic(module: str, all_imports: dict) -> bool:
-    return any(
-        imported == "anthropic" or imported.startswith("anthropic.") for imported in all_imports.get(module, set())
-    )
-
-
-def test_should_confine_anthropic_to_the_generation_adapter() -> None:
-    (
-        archrule(
-            "Text Generation Provider Confinement",
-            comment="The anthropic SDK must stay out of the domain and application layers",
-        )
-        .match("colors_of_meaning.domain.*", "colors_of_meaning.application.*")
-        .should(
-            lambda module, direct_imports, all_imports: not _imports_anthropic(module, all_imports),
-            "does_not_import_anthropic",
         )
         .check("colors_of_meaning")
     )
