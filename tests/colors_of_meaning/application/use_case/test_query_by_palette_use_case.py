@@ -51,6 +51,26 @@ MATCH_CORPUS = [
     ColoredDocument(histogram=np.array([0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), document_id="bins_0_and_1"),
     ColoredDocument(histogram=np.full(8, 0.125), document_id="uniform"),
 ]
+SMALLEST_SUBNORMAL_WEIGHT = math.ulp(0.0)
+BIN_1_SHARES_BY_DOCUMENT = {
+    "bin_1_share_1": 1.0,
+    "bin_1_share_0.125": 0.125,
+    "bin_1_share_0.75": 0.75,
+    "bin_1_share_0": 0.0,
+    "bin_1_share_0.5": 0.5,
+    "bin_1_share_0.25": 0.25,
+}
+SIX_DOCUMENT_CORPUS = [
+    ColoredDocument(histogram=np.array([1.0 - share, share, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), document_id=document_id)
+    for document_id, share in BIN_1_SHARES_BY_DOCUMENT.items()
+]
+FIVE_NEAREST_TO_BIN_0 = [
+    ("bin_1_share_0", 0.0),
+    ("bin_1_share_0.125", 0.25),
+    ("bin_1_share_0.25", 0.5),
+    ("bin_1_share_0.5", 1.0),
+    ("bin_1_share_0.75", 1.5),
+]
 
 
 def _query_histogram(palette: Palette, codebook: ColorCodebook = EIGHT_COLOUR_GRID) -> List[float]:
@@ -64,11 +84,14 @@ def _l1_distance(first: ColoredDocument, second: ColoredDocument) -> float:
     return float(np.abs(first.histogram - second.histogram).sum())
 
 
-def _matches(palette: Palette) -> List[Tuple[str, float]]:
+def _l1_query_use_case() -> QueryByPaletteUseCase:
     distance_calculator = create_autospec(DistanceCalculator, instance=True)
     distance_calculator.compute_distance.side_effect = _l1_distance
-    use_case = QueryByPaletteUseCase(CompareDocumentsUseCase(distance_calculator), EIGHT_COLOUR_GRID)
-    return use_case.execute(palette=palette, corpus_docs=MATCH_CORPUS, k=len(MATCH_CORPUS))
+    return QueryByPaletteUseCase(CompareDocumentsUseCase(distance_calculator), EIGHT_COLOUR_GRID)
+
+
+def _matches(palette: Palette) -> List[Tuple[str, float]]:
+    return _l1_query_use_case().execute(palette=palette, corpus_docs=MATCH_CORPUS, k=len(MATCH_CORPUS))
 
 
 def _bin_weight(codebook: ColorCodebook, palette: Palette, bin_index: int) -> float:
@@ -145,12 +168,37 @@ class TestQueryByPaletteUseCase:
 
         assert query_doc.document_id == "palette_query"
 
+    def test_should_return_the_five_nearest_matches_when_k_is_not_given(self) -> None:
+        matches = _l1_query_use_case().execute(palette=[(BIN_0_COLOUR, 1.0)], corpus_docs=SIX_DOCUMENT_CORPUS)
+
+        assert matches == FIVE_NEAREST_TO_BIN_0
+
 
 class TestPaletteWeights:
     def test_should_put_each_bins_share_of_the_weight_in_that_bin_when_palette_is_weighted(self) -> None:
         histogram = _query_histogram([(BIN_0_COLOUR, 3.0), (BIN_1_COLOUR, 1.0)])
 
         assert histogram == [0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+    @pytest.mark.parametrize(
+        ("palette", "expected"),
+        [
+            pytest.param(
+                [(BIN_2_COLOUR, SMALLEST_SUBNORMAL_WEIGHT)],
+                [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                id="lone-smallest-weight",
+            ),
+            pytest.param(
+                [(BIN_0_COLOUR, SMALLEST_SUBNORMAL_WEIGHT), (BIN_1_COLOUR, 3 * SMALLEST_SUBNORMAL_WEIGHT)],
+                [0.25, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                id="one-to-three",
+            ),
+        ],
+    )
+    def test_should_give_each_bin_its_share_of_the_total_weight_when_weights_are_subnormal(
+        self, palette: Palette, expected: List[float]
+    ) -> None:
+        assert _query_histogram(palette) == expected
 
     @pytest.mark.parametrize(
         "palette",

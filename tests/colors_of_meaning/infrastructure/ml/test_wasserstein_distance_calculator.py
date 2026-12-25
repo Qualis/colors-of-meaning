@@ -41,6 +41,10 @@ FLOAT64_EPSILON = float(np.finfo(np.float64).eps)
 LAB_BOX_DIAGONAL = math.dist((0.0, -128.0, -128.0), (100.0, 127.0, 127.0))
 SWAPPED_TRANSPORT_PRECISION = 2 * SCATTERED_PALETTE_SIZE * LAB_BOX_DIAGONAL * FLOAT64_EPSILON
 EXPANDED_GROUND_COST_PRECISION = 1e-5
+SUB_UNIT_SINKHORN_REGULARISATION = 0.5
+POT_SINKHORN_STOP_THRESHOLD = 1e-9
+SUB_UNIT_SINKHORN_PRECISION = 2 * POT_SINKHORN_STOP_THRESHOLD * LAB_BOX_DIAGONAL
+KERNEL_UNDERFLOW_REGULARISATION = 0.1
 LOGGED_CORRELATION_ID = "wasserstein-construction"
 EXTREME_CORNER_CODEBOOK = ColorCodebook(
     colors=[
@@ -56,6 +60,12 @@ SHRUNK_NEAR_COINCIDENT_CODEBOOK = ColorCodebook(
 )
 DUPLICATED_COLOUR_CODEBOOK = ColorCodebook(
     colors=[LabColor(l=90.67747021056464, a=123.91954995893457, b=-116.04921389661116)] * 2,
+    num_bins=2,
+)
+SINGLE_PRECISION_NEAR_COINCIDENT_CODEBOOK = ColorCodebook(
+    colors=[
+        LabColor(*np.array(color.to_tuple(), dtype=np.float32)) for color in SHRUNK_NEAR_COINCIDENT_CODEBOOK.colors
+    ],
     num_bins=2,
 )
 
@@ -111,11 +121,13 @@ def _full_palette_transport(full_cost: np.ndarray, source: ColoredDocument, targ
     return float(ot.emd2(source.histogram, target.histogram, full_cost))
 
 
-def _full_support_sinkhorn(codebook: ColorCodebook, source: ColoredDocument, target: ColoredDocument) -> float:
+def _full_support_sinkhorn(
+    codebook: ColorCodebook, source: ColoredDocument, target: ColoredDocument, regularisation: float
+) -> float:
     full_cost = _full_palette_cost(codebook)
     with np.errstate(divide="ignore"):
         regularised_distance = ot.sinkhorn2(
-            source.histogram, target.histogram, full_cost, CONVERGED_SINKHORN_REGULARISATION, method="sinkhorn_log"
+            source.histogram, target.histogram, full_cost, regularisation, method="sinkhorn_log"
         )
     return float(regularised_distance)
 
@@ -276,7 +288,53 @@ class TestWassersteinDistanceCalculator:
 
         distance = calculator.compute_distance(source, target)
 
-        assert distance == pytest.approx(_full_support_sinkhorn(codebook, source, target), abs=EQUIVALENCE_TOLERANCE)
+        assert distance == pytest.approx(
+            _full_support_sinkhorn(codebook, source, target, CONVERGED_SINKHORN_REGULARISATION),
+            abs=EQUIVALENCE_TOLERANCE,
+        )
+
+    def test_should_match_full_support_sinkhorn_when_regularisation_is_below_one(self) -> None:
+        codebook = _three_color_codebook()
+        calculator = WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=SUB_UNIT_SINKHORN_REGULARISATION)
+        source = _document([0.5, 0.5, 0.0])
+        target = _document([0.0, 0.3, 0.7])
+
+        distance = calculator.compute_distance(source, target)
+
+        assert distance == pytest.approx(
+            _full_support_sinkhorn(codebook, source, target, SUB_UNIT_SINKHORN_REGULARISATION),
+            abs=SUB_UNIT_SINKHORN_PRECISION,
+        )
+
+    def test_should_equal_the_colour_difference_when_the_entropic_kernel_underflows(self) -> None:
+        codebook = _three_color_codebook()
+        calculator = WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=KERNEL_UNDERFLOW_REGULARISATION)
+
+        distance = calculator.compute_distance(
+            _single_colour_document(0, codebook), _single_colour_document(2, codebook)
+        )
+
+        assert distance == pytest.approx(PERCEPTUALLY_DISTANT_DELTA_E, abs=EXPANDED_GROUND_COST_PRECISION)
+
+    def test_should_equal_the_colour_difference_when_palette_coordinates_are_single_precision(self) -> None:
+        codebook = SINGLE_PRECISION_NEAR_COINCIDENT_CODEBOOK
+        calculator = WassersteinDistanceCalculator(codebook)
+
+        distance = calculator.compute_distance(
+            _single_colour_document(0, codebook), _single_colour_document(1, codebook)
+        )
+
+        assert distance == pytest.approx(
+            _lab_distance(codebook.colors[0], codebook.colors[1]), abs=EXPANDED_GROUND_COST_PRECISION
+        )
+
+    def test_should_log_the_sinkhorn_transport_strategy_when_regularised(self) -> None:
+        with patch.object(wasserstein_module, "logger") as mock_logger:
+            WassersteinDistanceCalculator(
+                codebook=_three_color_codebook(), sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION
+            )
+
+        assert mock_logger.info.call_args.kwargs["extra"].get("transport_strategy") == "sinkhorn"
 
     def test_should_log_the_calculator_configuration_once_when_constructed(self) -> None:
         with patch.object(wasserstein_module, "logger") as mock_logger, correlation_id_scope(LOGGED_CORRELATION_ID):

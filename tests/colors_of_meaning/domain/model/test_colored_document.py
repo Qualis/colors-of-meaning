@@ -11,6 +11,9 @@ from tests.colors_of_meaning.property_strategies import color_sequences
 
 NORMALIZATION_TOLERANCE = 1e-12
 SLIGHTLY_HEAVY_TOTAL = 1.0000008
+ABSOLUTE_SUM_TOLERANCE = 1e-6
+NUMPY_DEFAULT_RELATIVE_TOLERANCE = 1e-5
+NORMALIZED_SUM_TOLERANCE = ABSOLUTE_SUM_TOLERANCE + NUMPY_DEFAULT_RELATIVE_TOLERANCE
 
 
 def _document(
@@ -40,6 +43,17 @@ class TestColoredDocument:
         with pytest.raises(ValueError, match="histogram must be normalized"):
             ColoredDocument(histogram=histogram)
 
+    def test_should_keep_the_histogram_when_its_sum_is_off_by_just_under_the_normalized_sum_tolerance(self) -> None:
+        histogram = np.array([0.5, 0.5 + 0.95 * NORMALIZED_SUM_TOLERANCE], dtype=np.float64)
+
+        np.testing.assert_array_equal(ColoredDocument(histogram=histogram).histogram, histogram)
+
+    def test_should_raise_error_when_histogram_sum_is_off_by_just_over_the_normalized_sum_tolerance(self) -> None:
+        histogram = np.array([0.5, 0.5 + 1.05 * NORMALIZED_SUM_TOLERANCE], dtype=np.float64)
+
+        with pytest.raises(ValueError, match="histogram must be normalized"):
+            ColoredDocument(histogram=histogram)
+
     def test_should_raise_error_when_histogram_has_negative_values(self) -> None:
         histogram = np.array([0.5, -0.3, 0.8], dtype=np.float64)
         histogram = histogram / histogram.sum()
@@ -51,6 +65,11 @@ class TestColoredDocument:
         doc = ColoredDocument.from_color_sequence([0, 1, 1, 2, 0], num_bins=3)
 
         np.testing.assert_allclose(doc.histogram, [2.0 / 5.0, 2.0 / 5.0, 1.0 / 5.0])
+
+    def test_should_leave_unused_bins_at_positive_zero_when_created_from_a_color_sequence(self) -> None:
+        document = ColoredDocument.from_color_sequence([2, 2, 0], num_bins=4)
+
+        assert not np.signbit(document.histogram).any()
 
     def test_should_divide_each_bin_by_the_total_when_normalizing_a_histogram(self) -> None:
         histogram = np.array([0.2, 0.3, 0.5000008], dtype=np.float64)
@@ -94,6 +113,10 @@ class TestColoredDocument:
     def test_should_raise_error_when_color_bin_is_negative(self) -> None:
         with pytest.raises(ValueError, match=r"color_bin -1 out of range \[0, 3\)"):
             ColoredDocument.from_color_sequence([-1, 0], num_bins=3)
+
+    def test_should_raise_error_when_color_bin_equals_num_bins(self) -> None:
+        with pytest.raises(ValueError, match=r"color_bin 3 out of range \[0, 3\)"):
+            ColoredDocument.from_color_sequence([0, 3], num_bins=3)
 
     def test_should_create_from_color_sequence_with_document_id(self) -> None:
         color_sequence = [0, 1, 1]
@@ -148,6 +171,9 @@ class TestColoredDocumentEquality:
 
     def test_should_hash_equal_when_the_histograms_differ_only_in_the_sign_of_a_zero(self) -> None:
         assert_that(hash(_document(histogram=(-0.0, 1.0)))).is_equal_to(hash(_document(histogram=(0.0, 1.0))))
+
+    def test_should_hash_differently_when_the_histograms_differ(self) -> None:
+        assert_that(hash(_document(histogram=(0.5, 0.5)))).is_not_equal_to(hash(_document()))
 
     def test_should_keep_one_entry_when_equal_documents_are_put_in_a_set(self) -> None:
         assert_that({_document(), _document()}).is_length(1)

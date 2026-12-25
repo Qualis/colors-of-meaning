@@ -220,13 +220,80 @@ class TestSklearnMetricsCalculator:
 
         assert result.macro_f1 == pytest.approx(3.0 / 7.0, abs=1e-12)
 
-    def test_should_handle_zero_division_in_macro_f1(self, calculator: SklearnMetricsCalculator) -> None:
+    def test_should_score_zero_macro_f1_when_no_prediction_is_correct(
+        self, calculator: SklearnMetricsCalculator
+    ) -> None:
         y_true = [0, 0, 0]
         y_pred = [1, 1, 1]
 
         result = calculator.calculate_classification_metrics(y_true, y_pred)
 
-        assert result.macro_f1 >= 0.0
+        assert result.macro_f1 == 0.0
+
+    def test_should_leave_recall_and_mrr_empty_when_classification_metrics_are_calculated(
+        self, calculator: SklearnMetricsCalculator
+    ) -> None:
+        result = calculator.calculate_classification_metrics([0, 1, 2], [0, 1, 2])
+
+        assert (result.recall_at_k, result.mrr) == ({}, 0.0)
+
+    def test_should_return_the_share_of_relevant_labels_retrieved_when_several_labels_are_relevant(
+        self, calculator: SklearnMetricsCalculator
+    ) -> None:
+        recall = calculator.compute_recall_at_k([1, 2], [1, 3])
+
+        assert recall == 0.5
+
+    def test_should_report_zero_recall_at_every_k_when_there_are_no_queries(
+        self, calculator: SklearnMetricsCalculator
+    ) -> None:
+        result = calculator.calculate_retrieval_metrics([], [], [1, 5])
+
+        assert result.recall_at_k == {1: 0.0, 5: 0.0}
+
+    def test_should_report_zero_mrr_when_there_are_no_queries(self, calculator: SklearnMetricsCalculator) -> None:
+        result = calculator.calculate_retrieval_metrics([], [], [1])
+
+        assert result.mrr == 0.0
+
+    def test_should_leave_accuracy_and_macro_f1_at_zero_when_retrieval_metrics_are_calculated(
+        self, calculator: SklearnMetricsCalculator
+    ) -> None:
+        queries, search_results = _queries_and_results(PERFECT_RANKING_CASES)
+
+        result = calculator.calculate_retrieval_metrics(queries, search_results, [1])
+
+        assert (result.accuracy, result.macro_f1) == (0.0, 0.0)
+
+    def test_should_include_bits_per_token_in_retrieval_metrics_when_provided(
+        self, calculator: SklearnMetricsCalculator
+    ) -> None:
+        queries, search_results = _queries_and_results(PERFECT_RANKING_CASES)
+
+        result = calculator.calculate_retrieval_metrics(queries, search_results, [1], bits_per_token=12.0)
+
+        assert result.bits_per_token == 12.0
+
+    def test_should_raise_value_error_when_retrieval_metrics_are_given_a_query_without_results(
+        self, calculator: SklearnMetricsCalculator
+    ) -> None:
+        queries = [_labelled(0), _labelled(1)]
+        search_results = [[(_labelled(0), 0.1), (_labelled(1), 0.2)]]
+
+        with pytest.raises(ValueError, match=r"zip\(\)"):
+            calculator.calculate_retrieval_metrics(queries, search_results, [1])
+
+    def test_should_raise_value_error_when_ndcg_is_given_results_without_a_query(
+        self, calculator: SklearnMetricsCalculator
+    ) -> None:
+        queries = [_labelled(0)]
+        search_results = [
+            [(_labelled(0), 0.1), (_labelled(1), 0.2)],
+            [(_labelled(1), 0.1), (_labelled(0), 0.2)],
+        ]
+
+        with pytest.raises(ValueError, match=r"zip\(\)"):
+            calculator.calculate_ndcg_at_k(queries, search_results, [2])
 
     def test_should_compute_perfect_ndcg_when_relevant_is_ranked_first(
         self, calculator: SklearnMetricsCalculator

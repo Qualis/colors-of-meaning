@@ -11,6 +11,7 @@ from colors_of_meaning.infrastructure.ml.pq_compression_baseline import (
     PQCompressionBaseline,
 )
 from colors_of_meaning.domain.service.compression_baseline import CompressedResult
+from colors_of_meaning.shared.synesthetic_config import TrainingConfig
 from tests.colors_of_meaning.property_strategies import (
     PQ_MAXIMUM_ALIGNED_SUBSPACES,
     aligned_product_quantization_cases,
@@ -18,14 +19,21 @@ from tests.colors_of_meaning.property_strategies import (
 )
 
 FLOAT64_EPSILON = float(np.finfo(np.float64).eps)
+FLOAT32_EPSILON = float(np.finfo(np.float32).eps)
 DUPLICATED_ERROR_RELATIVE_TOLERANCE = 2 * (PQ_MAXIMUM_ALIGNED_SUBSPACES + 1) * FLOAT64_EPSILON
 SMALLEST_ROWS_EXAMPLE = np.arange(1.0, 6.0, dtype=np.float32).reshape(5, 1)
+BELOW_FLOAT32_RESOLUTION = 2.0**-30
+TWO_ROW_PATTERNS = np.array([[1.0, 2.0, 3.0, 4.0], [3.0, 1.0, 4.0, 2.0]], dtype=np.float32)
 
 PQCase = Tuple[np.ndarray, int, int]
 
 
 def _standard_normal_embeddings(seed: int, rows: int, dimensions: int) -> np.ndarray:
     return np.random.default_rng(seed).standard_normal((rows, dimensions)).astype(np.float32)
+
+
+def _alternating_two_row_patterns(rows: int) -> np.ndarray:
+    return TWO_ROW_PATTERNS[np.arange(rows) % len(TWO_ROW_PATTERNS)]
 
 
 def _only_last_two_columns_varying(rows: int, dimensions: int) -> np.ndarray:
@@ -81,6 +89,35 @@ class TestPQCompressionBaseline:
         baseline = PQCompressionBaseline(num_subspaces=48, num_centroids=256)
 
         assert baseline.name() == "pq_m48_k256"
+
+    def test_should_use_48_subspaces_of_256_centroids_when_built_with_defaults(self) -> None:
+        baseline = PQCompressionBaseline()
+
+        assert baseline.name() == "pq_m48_k256"
+
+    def test_should_score_with_the_default_training_seed_when_no_seed_is_given(self) -> None:
+        embeddings = _standard_normal_embeddings(seed=11, rows=20, dimensions=16)
+        seeded = PQCompressionBaseline(num_subspaces=4, num_centroids=8, seed=TrainingConfig().seed)
+
+        result = _compress_on_one_thread(PQCompressionBaseline(num_subspaces=4, num_centroids=8), embeddings)
+
+        assert result == _compress_on_one_thread(seeded, embeddings)
+
+    def test_should_reconstruct_held_out_rows_up_to_float32_rounding_when_they_repeat_training_rows(self) -> None:
+        baseline = PQCompressionBaseline(num_subspaces=2, num_centroids=2)
+
+        result = _compress_on_one_thread(baseline, _alternating_two_row_patterns(rows=10))
+
+        assert result.reconstruction_error == pytest.approx(0.0, abs=FLOAT32_EPSILON)
+
+    def test_should_score_float64_embeddings_as_their_float32_storage_when_compressing(self) -> None:
+        stored = _standard_normal_embeddings(seed=12, rows=20, dimensions=16)
+        finer_than_storage = stored.astype(np.float64) * (1.0 + BELOW_FLOAT32_RESOLUTION)
+        baseline = PQCompressionBaseline(num_subspaces=4, num_centroids=8)
+
+        result = _compress_on_one_thread(baseline, finer_than_storage)
+
+        assert result == _compress_on_one_thread(baseline, stored)
 
     def test_should_compress_when_five_rows_leave_a_one_row_holdout(self) -> None:
         baseline = PQCompressionBaseline(num_subspaces=2, num_centroids=4)

@@ -7,7 +7,10 @@ import pytest
 from hypothesis import assume, example, given
 from scipy.spatial.distance import jensenshannon  # type: ignore
 
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import JensenShannonDistanceCalculator
+from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
+    JensenShannonDistanceCalculator,
+    _smoothed_support_values,
+)
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from tests.colors_of_meaning.property_strategies import (
     colored_document_batches,
@@ -33,6 +36,11 @@ ONE_ULP_LIGHTER_BIN_MASS = 0.06268364348677766
 SHARED_NEAR_IDENTICAL_TAIL = [0.059745347698334964] + [NEAR_IDENTICAL_BIN_MASS] * (PROPERTY_BINS - 2)
 ONE_ULP_APART_FIRST = ColoredDocument(histogram=np.array([NEAR_IDENTICAL_BIN_MASS, *SHARED_NEAR_IDENTICAL_TAIL]))
 ONE_ULP_APART_SECOND = ColoredDocument(histogram=np.array([ONE_ULP_LIGHTER_BIN_MASS, *SHARED_NEAR_IDENTICAL_TAIL]))
+COLORED_DOCUMENT_ABSOLUTE_SUM_TOLERANCE = 1e-6
+MASS_OFFSET = 0.95 * COLORED_DOCUMENT_ABSOLUTE_SUM_TOLERANCE
+LIGHT_MASS = 1.0 - MASS_OFFSET
+HEAVY_MASS = 1.0 + MASS_OFFSET
+HALF_MASS_SMOOTHING_EPSILON = 0.5 / PROPERTY_BINS
 
 
 def _documents(histograms) -> List[ColoredDocument]:
@@ -55,6 +63,16 @@ def _one_hot(bin_index: int, num_bins: int = 8) -> np.ndarray:
 
 FIRST_COLOUR_ONLY = ColoredDocument(histogram=_one_hot(0, PROPERTY_BINS))
 SECOND_COLOUR_ONLY = ColoredDocument(histogram=_one_hot(1, PROPERTY_BINS))
+
+
+def _evenly_spread(first_bin: int, stop_bin: int) -> ColoredDocument:
+    histogram = np.zeros(PROPERTY_BINS, dtype=np.float64)
+    histogram[first_bin:stop_bin] = 1.0 / (stop_bin - first_bin)
+    return ColoredDocument(histogram=histogram)
+
+
+EARLY_COLOURS = _evenly_spread(0, 6)
+LATE_COLOURS = _evenly_spread(3, 9)
 
 
 def _normalised_rows(seed: int, count: int, num_bins: int = 8, density: float = 1.0) -> np.ndarray:
@@ -94,12 +112,15 @@ def _scipy_distance_of_smoothed_histograms(
 
 
 def _largest_squared_gap_between_batch_and_pairs(
-    queries: List[ColoredDocument], references: List[ColoredDocument]
+    calculator: JensenShannonDistanceCalculator, queries: List[ColoredDocument], references: List[ColoredDocument]
 ) -> float:
-    calculator = JensenShannonDistanceCalculator()
     batched = calculator.compute_distance_matrix(queries, references)
     pairwise = _per_pair_matrix(calculator, queries, references)
     return float(np.max(np.abs(np.square(batched) - np.square(pairwise))))
+
+
+def _with_mass(documents: List[ColoredDocument], mass: float) -> List[ColoredDocument]:
+    return [ColoredDocument(histogram=document.histogram * mass) for document in documents]
 
 
 class TestJensenShannonDistanceCalculator:
@@ -297,6 +318,18 @@ class TestComputeDistanceMatrix:
         assert matrix[0, 0] == pytest.approx(DEFAULT_SMOOTHED_DISJOINT_DISTANCE, abs=TEN_DECIMAL_REFERENCE_TOLERANCE)
 
 
+class TestSmoothedSupportValues:
+    def test_should_raise_value_error_when_smoothed_support_values_are_given_fewer_supports_than_histograms(
+        self,
+    ) -> None:
+        histograms = [_one_hot(0), _one_hot(1)]
+        supports = [np.array([0], dtype=np.int64)]
+        totals = np.ones(2, dtype=np.float64)
+
+        with pytest.raises(ValueError, match=r"zip\(\)"):
+            _smoothed_support_values(histograms, supports, totals, 0.0)
+
+
 @pytest.mark.benchmark
 class TestBatchedDistanceBenchmark:
     def test_should_beat_the_per_pair_baseline_by_a_wide_margin_on_one_hot_documents(self) -> None:
@@ -357,7 +390,25 @@ class TestJensenShannonDistanceProperties:
     def test_should_match_the_pairwise_distances_when_documents_are_compared_in_a_batch(
         self, queries: List[ColoredDocument], references: List[ColoredDocument]
     ) -> None:
-        assert _largest_squared_gap_between_batch_and_pairs(queries, references) <= 2 * DIVERGENCE_ROUNDING_BOUND
+        gap = _largest_squared_gap_between_batch_and_pairs(JensenShannonDistanceCalculator(), queries, references)
+
+        assert gap <= 2 * DIVERGENCE_ROUNDING_BOUND
+
+    @given(
+        colored_document_batches(PROPERTY_BINS, MAXIMUM_PROPERTY_BATCH),
+        colored_document_batches(PROPERTY_BINS, MAXIMUM_PROPERTY_BATCH),
+    )
+    @example(queries=[EARLY_COLOURS], references=[LATE_COLOURS])
+    @example(queries=[EARLY_COLOURS], references=[EARLY_COLOURS])
+    def test_should_match_the_pairwise_distances_when_heavily_smoothed_documents_carry_different_mass(
+        self, queries: List[ColoredDocument], references: List[ColoredDocument]
+    ) -> None:
+        calculator = JensenShannonDistanceCalculator(smoothing_epsilon=HALF_MASS_SMOOTHING_EPSILON)
+        light_queries, heavy_references = _with_mass(queries, LIGHT_MASS), _with_mass(references, HEAVY_MASS)
+
+        gap = _largest_squared_gap_between_batch_and_pairs(calculator, light_queries, heavy_references)
+
+        assert gap <= 2 * DIVERGENCE_ROUNDING_BOUND
 
     @given(colored_documents(PROPERTY_BINS), colored_documents(PROPERTY_BINS), histogram_smoothing_epsilons)
     @example(first=FIRST_COLOUR_ONLY, second=SECOND_COLOUR_ONLY, smoothing_epsilon=0.0)

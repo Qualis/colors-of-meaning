@@ -98,6 +98,12 @@ class TestColorCodebook:
 
         assert codebook.quantize_batch([]).shape == (0,)
 
+    def test_should_return_indices_that_select_no_palette_colours_when_quantizing_no_colors(self) -> None:
+        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
+        palette = np.array([color.to_tuple() for color in codebook.colors], dtype=np.float64)
+
+        assert palette[codebook.quantize_batch([])].shape == (0, 3)
+
     def test_should_match_first_minimum_when_batch_distances_tie(self) -> None:
         colors = [LabColor(l=40.0, a=0.0, b=0.0), LabColor(l=60.0, a=0.0, b=0.0)]
         codebook = ColorCodebook(colors=colors, num_bins=2)
@@ -138,11 +144,20 @@ class TestColorCodebook:
         with pytest.raises(ValueError, match="bin_index must be in"):
             codebook.get_color(-1)
 
+    def test_should_raise_error_when_bin_index_equals_num_bins(self) -> None:
+        codebook = ColorCodebook(colors=[LabColor(l=0.0, a=0.0, b=0.0), LabColor(l=50.0, a=0.0, b=0.0)], num_bins=2)
+
+        with pytest.raises(ValueError, match=r"bin_index must be in \[0, 2\), got 2"):
+            codebook.get_color(2)
+
     def test_should_create_uniform_grid_codebook(self) -> None:
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=16)
 
         assert codebook.num_bins == 4096
         assert len(codebook.colors) == 4096
+
+    def test_should_build_the_4096_colour_grid_when_no_bins_per_dimension_is_given(self) -> None:
+        assert_that(ColorCodebook.create_uniform_grid().num_bins).is_equal_to(4096)
 
     @pytest.mark.parametrize("bin_index, expected_lab", PRODUCTION_GRID_COLOURS)
     def test_should_place_the_grid_colour_at_its_evenly_spaced_lab_coordinates_when_the_grid_has_16_bins_per_axis(
