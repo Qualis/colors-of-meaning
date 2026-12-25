@@ -633,4 +633,7 @@ after the two reviews below, with the tox environment from `uv.lock` and the CI 
   ran the tests and the OpenAPI upload on amd64 only, and passed `bin/smoke-service` on both
   `<version>-amd64` and `<version>-arm64`, including the correlation ID echo and its JSON log
   line. The push steps and `service-latest` were skipped, as they are off `main`.
-- **Still to do.** The post-merge check of the published manifest lists (task 14).
+- **After merge.** `main`'s first Build Service run after the merge (`9d5f9c9`, PLAN task 14)
+  pushed `0.0.post1.dev1.g9d5f9c9fc-amd64` and `-arm64` from the two legs, then `service-latest`
+  created and pushed the `0.0.post1.dev1.g9d5f9c9fc` manifest list and then `latest`, both with
+  the digest `sha256:e911e85f8959d5aabaa9808f8ebd8832205d0c58562084453890a84817fe6444`.
