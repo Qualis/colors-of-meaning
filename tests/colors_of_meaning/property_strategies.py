@@ -11,7 +11,7 @@ from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.model.rate_distortion_point import RateDistortionPoint
-from colors_of_meaning.shared.lab_utils import delta_e, rgb_to_lab
+from colors_of_meaning.shared.lab_utils import delta_e, lab_to_rgb, rgb_to_lab
 
 MAXIMUM_PALETTE_SIZE = 12
 MINIMUM_PALETTE_WEIGHT = 1.0e-6
@@ -126,6 +126,30 @@ def _in_gamut_colors(triples: List[Tuple[int, int, int]]) -> List[LabColor]:
 separated_in_gamut_palettes = (
     st.lists(srgb_triples, min_size=1, max_size=MAXIMUM_PALETTE_SIZE).map(_in_gamut_colors).map(_well_separated)
 )
+
+MAXIMUM_SCORE_LENGTH = 40
+PAGE_WHITE_RGB = (255, 255, 255)
+
+Score = Tuple[List[LabColor], List[int]]
+
+
+@st.composite
+def separated_in_gamut_scores(draw: st.DrawFn) -> Score:
+    palette = draw(separated_in_gamut_palettes)
+    bins = st.integers(min_value=0, max_value=len(palette) - 1)
+    return palette, draw(st.lists(bins, min_size=1, max_size=MAXIMUM_SCORE_LENGTH))
+
+
+def _ends_off_the_page_white(score: Score) -> bool:
+    palette, sequence = score
+    return lab_to_rgb(palette[sequence[-1]]) != PAGE_WHITE_RGB
+
+
+separated_in_gamut_scores_ending_off_the_page_white = separated_in_gamut_scores().filter(_ends_off_the_page_white)
+
+utf8_texts = st.text(alphabet=st.characters(codec="utf-8"))
+line_breaks = st.sampled_from(["\r\n", "\r", "\n"])
+texts_with_line_breaks = st.lists(st.one_of(utf8_texts, line_breaks)).map("".join)
 
 
 PQ_MINIMUM_ROWS = 5
