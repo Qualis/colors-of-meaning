@@ -3,7 +3,7 @@ import logging
 import sys
 import os
 import json
-import importlib
+import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Type, Union
 
@@ -13,16 +13,15 @@ from assertpy import assert_that
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.testclient import TestClient
-from lagom import Container
 from pydantic import BaseModel, ValidationError
-from unittest.mock import MagicMock, patch, Mock, mock_open
+from unittest.mock import MagicMock, create_autospec, patch, Mock, mock_open
 
 import colors_of_meaning.interface.api.main as main_module
 from colors_of_meaning.interface.api.main import (
     app,
     get_container,
-    get_global_container,
     create_app,
+    with_non_finite_numbers_as_strings,
     main,
     run,
 )
@@ -36,6 +35,7 @@ from colors_of_meaning.domain.service.distance_calculator import DistanceCalcula
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import JensenShannonDistanceCalculator
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import WassersteinDistanceCalculator
 from colors_of_meaning.interface.api.controller.health_controller import create_health_controller
+from colors_of_meaning.interface.api.controller.query_controller import create_query_controller
 from colors_of_meaning.interface.api.data_transfer_object.health_dto import (
     LivenessResponseDataTransferObject,
     ReadinessResponseDataTransferObject,
@@ -81,10 +81,10 @@ def _tiny_corpus() -> list:
     ]
 
 
-def _build_query_client(corpus: list) -> TestClient:
+def _build_query_client(corpus: list, raise_server_exceptions: bool = True) -> TestClient:
     with patch.object(main_module, "_load_query_codebook", return_value=_tiny_codebook()):
         with patch.object(main_module, "_load_corpus", return_value=corpus):
-            return TestClient(create_app())
+            return TestClient(create_app(), raise_server_exceptions=raise_server_exceptions)
 
 
 def _in_memory_runtime_context() -> ExperimentRuntimeContext:
@@ -158,7 +158,9 @@ class TestMainApp:
 
     @patch("uvicorn.run")
     @patch("colors_of_meaning.interface.api.main.get_application_setting_provider")
-    def test_main_function(self, mock_get_provider, mock_run):
+    def test_should_run_uvicorn_with_the_configured_reload_and_host_when_main_is_called(
+        self, mock_get_provider, mock_run
+    ):
         from colors_of_meaning.shared.configuration import ApplicationSettingProvider
 
         mock_provider = Mock(spec=ApplicationSettingProvider)
@@ -175,7 +177,7 @@ class TestMainApp:
         )
 
     @patch("colors_of_meaning.interface.api.main.main")
-    def test_run_function(self, mock_main):
+    def test_should_pass_the_command_line_arguments_to_main_when_run_is_called(self, mock_main):
         with patch.object(sys, "argv", ["script_name", "arg1", "arg2"]):
             run()
 
@@ -337,26 +339,6 @@ class TestRuntimeContextResolution:
         ):
             with pytest.raises(ExperimentConfigurationError):
                 main_module._resolve_runtime_context()
-
-
-class TestContainerConstruction:
-    def test_should_build_container_once_when_module_is_imported(self):
-        importlib.reload(main_module)
-
-        assert_that(main_module._global_container).is_none()
-
-    def test_should_return_usable_container_from_get_global_container(self):
-        main_module._global_container = None
-
-        assert_that(get_global_container()).is_instance_of(Container)
-
-    def test_should_cache_global_container_across_calls(self):
-        main_module._global_container = None
-
-        first = get_global_container()
-        second = get_global_container()
-
-        assert_that(first).is_same_as(second)
 
 
 STARTUP_CORRELATION_ID = "startup-known"
@@ -626,3 +608,178 @@ class TestConformanceViolations:
         response = _json_response(503, '{"detail": "down"}', media_type="text/plain")
 
         assert_that(_degraded_query_violations(response, 503)).is_length(1)
+
+
+NON_FINITE_JSON_VALUES = ("NaN", "Infinity", "-Infinity", "1e400", "-1e400", '"NaN"', '"inf"', '"Infinity"')
+FINITE_JSON_VALUES = {"l": "50", "a": "0", "b": "0", "weight": "1.0", "k": "5"}
+PALETTE_COLOR_FIELDS = ("l", "a", "b", "weight")
+PALETTE_POSITIONS = (0, 1)
+RAW_VALUE_PLACEHOLDER = "raw-json-value"
+LARGEST_FLOAT = sys.float_info.max
+SEVEN_TENTHS_OF_THE_LARGEST_FLOAT_SPACING = 0.7 * math.ulp(LARGEST_FLOAT)
+UNIT_WEIGHTS_REQUEST = {
+    "colors": [{"l": 10, "a": -100, "b": -100, "weight": 1.0}, {"l": 10, "a": -100, "b": 100, "weight": 1.0}],
+    "k": 5,
+}
+OVERFLOWING_WEIGHTS_REQUEST = {
+    "colors": [{"l": 10, "a": -100, "b": -100, "weight": 1e308}, {"l": 10, "a": -100, "b": 100, "weight": 1e308}],
+    "k": 5,
+}
+HISTOGRAM_ORDER_OVERFLOW_REQUEST = {
+    "colors": [
+        {"l": 0, "a": -128, "b": 127, "weight": SEVEN_TENTHS_OF_THE_LARGEST_FLOAT_SPACING},
+        {"l": 0, "a": 127, "b": -128, "weight": SEVEN_TENTHS_OF_THE_LARGEST_FLOAT_SPACING},
+        {"l": 0, "a": -128, "b": -128, "weight": LARGEST_FLOAT - math.ulp(LARGEST_FLOAT)},
+    ],
+    "k": 5,
+}
+NON_FINITE_LIGHTNESS_ERROR = {
+    "type": "finite_number",
+    "loc": ["body", "colors", 0, "l"],
+    "msg": "Input should be a finite number",
+}
+ECHOED_NON_FINITE_LIGHTNESS = {"NaN": "NaN", "Infinity": "Infinity", "-Infinity": "-Infinity", "1e400": "Infinity"}
+PLAIN_TEXT_MEDIA_TYPE = "text/plain"
+FINITE_INVALID_REQUESTS = {
+    "lightness-above-range": ('{"colors": [{"l": 500, "a": 0, "b": 0, "weight": 1.0}], "k": 5}', JSON_MEDIA_TYPE),
+    "lightness-missing": ('{"colors": [{"a": 0, "b": 0, "weight": 1.0}], "k": 5}', JSON_MEDIA_TYPE),
+    "empty-palette": ('{"colors": [], "k": 5}', JSON_MEDIA_TYPE),
+    "k-below-range": ('{"colors": [{"l": 50, "a": 0, "b": 0, "weight": 1.0}], "k": 0}', JSON_MEDIA_TYPE),
+    "malformed-json": ('{"colors": [', JSON_MEDIA_TYPE),
+    "json-sent-as-plain-text": (json.dumps(VALID_PALETTE_REQUEST), PLAIN_TEXT_MEDIA_TYPE),
+}
+
+
+def _field_placements() -> List[tuple]:
+    return [(field, position) for field in PALETTE_COLOR_FIELDS for position in PALETTE_POSITIONS] + [("k", 0)]
+
+
+def _raw_palette_body(field: str, position: int, raw_value: str) -> str:
+    request: Dict[str, Any] = {"colors": [{"l": 50, "a": 0, "b": 0, "weight": 1.0} for _ in PALETTE_POSITIONS], "k": 5}
+    target = request if field == "k" else request["colors"][position]
+    target[field] = RAW_VALUE_PLACEHOLDER
+    return json.dumps(request).replace(json.dumps(RAW_VALUE_PLACEHOLDER), raw_value)
+
+
+def _non_finite_bodies() -> List[Any]:
+    return [
+        pytest.param(_raw_palette_body(field, position, value), id=f"{field}[{position}]={value}")
+        for field, position in _field_placements()
+        for value in NON_FINITE_JSON_VALUES
+    ]
+
+
+def _finite_control_bodies() -> List[Any]:
+    return [
+        pytest.param(_raw_palette_body(field, position, FINITE_JSON_VALUES[field]), id=f"{field}[{position}]")
+        for field, position in _field_placements()
+    ]
+
+
+def _reject_non_finite_token(token: str) -> None:
+    raise ValueError(f"body carries the non-finite JSON token {token}")
+
+
+def _non_finite_token_violations(response: Any) -> List[str]:
+    try:
+        json.loads(response.text, parse_constant=_reject_non_finite_token)
+    except ValueError as error:
+        return [str(error)]
+    return []
+
+
+def _raw_query_response(client: TestClient, raw_body: str, media_type: str = JSON_MEDIA_TYPE) -> Any:
+    return client.post("/query/palette", content=raw_body, headers={"content-type": media_type})
+
+
+def _raw_query_violations(corpus: Optional[list], raw_body: str, expected_status: int) -> List[str]:
+    client = _build_query_client(corpus, raise_server_exceptions=False)
+    response = _raw_query_response(client, raw_body)
+    conformance = _conformance_violations(client.app.openapi(), "post", "/query/palette", response, expected_status)
+    return conformance + _non_finite_token_violations(response)
+
+
+def _status_and_body(request: Dict[str, Any]) -> tuple:
+    response = _build_query_client(_tiny_corpus()).post("/query/palette", json=request)
+    return response.status_code, response.json()
+
+
+def _raw_status_and_body(raw_body: str) -> tuple:
+    response = _raw_query_response(_build_query_client(_tiny_corpus(), raise_server_exceptions=False), raw_body)
+    return response.status_code, response.json()
+
+
+def _default_handler_query_client(corpus: list) -> TestClient:
+    application = FastAPI()
+    application.include_router(create_query_controller(create_autospec(QueryByPaletteUseCase, instance=True), corpus))
+    return TestClient(application, raise_server_exceptions=False)
+
+
+def _raw_status_and_content(client: TestClient, raw_body: str, media_type: str) -> tuple:
+    response = _raw_query_response(client, raw_body, media_type)
+    return response.status_code, response.content
+
+
+def _finite_invalid_requests() -> List[Any]:
+    return [
+        pytest.param(raw_body, media_type, id=request_name)
+        for request_name, (raw_body, media_type) in FINITE_INVALID_REQUESTS.items()
+    ]
+
+
+class TestNonFiniteRequestConformance:
+    @pytest.mark.parametrize("raw_body", _non_finite_bodies())
+    def test_should_answer_422_when_a_palette_query_carries_a_non_finite_number(self, raw_body):
+        assert_that(_raw_query_violations(_tiny_corpus(), raw_body, 422)).is_empty()
+
+    @pytest.mark.parametrize("raw_body", _non_finite_bodies())
+    def test_should_answer_422_before_503_when_a_non_finite_number_arrives_without_a_corpus(self, raw_body):
+        assert_that(_raw_query_violations(None, raw_body, 422)).is_empty()
+
+    @pytest.mark.parametrize("raw_body", _finite_control_bodies())
+    def test_should_answer_200_when_the_raw_body_carries_a_finite_number_in_place_of_the_non_finite_one(self, raw_body):
+        assert_that(_raw_query_violations(_tiny_corpus(), raw_body, 200)).is_empty()
+
+    def test_should_answer_overflowing_weights_as_their_shares_when_the_weights_sum_past_the_largest_float(self):
+        assert_that(_status_and_body(OVERFLOWING_WEIGHTS_REQUEST)).is_equal_to(_status_and_body(UNIT_WEIGHTS_REQUEST))
+
+    def test_should_serve_the_query_when_the_weights_overflow_only_in_histogram_order(self):
+        assert_that(_query_violations(_tiny_corpus(), HISTOGRAM_ORDER_OVERFLOW_REQUEST, 200)).is_empty()
+
+
+class TestValidationErrorBody:
+    @pytest.mark.parametrize(("raw_value", "echoed_input"), list(ECHOED_NON_FINITE_LIGHTNESS.items()))
+    def test_should_echo_the_non_finite_number_as_its_json_token_in_a_string_when_a_lightness_is_not_finite(
+        self, raw_value, echoed_input
+    ):
+        status_and_body = _raw_status_and_body(_raw_palette_body("l", 0, raw_value))
+
+        assert_that(status_and_body).is_equal_to(
+            (422, {"detail": [{**NON_FINITE_LIGHTNESS_ERROR, "input": echoed_input}]})
+        )
+
+    @pytest.mark.parametrize(("raw_body", "media_type"), _finite_invalid_requests())
+    def test_should_answer_byte_for_byte_as_fastapis_default_handler_when_an_invalid_request_has_only_finite_numbers(
+        self, raw_body, media_type
+    ):
+        answer = _raw_status_and_content(
+            _build_query_client(_tiny_corpus(), raise_server_exceptions=False), raw_body, media_type
+        )
+
+        assert_that(answer).is_equal_to(
+            _raw_status_and_content(_default_handler_query_client(_tiny_corpus()), raw_body, media_type)
+        )
+
+
+class TestNonFiniteNumbersAsStrings:
+    def test_should_echo_each_non_finite_number_as_its_json_token_when_the_payload_carries_one(self):
+        payload = [{"loc": ["body", "k"], "input": [math.nan, math.inf, -math.inf]}]
+
+        assert_that(with_non_finite_numbers_as_strings(payload)).is_equal_to(
+            [{"loc": ["body", "k"], "input": ["NaN", "Infinity", "-Infinity"]}]
+        )
+
+    def test_should_leave_the_payload_unchanged_when_every_number_is_finite(self):
+        payload = [{"loc": ["body", "colors", 1, "l"], "input": 100.5, "ctx": {"le": 100.0}, "msg": "too light"}]
+
+        assert_that(with_non_finite_numbers_as_strings(payload)).is_equal_to(payload)

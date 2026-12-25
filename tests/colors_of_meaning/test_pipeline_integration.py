@@ -7,6 +7,8 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 import torch
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from colors_of_meaning.application.use_case.compare_documents_use_case import (
     CompareDocumentsUseCase,
@@ -17,6 +19,9 @@ from colors_of_meaning.application.use_case.compress_document_use_case import (
 from colors_of_meaning.application.use_case.encode_document_use_case import (
     EncodeDocumentUseCase,
 )
+from colors_of_meaning.application.use_case.query_by_palette_use_case import (
+    QueryByPaletteUseCase,
+)
 from colors_of_meaning.application.use_case.rate_distortion_sweep_use_case import (
     RateDistortionSweepUseCase,
 )
@@ -24,6 +29,7 @@ from colors_of_meaning.application.use_case.train_color_mapping_use_case import 
     TrainColorMappingUseCase,
 )
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
+from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
@@ -56,6 +62,7 @@ from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import 
 from colors_of_meaning.infrastructure.persistence.in_memory.in_memory_color_codebook_repository import (
     InMemoryColorCodebookRepository,
 )
+from colors_of_meaning.interface.api.controller.query_controller import create_query_controller
 
 
 @pytest.fixture
@@ -583,3 +590,68 @@ class TestRealTraining:
         expected = np.array([color.to_tuple() for color in trained.embed_batch_to_lab(probe)])
         actual = np.array([color.to_tuple() for color in reloaded.embed_batch_to_lab(probe)])
         assert actual == pytest.approx(expected, abs=1e-6)
+
+
+GRID_BINS_PER_DIMENSION = 4
+OPPONENT_AXIS_SPAN = 255.0
+OPPONENT_GRID_STEP = 85.0
+LIGHTNESS_SPAN = 100.0
+EARTH_MOVER_ROUNDING_TOLERANCE = 1e-9
+GRID_ORIGIN_BIN = 0
+GRID_B_MIDDLE_BIN = 2
+GRID_B_MAXIMUM_BIN = 3
+GRID_A_MAXIMUM_BIN = 12
+GRID_LIGHT_B_MAXIMUM_BIN = 51
+WEIGHTED_PALETTE = [{"l": 10, "a": -100, "b": 100, "weight": 3.0}, {"l": 10, "a": -100, "b": -100, "weight": 1.0}]
+GRID_CORPUS_MASSES: Dict[str, Dict[int, float]] = {
+    "origin": {GRID_ORIGIN_BIN: 1.0},
+    "a_maximum": {GRID_A_MAXIMUM_BIN: 1.0},
+    "b_middle": {GRID_B_MIDDLE_BIN: 1.0},
+    "palette_twin": {GRID_B_MAXIMUM_BIN: 0.75, GRID_ORIGIN_BIN: 0.25},
+    "light_b_maximum": {GRID_LIGHT_B_MAXIMUM_BIN: 1.0},
+    "b_maximum": {GRID_B_MAXIMUM_BIN: 1.0},
+}
+GRID_CORPUS_RANKING = ["palette_twin", "b_maximum", "b_middle", "light_b_maximum", "origin", "a_maximum"]
+GRID_CORPUS_DISTANCES = [
+    0.0,
+    0.25 * OPPONENT_AXIS_SPAN,
+    0.75 * OPPONENT_GRID_STEP + 0.25 * 2 * OPPONENT_GRID_STEP,
+    0.75 * LIGHTNESS_SPAN + 0.25 * math.hypot(LIGHTNESS_SPAN, OPPONENT_AXIS_SPAN),
+    0.75 * OPPONENT_AXIS_SPAN,
+    0.75 * math.hypot(OPPONENT_AXIS_SPAN, OPPONENT_AXIS_SPAN) + 0.25 * OPPONENT_AXIS_SPAN,
+]
+
+
+def _grid_document(document_id: str, masses: Dict[int, float]) -> ColoredDocument:
+    histogram = np.zeros(GRID_BINS_PER_DIMENSION**3, dtype=np.float64)
+    histogram[list(masses)] = list(masses.values())
+    return ColoredDocument(histogram=histogram, document_id=document_id)
+
+
+def _grid_palette_client() -> TestClient:
+    codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=GRID_BINS_PER_DIMENSION)
+    distance_calculator = WassersteinDistanceCalculator(codebook=codebook)
+    use_case = QueryByPaletteUseCase(CompareDocumentsUseCase(distance_calculator), codebook)
+    corpus = [_grid_document(document_id, masses) for document_id, masses in GRID_CORPUS_MASSES.items()]
+    application = FastAPI()
+    application.include_router(create_query_controller(use_case, corpus))
+    return TestClient(application)
+
+
+def _palette_matches(k: int) -> List[Dict[str, object]]:
+    response = _grid_palette_client().post("/query/palette", json={"colors": WEIGHTED_PALETTE, "k": k})
+    return list(response.json()["matches"])
+
+
+@pytest.mark.integration
+class TestRealPaletteQuery:
+    def test_should_rank_the_nearest_documents_first_when_a_weighted_palette_is_queried(self) -> None:
+        assert [match["document_id"] for match in _palette_matches(k=3)] == GRID_CORPUS_RANKING[:3]
+
+    def test_should_answer_the_exact_earth_mover_distances_when_a_weighted_palette_is_queried(self) -> None:
+        distances = [match["distance"] for match in _palette_matches(k=len(GRID_CORPUS_MASSES))]
+
+        assert distances == pytest.approx(GRID_CORPUS_DISTANCES, abs=EARTH_MOVER_ROUNDING_TOLERANCE)
+
+    def test_should_return_every_document_when_k_exceeds_the_corpus_size(self) -> None:
+        assert [match["document_id"] for match in _palette_matches(k=10)] == GRID_CORPUS_RANKING

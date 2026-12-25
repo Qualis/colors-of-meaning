@@ -1,3 +1,5 @@
+import math
+
 import pytest
 from pydantic import ValidationError
 
@@ -7,6 +9,8 @@ from colors_of_meaning.interface.api.data_transfer_object.palette_query_dto impo
     PaletteQueryResponseDTO,
     PaletteMatchDTO,
 )
+
+FINITE_COLOR_FIELDS = {"l": 50.0, "a": 0.0, "b": 0.0, "weight": 1.0}
 
 
 class TestPaletteColorDTO:
@@ -27,6 +31,22 @@ class TestPaletteColorDTO:
     def test_should_reject_negative_weight(self) -> None:
         with pytest.raises(ValidationError):
             PaletteColorDTO(l=50.0, a=0.0, b=0.0, weight=-1.0)
+
+    @pytest.mark.parametrize("field", ["l", "a", "b", "weight"])
+    @pytest.mark.parametrize("non_finite", [math.nan, math.inf, -math.inf])
+    def test_should_reject_the_number_as_not_finite_when_a_color_field_is_not_finite(
+        self, field: str, non_finite: float
+    ) -> None:
+        with pytest.raises(ValidationError, match="type=finite_number"):
+            PaletteColorDTO(**{**FINITE_COLOR_FIELDS, field: non_finite})
+
+    @pytest.mark.parametrize("field", ["l", "a", "b", "weight"])
+    @pytest.mark.parametrize("quoted_non_finite", ["NaN", "inf", "Infinity"])
+    def test_should_reject_the_number_as_not_finite_when_a_color_field_is_a_quoted_non_finite_number(
+        self, field: str, quoted_non_finite: str
+    ) -> None:
+        with pytest.raises(ValidationError, match="type=finite_number"):
+            PaletteColorDTO(**{**FINITE_COLOR_FIELDS, field: quoted_non_finite})
 
 
 class TestPaletteQueryRequestDTO:

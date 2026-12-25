@@ -1,8 +1,10 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import List
 
 
 class PaletteColorDTO(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     l: float = Field(..., ge=0.0, le=100.0)  # noqa: E741
     a: float = Field(..., ge=-128.0, le=127.0)
     b: float = Field(..., ge=-128.0, le=127.0)
