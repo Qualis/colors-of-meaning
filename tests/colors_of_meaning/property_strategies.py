@@ -72,18 +72,27 @@ def colored_documents(num_bins: int) -> st.SearchStrategy[ColoredDocument]:
     return histograms(num_bins).map(lambda histogram: ColoredDocument(histogram=histogram))
 
 
+def colored_document_batches(num_bins: int, max_size: int) -> st.SearchStrategy[List[ColoredDocument]]:
+    return st.lists(colored_documents(num_bins), min_size=1, max_size=max_size)
+
+
+histogram_smoothing_epsilons = st.sampled_from([0.0, 1e-8, 1e-6])
+
+
 def _codebook_of(colors: List[LabColor]) -> ColorCodebook:
     return ColorCodebook(colors=colors, num_bins=len(colors))
 
 
 codebooks = palettes.map(_codebook_of)
+multicolour_codebooks = st.lists(lab_colors, min_size=2, max_size=MAXIMUM_PALETTE_SIZE).map(_codebook_of)
 
 
 @st.composite
-def codebook_with_two_bins(draw: st.DrawFn) -> Tuple[ColorCodebook, int, int]:
-    codebook = draw(codebooks)
-    bins = st.integers(min_value=0, max_value=codebook.num_bins - 1)
-    return codebook, draw(bins), draw(bins)
+def codebook_with_two_distinct_bins(draw: st.DrawFn) -> Tuple[ColorCodebook, int, int]:
+    codebook = draw(multicolour_codebooks)
+    source_bin = draw(st.integers(min_value=0, max_value=codebook.num_bins - 1))
+    offset = draw(st.integers(min_value=1, max_value=codebook.num_bins - 1))
+    return codebook, source_bin, (source_bin + offset) % codebook.num_bins
 
 
 @st.composite
@@ -116,3 +125,36 @@ def _in_gamut_colors(triples: List[Tuple[int, int, int]]) -> List[LabColor]:
 separated_in_gamut_palettes = (
     st.lists(srgb_triples, min_size=1, max_size=MAXIMUM_PALETTE_SIZE).map(_in_gamut_colors).map(_well_separated)
 )
+
+
+PQ_MINIMUM_ROWS = 5
+PQ_MAXIMUM_ROWS = 10
+PQ_MAXIMUM_DIMENSIONS = 4
+PQ_MAXIMUM_SUBSPACES = 6
+PQ_MAXIMUM_ALIGNED_SUBSPACES = 2
+PQ_MAXIMUM_SUBSPACE_DIMENSIONS = 2
+PQ_MAXIMUM_CENTROIDS = 300
+PQ_MAXIMUM_ALIGNED_CENTROIDS = 8
+
+pq_row_counts = st.integers(min_value=PQ_MINIMUM_ROWS, max_value=PQ_MAXIMUM_ROWS)
+
+
+def distinct_embedding_arrays(rows: int, dimensions: int) -> st.SearchStrategy[npt.NDArray[np.float32]]:
+    return arrays(np.float32, (rows, dimensions), elements=embedding_values, unique=True)
+
+
+@st.composite
+def product_quantization_cases(draw: st.DrawFn) -> Tuple[npt.NDArray[np.float32], int, int]:
+    dimensions = draw(st.integers(min_value=1, max_value=PQ_MAXIMUM_DIMENSIONS))
+    num_subspaces = draw(st.integers(min_value=1, max_value=PQ_MAXIMUM_SUBSPACES))
+    num_centroids = draw(st.integers(min_value=1, max_value=PQ_MAXIMUM_CENTROIDS))
+    return draw(distinct_embedding_arrays(draw(pq_row_counts), dimensions)), num_subspaces, num_centroids
+
+
+@st.composite
+def aligned_product_quantization_cases(draw: st.DrawFn) -> Tuple[npt.NDArray[np.float32], int, int]:
+    num_subspaces = draw(st.integers(min_value=1, max_value=PQ_MAXIMUM_ALIGNED_SUBSPACES))
+    subspace_dimensions = draw(st.integers(min_value=1, max_value=PQ_MAXIMUM_SUBSPACE_DIMENSIONS))
+    num_centroids = draw(st.integers(min_value=2, max_value=PQ_MAXIMUM_ALIGNED_CENTROIDS))
+    embeddings = draw(distinct_embedding_arrays(draw(pq_row_counts), num_subspaces * subspace_dimensions))
+    return embeddings, num_subspaces, num_centroids

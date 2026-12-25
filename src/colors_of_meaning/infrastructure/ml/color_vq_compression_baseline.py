@@ -13,7 +13,6 @@ from colors_of_meaning.domain.service.compression_baseline import (
 
 class ColorVqCompressionBaseline(CompressionBaseline):
     def __init__(self, codebook: ColorCodebook, color_mapper: ColorMapper) -> None:
-        self.codebook = codebook
         self.color_mapper = color_mapper
         self.codec = CompressDocumentUseCase(codebook)
 

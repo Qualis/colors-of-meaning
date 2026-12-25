@@ -58,6 +58,7 @@ testing = [
     "pytest-watch",
     "ruff",
     "setuptools",
+    "threadpoolctl",
     "xenon",
 ]
 

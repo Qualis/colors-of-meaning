@@ -1,16 +1,38 @@
+import math
 import time
 from typing import List
 
 import numpy as np
 import pytest
+from hypothesis import assume, example, given
+from scipy.spatial.distance import jensenshannon  # type: ignore
 
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import JensenShannonDistanceCalculator
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from tests.colors_of_meaning.property_strategies import (
+    colored_document_batches,
+    colored_documents,
+    histogram_smoothing_epsilons,
+)
 
 BENCHMARK_BINS = 4096
 BENCHMARK_QUERIES = 60
 BENCHMARK_REFERENCES = 400
 MINIMUM_BENCHMARK_SPEEDUP = 20.0
+UNSMOOTHED_DISJOINT_DISTANCE = 0.8325546112
+DEFAULT_SMOOTHED_DISJOINT_DISTANCE = 0.8325544945
+TEN_DECIMAL_REFERENCE_TOLERANCE = 1e-10
+PROPERTY_BINS = 16
+MAXIMUM_PROPERTY_BATCH = 4
+ROOT_LOG_TWO = math.sqrt(math.log(2.0))
+FLOAT64_EPSILON = float(np.finfo(np.float64).eps)
+ROUNDINGS_PER_BIN = 4
+DIVERGENCE_ROUNDING_BOUND = ROUNDINGS_PER_BIN * PROPERTY_BINS * FLOAT64_EPSILON
+NEAR_IDENTICAL_BIN_MASS = 0.06268364348677767
+ONE_ULP_LIGHTER_BIN_MASS = 0.06268364348677766
+SHARED_NEAR_IDENTICAL_TAIL = [0.059745347698334964] + [NEAR_IDENTICAL_BIN_MASS] * (PROPERTY_BINS - 2)
+ONE_ULP_APART_FIRST = ColoredDocument(histogram=np.array([NEAR_IDENTICAL_BIN_MASS, *SHARED_NEAR_IDENTICAL_TAIL]))
+ONE_ULP_APART_SECOND = ColoredDocument(histogram=np.array([ONE_ULP_LIGHTER_BIN_MASS, *SHARED_NEAR_IDENTICAL_TAIL]))
 
 
 def _documents(histograms) -> List[ColoredDocument]:
@@ -29,6 +51,10 @@ def _one_hot(bin_index: int, num_bins: int = 8) -> np.ndarray:
     histogram = np.zeros(num_bins, dtype=np.float64)
     histogram[bin_index] = 1.0
     return histogram
+
+
+FIRST_COLOUR_ONLY = ColoredDocument(histogram=_one_hot(0, PROPERTY_BINS))
+SECOND_COLOUR_ONLY = ColoredDocument(histogram=_one_hot(1, PROPERTY_BINS))
 
 
 def _normalised_rows(seed: int, count: int, num_bins: int = 8, density: float = 1.0) -> np.ndarray:
@@ -56,6 +82,24 @@ def _elapsed_seconds(action) -> float:
     started_at = time.perf_counter()
     action()
     return time.perf_counter() - started_at
+
+
+def _scipy_distance_of_smoothed_histograms(
+    first: ColoredDocument, second: ColoredDocument, smoothing_epsilon: float
+) -> float:
+    smoothed_first = first.histogram + smoothing_epsilon
+    smoothed_second = second.histogram + smoothing_epsilon
+    with np.errstate(invalid="ignore"):
+        return float(jensenshannon(smoothed_first / smoothed_first.sum(), smoothed_second / smoothed_second.sum()))
+
+
+def _largest_squared_gap_between_batch_and_pairs(
+    queries: List[ColoredDocument], references: List[ColoredDocument]
+) -> float:
+    calculator = JensenShannonDistanceCalculator()
+    batched = calculator.compute_distance_matrix(queries, references)
+    pairwise = _per_pair_matrix(calculator, queries, references)
+    return float(np.max(np.abs(np.square(batched) - np.square(pairwise))))
 
 
 class TestJensenShannonDistanceCalculator:
@@ -103,6 +147,29 @@ class TestJensenShannonDistanceCalculator:
         distance = calculator.compute_distance(doc1, doc2)
 
         assert distance < 1e-10
+
+    def test_should_return_root_log_two_when_unsmoothed_documents_share_no_colour(self) -> None:
+        calculator = JensenShannonDistanceCalculator(smoothing_epsilon=0.0)
+
+        distance = calculator.compute_distance(*_documents([[1.0, 0.0], [0.0, 1.0]]))
+
+        assert distance == pytest.approx(UNSMOOTHED_DISJOINT_DISTANCE, abs=TEN_DECIMAL_REFERENCE_TOLERANCE)
+
+    def test_should_return_the_smoothed_reference_distance_when_default_smoothing_separates_disjoint_documents(
+        self,
+    ) -> None:
+        calculator = JensenShannonDistanceCalculator()
+
+        distance = calculator.compute_distance(*_documents([[1.0, 0.0], [0.0, 1.0]]))
+
+        assert distance == pytest.approx(DEFAULT_SMOOTHED_DISJOINT_DISTANCE, abs=TEN_DECIMAL_REFERENCE_TOLERANCE)
+
+    def test_should_return_zero_when_documents_differ_by_one_ulp_in_a_bin(self) -> None:
+        calculator = JensenShannonDistanceCalculator()
+
+        distance = calculator.compute_distance(ONE_ULP_APART_FIRST, ONE_ULP_APART_SECOND)
+
+        assert distance == 0.0
 
 
 class TestComputeDistanceMatrix:
@@ -213,6 +280,22 @@ class TestComputeDistanceMatrix:
 
         assert calculator.compute_distance_matrix(_documents([_one_hot(1)]), []).shape == (1, 0)
 
+    def test_should_return_root_log_two_in_the_matrix_when_unsmoothed_documents_share_no_colour(self) -> None:
+        calculator = JensenShannonDistanceCalculator(smoothing_epsilon=0.0)
+
+        matrix = calculator.compute_distance_matrix(_documents([[1.0, 0.0]]), _documents([[0.0, 1.0]]))
+
+        assert matrix[0, 0] == pytest.approx(UNSMOOTHED_DISJOINT_DISTANCE, abs=TEN_DECIMAL_REFERENCE_TOLERANCE)
+
+    def test_should_return_the_smoothed_reference_distance_in_the_matrix_when_default_smoothing_separates_documents(
+        self,
+    ) -> None:
+        calculator = JensenShannonDistanceCalculator()
+
+        matrix = calculator.compute_distance_matrix(_documents([[1.0, 0.0]]), _documents([[0.0, 1.0]]))
+
+        assert matrix[0, 0] == pytest.approx(DEFAULT_SMOOTHED_DISJOINT_DISTANCE, abs=TEN_DECIMAL_REFERENCE_TOLERANCE)
+
 
 @pytest.mark.benchmark
 class TestBatchedDistanceBenchmark:
@@ -234,3 +317,56 @@ class TestBatchedDistanceBenchmark:
         matrix = calculator.compute_distance_matrix(queries, references)
 
         assert np.allclose(matrix, _per_pair_matrix(calculator, queries, references), rtol=1e-9, atol=1e-12)
+
+
+class TestJensenShannonDistanceProperties:
+    @given(colored_documents(PROPERTY_BINS), colored_documents(PROPERTY_BINS))
+    @example(first=ONE_ULP_APART_FIRST, second=ONE_ULP_APART_SECOND)
+    @example(first=FIRST_COLOUR_ONLY, second=SECOND_COLOUR_ONLY)
+    def test_should_stay_between_zero_and_root_log_two_when_any_two_documents_are_compared(
+        self, first: ColoredDocument, second: ColoredDocument
+    ) -> None:
+        distance = JensenShannonDistanceCalculator().compute_distance(first, second)
+
+        assert 0.0 <= distance <= ROOT_LOG_TWO + DIVERGENCE_ROUNDING_BOUND
+
+    @given(colored_documents(PROPERTY_BINS), colored_documents(PROPERTY_BINS))
+    @example(first=ONE_ULP_APART_FIRST, second=ONE_ULP_APART_SECOND)
+    def test_should_measure_the_same_distance_when_the_documents_are_swapped(
+        self, first: ColoredDocument, second: ColoredDocument
+    ) -> None:
+        calculator = JensenShannonDistanceCalculator()
+
+        assert calculator.compute_distance(first, second) == calculator.compute_distance(second, first)
+
+    @given(colored_documents(PROPERTY_BINS))
+    @example(document=FIRST_COLOUR_ONLY)
+    @example(document=ONE_ULP_APART_FIRST)
+    def test_should_return_exactly_zero_when_a_document_is_compared_with_an_equal_copy(
+        self, document: ColoredDocument
+    ) -> None:
+        equal_copy = ColoredDocument(histogram=document.histogram.copy())
+
+        assert JensenShannonDistanceCalculator().compute_distance(document, equal_copy) == 0.0
+
+    @given(
+        colored_document_batches(PROPERTY_BINS, MAXIMUM_PROPERTY_BATCH),
+        colored_document_batches(PROPERTY_BINS, MAXIMUM_PROPERTY_BATCH),
+    )
+    @example(queries=[ONE_ULP_APART_FIRST], references=[ONE_ULP_APART_SECOND])
+    def test_should_match_the_pairwise_distances_when_documents_are_compared_in_a_batch(
+        self, queries: List[ColoredDocument], references: List[ColoredDocument]
+    ) -> None:
+        assert _largest_squared_gap_between_batch_and_pairs(queries, references) <= 2 * DIVERGENCE_ROUNDING_BOUND
+
+    @given(colored_documents(PROPERTY_BINS), colored_documents(PROPERTY_BINS), histogram_smoothing_epsilons)
+    @example(first=FIRST_COLOUR_ONLY, second=SECOND_COLOUR_ONLY, smoothing_epsilon=0.0)
+    def test_should_return_scipys_distance_bit_for_bit_when_scipy_returns_a_number(
+        self, first: ColoredDocument, second: ColoredDocument, smoothing_epsilon: float
+    ) -> None:
+        reference = _scipy_distance_of_smoothed_histograms(first, second, smoothing_epsilon)
+        assume(not math.isnan(reference))
+
+        distance = JensenShannonDistanceCalculator(smoothing_epsilon=smoothing_epsilon).compute_distance(first, second)
+
+        assert distance == reference

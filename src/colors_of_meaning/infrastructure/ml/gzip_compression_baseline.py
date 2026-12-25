@@ -11,6 +11,9 @@ from colors_of_meaning.domain.service.compression_baseline import (
 
 class GzipCompressionBaseline(CompressionBaseline):
     def compress(self, embeddings: npt.NDArray) -> CompressedResult:
+        if embeddings.size == 0:
+            raise ValueError(f"gzip cannot compress empty embeddings, got shape {embeddings.shape}")
+
         raw_bytes = embeddings.astype(np.float32).tobytes()
         original_size_bits = len(raw_bytes) * 8
 

@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 FLOAT_COMPONENT_BITS = 32
 HOLDOUT_FRACTION = 0.2
+MINIMUM_SAMPLES_FOR_HOLDOUT = math.ceil(1 / HOLDOUT_FRACTION)
 
 
 class PQCompressionBaseline(CompressionBaseline):
@@ -30,6 +31,9 @@ class PQCompressionBaseline(CompressionBaseline):
         self.seed = seed
 
     def compress(self, embeddings: npt.NDArray) -> CompressedResult:
+        if embeddings.size == 0:
+            raise ValueError(f"PQ cannot compress empty embeddings, got shape {embeddings.shape}")
+
         embeddings = embeddings.astype(np.float32)
         num_samples, embedding_dim = embeddings.shape
 
@@ -92,8 +96,10 @@ class PQCompressionBaseline(CompressionBaseline):
     def _train_holdout_split(self, num_samples: int) -> Tuple[npt.NDArray, npt.NDArray]:
         holdout_size = int(num_samples * HOLDOUT_FRACTION)
         if holdout_size == 0:
-            all_indices = np.arange(num_samples)
-            return all_indices, all_indices
+            raise ValueError(
+                f"PQ holds out {HOLDOUT_FRACTION:.0%} of the rows for out-of-sample scoring, "
+                f"so it needs at least {MINIMUM_SAMPLES_FOR_HOLDOUT} rows; got {num_samples}"
+            )
 
         permuted = np.random.default_rng(self.seed).permutation(num_samples)
         return permuted[holdout_size:], permuted[:holdout_size]
