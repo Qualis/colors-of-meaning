@@ -428,9 +428,11 @@ tox -e decode_image -- --image-path reports/figures/document_a4.png \
 
 Decoding re-samples each cell and re-quantizes it to recover a histogram. Because the codebook
 includes out-of-gamut Lab points that `lab_to_rgb` clips, the round-trip is approximate on the
-full 4,096-color codebook and exact on a coarse in-gamut one — enough to retrieve the source
-document by color distance. The source text is deliberately not recoverable: the 384→3 projection
-is lossy by design.
+full 4,096-color codebook — enough to retrieve the source document by color distance. A property
+test finds it exact on palettes of in-gamut colors (each the Lab value of an 8-bit sRGB color)
+more than 2 ΔE apart, except that trailing cells whose color renders as the page's white
+(255, 255, 255) cannot be told apart from the blank page and are dropped on decode. The source
+text is deliberately not recoverable: the 384→3 projection is lossy by design.
 
 ### `encode_lossless` / `decode_lossless`
 

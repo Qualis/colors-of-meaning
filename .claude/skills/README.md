@@ -29,7 +29,7 @@ This directory contains custom Claude Code skills tailored to this project's str
 **Directory:** `test-generator/`
 **Trigger phrases:** "generate tests", "create tests for", "write test cases", "add test coverage"
 
-**Purpose:** Generates tests following the project's mandatory one-assertion-per-test rule with proper naming (`test_should_X_when_Y`), Arrange-Act-Assert structure, and appropriate mocking.
+**Purpose:** Generates tests following the project's mandatory one-assertion-per-test rule with proper naming (`test_should_X`, adding `_when_Y` where a condition distinguishes the case), Arrange-Act-Assert structure, and appropriate mocking.
 
 **Key features:**
 - Enforces one assertion per test (critical project rule)
@@ -158,7 +158,7 @@ python .claude/skills/self-documenting-refactor/scripts/find_comments.py src/
 **Directory:** `plan/`
 **Invocation:** `/plan <spec-name>` (slash-command only)
 
-**Purpose:** Turns a `SPEC.md` into a technical implementation plan saved to `.specs/<spec-name>/PLAN.md` — an inside-out (domain → application → infrastructure → interface) ordered task list, layer changes, DI registrations, and a testing strategy (assertpy, `test_should_..._when_...`, pytest-archon boundary tests, 100% coverage via `tox`). Run after `/specify`.
+**Purpose:** Turns a `SPEC.md` into a technical implementation plan saved to `.specs/<spec-name>/PLAN.md` — an inside-out (domain → application → infrastructure → interface) ordered task list, layer changes, DI registrations, and a testing strategy (assertpy, `test_should_...` names with `_when_...` where a condition distinguishes the case, pytest-archon boundary tests, 100% coverage via `tox`). Run after `/specify`.
 
 ---
 
@@ -228,7 +228,7 @@ These skills follow Claude Code best practices:
 All skills enforce these critical project rules:
 
 - **NO COMMENTS** - Code must be self-documenting
-- **One assertion per test** - Each test function has exactly ONE assertion
+- **One assertion per test** - Each test function has one logical assertion: at most two checks, related checks on one result written as one comparison, and no assertion outside a test function
 - **Layer boundaries** - Respect hexagonal architecture import restrictions
 - **Dependency injection** - Always use Lagom DI, never direct instantiation
 - **100% test coverage** - Every function must have tests

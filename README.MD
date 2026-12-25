@@ -251,8 +251,10 @@ tox -e interpretability -- --config configs/interpretability.yaml --structured-m
   checker. A small divergence says an answer's colors sit inside its retrieved context, not that
   the answer is correct.
 - The A4 semantic sheet round-trips only approximately on the full 4,096-color palette, because
-  the palette includes out-of-gamut Lab points that `lab_to_rgb` clips. It is exact on a coarse
-  in-gamut palette.
+  the palette includes out-of-gamut Lab points that `lab_to_rgb` clips. A property test finds the
+  score layout exact on palettes of in-gamut colors (each the Lab value of an 8-bit sRGB color)
+  more than 2 ΔE apart, except at the end of a score: trailing cells whose color renders as the
+  page's white (255, 255, 255) cannot be told apart from the blank page and are dropped on decode.
 
 ## Gallery
 
@@ -557,5 +559,6 @@ on amd64 and arm64 runners with Packer and Ansible and published as multi-arch m
 
 1. Read [`.claude/CLAUDE.md`](.claude/CLAUDE.md) for the coding standards and architectural rules.
 2. Keep coverage at 100% and respect the layer boundaries.
-3. One logical assertion per test, named `test_should_<behaviour>_when_<condition>`.
+3. One logical assertion per test, named `test_should_<behaviour>`, adding `_when_<condition>`
+   where a condition distinguishes the case.
 4. Run `tox -e format`, then `tox`, before committing.
