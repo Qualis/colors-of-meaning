@@ -1,9 +1,12 @@
+from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import Mock, create_autospec, patch
 
 import numpy as np
 
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.domain.service.document_image_renderer import DocumentImageRenderer
 from colors_of_meaning.interface.cli.encode_image import (
     EncodeImageArgs,
     _build_encode_use_case,
@@ -13,6 +16,31 @@ from colors_of_meaning.interface.cli.encode_image import (
 )
 
 MODULE = "colors_of_meaning.interface.cli.encode_image"
+SENTENCE_EMBEDDINGS = np.ones((2, 384))
+
+
+def _run_encode_image_main(args: EncodeImageArgs) -> SimpleNamespace:
+    with ExitStack() as stack:
+        patched = SimpleNamespace(
+            config_class=stack.enter_context(patch(f"{MODULE}.SynestheticConfig")),
+            resolve_text=stack.enter_context(patch(f"{MODULE}._resolve_text", return_value="a document")),
+            build_use_case=stack.enter_context(patch(f"{MODULE}._build_encode_use_case")),
+            renderer_class=stack.enter_context(
+                patch(
+                    f"{MODULE}.PillowDocumentImageRenderer",
+                    return_value=create_autospec(DocumentImageRenderer, instance=True),
+                )
+            ),
+            use_case_class=stack.enter_context(patch(f"{MODULE}.EncodeDocumentToImageUseCase", autospec=True)),
+            adapter_class=stack.enter_context(patch(f"{MODULE}.SentenceEmbeddingAdapter")),
+        )
+        stack.enter_context(patch("builtins.print"))
+        patched.adapter_class.return_value.encode_document_sentences.return_value = SENTENCE_EMBEDDINGS
+        patched.use_case_class.return_value.execute.return_value = ColoredDocument.from_color_sequence(
+            [0, 1], num_bins=8
+        )
+        main(args)
+    return patched
 
 
 class TestEncodeImageArgs:
@@ -65,27 +93,22 @@ class TestBuildEncodeUseCase:
 
 
 class TestEncodeImageMain:
-    @patch(f"{MODULE}.SentenceEmbeddingAdapter")
-    @patch(f"{MODULE}.EncodeDocumentToImageUseCase")
-    @patch(f"{MODULE}.PillowDocumentImageRenderer")
-    @patch(f"{MODULE}._build_encode_use_case")
-    @patch(f"{MODULE}._resolve_text")
-    @patch(f"{MODULE}.SynestheticConfig")
-    @patch("builtins.print")
-    def test_should_encode_document_to_image(
-        self,
-        _mock_print: Mock,
-        _mock_config_class: Mock,
-        mock_resolve_text: Mock,
-        _mock_build_use_case: Mock,
-        _mock_renderer_class: Mock,
-        mock_use_case_class: Mock,
-        mock_adapter_class: Mock,
-    ) -> None:
-        mock_resolve_text.return_value = "a document"
-        mock_adapter_class.return_value.encode_document_sentences.return_value = np.ones((2, 384))
-        mock_use_case_class.return_value.execute.return_value = ColoredDocument.from_color_sequence([0, 1], num_bins=8)
+    def test_should_render_the_embedded_text_with_the_requested_layout_when_encoding(self) -> None:
+        patched = _run_encode_image_main(EncodeImageArgs(index=3, layout="signature", output_path="page.png", dpi=150))
 
-        main(EncodeImageArgs())
+        patched.adapter_class.return_value.encode_document_sentences.assert_called_once_with("a document")
+        patched.use_case_class.return_value.execute.assert_called_once_with(
+            SENTENCE_EMBEDDINGS, document_id="encoded_3", layout="signature", output_path="page.png", dpi=150
+        )
 
-        mock_use_case_class.return_value.execute.assert_called_once()
+    def test_should_encode_with_the_named_model_and_codebook_when_both_are_given(self) -> None:
+        patched = _run_encode_image_main(
+            EncodeImageArgs(config="custom.yaml", model_path="model.pth", codebook_name="codebook_64")
+        )
+
+        patched.build_use_case.assert_called_once_with(
+            patched.config_class.from_yaml.return_value, "model.pth", "codebook_64"
+        )
+        patched.use_case_class.assert_called_once_with(
+            patched.build_use_case.return_value, patched.renderer_class.return_value
+        )

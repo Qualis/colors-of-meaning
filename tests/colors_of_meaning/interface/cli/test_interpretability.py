@@ -1,10 +1,11 @@
 from dataclasses import replace
 from pathlib import Path
 from typing import List, Tuple, cast
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.model.interpretability_report import (
     CHROMA_AXIS,
     CONCRETENESS_SIGNAL,
@@ -136,12 +137,14 @@ class TestInterpretabilityCorpora:
         "dataset, adapter_class",
         [("imdb", IMDBDatasetAdapter), ("ag_news", AGNewsDatasetAdapter), ("newsgroups", NewsgroupsDatasetAdapter)],
     )
-    def test_should_use_the_dataset_adapter_when_building_a_corpus(self, dataset: str, adapter_class: type) -> None:
+    def test_should_draw_the_train_then_test_split_from_the_dataset_adapter_when_building_a_corpus(
+        self, dataset: str, adapter_class: type
+    ) -> None:
         config = SynestheticConfig.from_yaml(INTERPRETABILITY_CONFIG)
         with patch.object(adapter_class, "get_samples", return_value=[]) as get_samples:
-            _corpus(dataset, Mock(), config, 4000)
+            _corpus(dataset, create_autospec(ColorMapper, instance=True), config, 4000)
 
-        assert get_samples.call_count == 2
+        assert [drawn.kwargs["split"] for drawn in get_samples.call_args_list] == ["train", "test"]
 
     def test_should_use_the_configured_size_and_seed_when_drawing_the_training_split(self) -> None:
         config = SynestheticConfig.from_yaml(INTERPRETABILITY_CONFIG)

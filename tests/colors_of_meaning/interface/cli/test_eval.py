@@ -1,6 +1,7 @@
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import Mock, create_autospec, patch
 
 import pytest
 
@@ -20,6 +21,37 @@ from colors_of_meaning.interface.cli.eval import (
 )
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.retrieval_evaluation import RetrievalEvaluation
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.domain.service.classifier import Classifier
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
+from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
+from colors_of_meaning.domain.service.metrics_calculator import MetricsCalculator
+from colors_of_meaning.domain.service.retriever import Retriever
+
+CLI = "colors_of_meaning.interface.cli.eval"
+CLASSIFICATION_COLLABORATORS = (
+    "SynestheticConfig",
+    "AGNewsDatasetAdapter",
+    "IMDBDatasetAdapter",
+    "SklearnMetricsCalculator",
+    "TFIDFClassifier",
+    "HNSWClassifier",
+    "ColorHistogramClassifier",
+    "SentenceEmbeddingAdapter",
+    "create_color_mapper",
+    "load_codebook",
+    "WassersteinDistanceCalculator",
+    "EncodeDocumentUseCase",
+)
+PORTS_BUILT_BY = {
+    "AGNewsDatasetAdapter": DatasetRepository,
+    "IMDBDatasetAdapter": DatasetRepository,
+    "SklearnMetricsCalculator": MetricsCalculator,
+    "TFIDFClassifier": Classifier,
+    "HNSWClassifier": Classifier,
+    "ColorHistogramClassifier": Classifier,
+    "WassersteinDistanceCalculator": DistanceCalculator,
+}
 
 
 def _retrieval_evaluation(bits_per_token=None) -> RetrievalEvaluation:
@@ -52,71 +84,87 @@ class TestEvalDocumentsSource:
         assert mock_adapter.call_args.kwargs["documents_dir"] == "docs"
 
 
+def _evaluation_config() -> Mock:
+    config = Mock()
+    config.training.seed = 7
+    config.dataset.max_samples = 400
+    config.distance.sinkhorn_reg = 0.0
+    return config
+
+
+def _evaluation_result(recall_at_k: dict, bits_per_token=None) -> EvaluationResult:
+    return EvaluationResult(
+        accuracy=0.9, macro_f1=0.88, recall_at_k=recall_at_k, mrr=0.0, bits_per_token=bits_per_token
+    )
+
+
+def _run_classification(args: EvalArgs, result: EvaluationResult) -> SimpleNamespace:
+    with ExitStack() as stack:
+        patched = SimpleNamespace(
+            **{name: stack.enter_context(patch(f"{CLI}.{name}")) for name in CLASSIFICATION_COLLABORATORS}
+        )
+        patched.EvaluateUseCase = stack.enter_context(patch(f"{CLI}.EvaluateUseCase", autospec=True))
+        patched.print = stack.enter_context(patch("builtins.print"))
+        patched.QuantizedColorMapper = stack.enter_context(
+            patch("colors_of_meaning.domain.service.color_mapper.QuantizedColorMapper")
+        )
+        for name, port in PORTS_BUILT_BY.items():
+            getattr(patched, name).return_value = create_autospec(port, instance=True)
+        patched.SynestheticConfig.from_yaml.return_value = _evaluation_config()
+        patched.create_color_mapper.return_value = create_autospec(ColorMapper, instance=True)
+        patched.EvaluateUseCase.return_value.execute.return_value = result
+        main(args)
+    return patched
+
+
+def _printed_text(print_mock: Mock) -> str:
+    return "\n".join(str(printed.args[0]) for printed in print_mock.call_args_list)
+
+
 def _run_color_classifier_with_mocked_factory(mapper_type: str) -> tuple:
     config = Mock()
-    args = EvalArgs(mapper_type=mapper_type)
+    args = EvalArgs(mapper_type=mapper_type, model_path="models/custom.pth")
     with ExitStack() as stack:
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter"))
         mock_create_mapper = stack.enter_context(patch("colors_of_meaning.interface.cli.eval.create_color_mapper"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_codebook"))
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval.WassersteinDistanceCalculator"))
+        stack.enter_context(
+            patch(
+                "colors_of_meaning.interface.cli.eval.WassersteinDistanceCalculator",
+                return_value=create_autospec(DistanceCalculator, instance=True),
+            )
+        )
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.EncodeDocumentUseCase"))
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval.ColorHistogramClassifier"))
+        stack.enter_context(
+            patch(
+                "colors_of_meaning.interface.cli.eval.ColorHistogramClassifier",
+                return_value=create_autospec(Classifier, instance=True),
+            )
+        )
         stack.enter_context(patch("colors_of_meaning.domain.service.color_mapper.QuantizedColorMapper"))
         stack.enter_context(patch("builtins.print"))
-        mock_mapper = Mock()
+        mock_mapper = create_autospec(ColorMapper, instance=True)
         mock_create_mapper.return_value = mock_mapper
         _create_color_classifier(args, config)
     return mock_create_mapper, mock_mapper
 
 
 class TestEvalCLI:
-    @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter")
-    @patch("colors_of_meaning.interface.cli.eval.TFIDFClassifier")
-    @patch("colors_of_meaning.interface.cli.eval.EvaluateUseCase")
-    @patch("colors_of_meaning.interface.cli.eval.SklearnMetricsCalculator")
-    @patch("builtins.print")
-    def test_should_execute_evaluation_with_tfidf(
-        self,
-        mock_print: Mock,
-        mock_metrics_class: Mock,
-        mock_use_case_class: Mock,
-        mock_classifier_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
-    ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
+    def test_should_build_the_evaluation_from_the_tfidf_classifier_when_method_is_tfidf(self) -> None:
+        patched = _run_classification(EvalArgs(dataset="ag_news", method="tfidf"), _evaluation_result({}))
 
-        mock_dataset = Mock()
-        mock_dataset_class.return_value = mock_dataset
+        patched.EvaluateUseCase.assert_called_once_with(
+            patched.TFIDFClassifier.return_value,
+            patched.SklearnMetricsCalculator.return_value,
+            patched.AGNewsDatasetAdapter.return_value,
+        )
 
-        mock_classifier = Mock()
-        mock_classifier_class.return_value = mock_classifier
+    def test_should_evaluate_without_bits_per_token_when_method_is_tfidf(self) -> None:
+        patched = _run_classification(EvalArgs(dataset="ag_news", method="tfidf"), _evaluation_result({}))
 
-        mock_metrics = Mock()
-        mock_metrics_class.return_value = mock_metrics
-
-        mock_use_case = Mock()
-        mock_result = Mock()
-        mock_result.accuracy = 0.85
-        mock_result.macro_f1 = 0.80
-        mock_result.mrr = 0.75
-        mock_result.recall_at_k = {}
-        mock_result.bits_per_token = None
-        mock_use_case.execute.return_value = mock_result
-        mock_use_case_class.return_value = mock_use_case
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text("dummy")
-
-        args = EvalArgs(config=str(config_path), dataset="ag_news", method="tfidf")
-
-        main(args)
-
-        mock_use_case.execute.assert_called_once()
+        patched.EvaluateUseCase.return_value.execute.assert_called_once_with(
+            bits_per_token=None, max_samples=400, seed=7
+        )
 
     @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
     @patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter")
@@ -157,12 +205,9 @@ class TestEvalCLI:
 
         assert mock_use_case.execute.call_args[1]["seed"] == 99
 
-    def test_should_create_eval_args_with_defaults(self) -> None:
-        args = EvalArgs()
-
-        assert args.dataset == "ag_news"
-        assert args.method == "color"
-        assert args.k_neighbors == 5
+    @pytest.mark.parametrize("field_name, default", [("dataset", "ag_news"), ("method", "color"), ("k_neighbors", 5)])
+    def test_should_default_the_eval_args_field_when_it_is_not_given(self, field_name: str, default: object) -> None:
+        assert getattr(EvalArgs(), field_name) == default
 
     def test_should_default_mapper_type_to_unconstrained(self) -> None:
         args = EvalArgs()
@@ -174,155 +219,67 @@ class TestEvalCLI:
 
         assert mock_create_mapper.call_args[0][0] == "structured"
 
-    def test_should_load_weights_when_mapper_type_is_structured(self) -> None:
+    def test_should_load_weights_from_the_model_path_when_mapper_type_is_structured(self) -> None:
         _, mock_mapper = _run_color_classifier_with_mocked_factory("structured")
 
-        mock_mapper.load_weights.assert_called_once()
+        mock_mapper.load_weights.assert_called_once_with("models/custom.pth")
 
     def test_should_route_through_factory_when_mapper_type_is_supervised(self) -> None:
         mock_create_mapper, _ = _run_color_classifier_with_mocked_factory("supervised")
 
         assert mock_create_mapper.call_args[0][0] == "supervised"
 
-    def test_should_load_weights_when_mapper_type_is_supervised(self) -> None:
+    def test_should_load_weights_from_the_model_path_when_mapper_type_is_supervised(self) -> None:
         _, mock_mapper = _run_color_classifier_with_mocked_factory("supervised")
 
-        mock_mapper.load_weights.assert_called_once()
+        mock_mapper.load_weights.assert_called_once_with("models/custom.pth")
 
-    @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.eval.IMDBDatasetAdapter")
-    @patch("colors_of_meaning.interface.cli.eval.TFIDFClassifier")
-    @patch("colors_of_meaning.interface.cli.eval.EvaluateUseCase")
-    @patch("colors_of_meaning.interface.cli.eval.SklearnMetricsCalculator")
-    @patch("builtins.print")
-    def test_should_print_results_with_recall_at_k(
-        self,
-        mock_print: Mock,
-        mock_metrics_class: Mock,
-        mock_use_case_class: Mock,
-        mock_classifier_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
-    ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
+    def test_should_print_each_recall_at_k_in_order_when_the_result_has_recall(self) -> None:
+        result = _evaluation_result({10: 0.95, 1: 0.7, 5: 0.9})
 
-        mock_dataset = Mock()
-        mock_dataset_class.return_value = mock_dataset
+        patched = _run_classification(EvalArgs(dataset="imdb", method="tfidf"), result)
 
-        mock_classifier = Mock()
-        mock_classifier_class.return_value = mock_classifier
+        assert "Recall@1: 0.7000\nRecall@5: 0.9000\nRecall@10: 0.9500" in _printed_text(patched.print)
 
-        mock_metrics = Mock()
-        mock_metrics_class.return_value = mock_metrics
-
-        mock_use_case = Mock()
-        mock_result = Mock()
-        mock_result.accuracy = 0.85
-        mock_result.macro_f1 = 0.80
-        mock_result.mrr = 0.75
-        mock_result.recall_at_k = {1: 0.7, 5: 0.9, 10: 0.95}
-        mock_result.bits_per_token = None
-        mock_use_case.execute.return_value = mock_result
-        mock_use_case_class.return_value = mock_use_case
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text("dummy")
-
-        args = EvalArgs(config=str(config_path), dataset="imdb", method="tfidf")
-
-        main(args)
-
-        print_calls = [str(call) for call in mock_print.call_args_list]
-        assert any("Recall@1" in str(call) for call in print_calls)
-        assert any("Recall@5" in str(call) for call in print_calls)
-        assert any("Recall@10" in str(call) for call in print_calls)
-
-    @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter")
-    @patch("colors_of_meaning.interface.cli.eval.ColorHistogramClassifier")
-    @patch("colors_of_meaning.interface.cli.eval.EvaluateUseCase")
-    @patch("colors_of_meaning.interface.cli.eval.SklearnMetricsCalculator")
-    @patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter")
-    @patch("colors_of_meaning.interface.cli.eval.create_color_mapper")
-    @patch("colors_of_meaning.interface.cli.eval.load_codebook")
-    @patch("colors_of_meaning.interface.cli.eval.WassersteinDistanceCalculator")
-    @patch("colors_of_meaning.interface.cli.eval.EncodeDocumentUseCase")
-    @patch("colors_of_meaning.domain.service.color_mapper.QuantizedColorMapper")
-    @patch("builtins.print")
-    def test_should_execute_evaluation_with_color_method(
-        self,
-        mock_print: Mock,
-        mock_quantized_mapper_class: Mock,
-        mock_encode_use_case_class: Mock,
-        mock_distance_calc_class: Mock,
-        mock_load_codebook: Mock,
-        mock_create_color_mapper: Mock,
-        mock_embedding_adapter_class: Mock,
-        mock_metrics_class: Mock,
-        mock_use_case_class: Mock,
-        mock_classifier_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
-    ) -> None:
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 384
-        mock_config.projector.hidden_dim_1 = 512
-        mock_config.projector.hidden_dim_2 = 256
-        mock_config.projector.dropout_rate = 0.1
-        mock_config.training.device = "cpu"
-        mock_config_class.from_yaml.return_value = mock_config
-
-        mock_dataset = Mock()
-        mock_dataset_class.return_value = mock_dataset
-
-        mock_embedding_adapter = Mock()
-        mock_embedding_adapter_class.return_value = mock_embedding_adapter
-
-        mock_color_mapper = Mock()
-        mock_create_color_mapper.return_value = mock_color_mapper
-
-        mock_codebook = Mock()
-        mock_load_codebook.return_value = mock_codebook
-
-        mock_quantized_mapper = Mock()
-        mock_quantized_mapper_class.return_value = mock_quantized_mapper
-
-        mock_encode_use_case = Mock()
-        mock_encode_use_case_class.return_value = mock_encode_use_case
-
-        mock_classifier = Mock()
-        mock_classifier_class.return_value = mock_classifier
-
-        mock_metrics = Mock()
-        mock_metrics_class.return_value = mock_metrics
-
-        mock_use_case = Mock()
-        mock_result = Mock()
-        mock_result.accuracy = 0.90
-        mock_result.macro_f1 = 0.88
-        mock_result.mrr = 0.85
-        mock_result.recall_at_k = {}
-        mock_result.bits_per_token = 12.0
-        mock_use_case.execute.return_value = mock_result
-        mock_use_case_class.return_value = mock_use_case
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text("dummy")
-
-        args = EvalArgs(config=str(config_path), dataset="ag_news", method="color")
-
-        main(args)
-
-        mock_use_case.execute.assert_called_once()
-        mock_distance_calc_class.assert_called_once_with(
-            codebook=mock_codebook, sinkhorn_reg=mock_config.distance.sinkhorn_reg
+    def test_should_build_the_wasserstein_calculator_from_the_named_codebook_when_method_is_color(self) -> None:
+        patched = _run_classification(
+            EvalArgs(method="color", codebook_path="codebook_64"), _evaluation_result({}, bits_per_token=12.0)
         )
-        assert mock_use_case.execute.call_args[1]["bits_per_token"] == 12.0
-        print_calls = [str(call) for call in mock_print.call_args_list]
-        assert any("Bits per token" in str(call) for call in print_calls)
+
+        patched.load_codebook.assert_called_once_with("codebook_64")
+        patched.WassersteinDistanceCalculator.assert_called_once_with(
+            codebook=patched.load_codebook.return_value, sinkhorn_reg=0.0
+        )
+
+    def test_should_classify_color_histograms_with_k_neighbors_when_method_is_color(self) -> None:
+        patched = _run_classification(EvalArgs(method="color", k_neighbors=3), _evaluation_result({}, 12.0))
+
+        patched.ColorHistogramClassifier.assert_called_once_with(
+            patched.SentenceEmbeddingAdapter.return_value,
+            patched.EncodeDocumentUseCase.return_value,
+            patched.WassersteinDistanceCalculator.return_value,
+            k=3,
+        )
+
+    def test_should_encode_through_the_mapper_quantised_to_the_codebook_when_method_is_color(self) -> None:
+        patched = _run_classification(EvalArgs(method="color"), _evaluation_result({}, bits_per_token=12.0))
+
+        patched.QuantizedColorMapper.assert_called_once_with(
+            patched.create_color_mapper.return_value, patched.load_codebook.return_value
+        )
+        patched.EncodeDocumentUseCase.assert_called_once_with(patched.QuantizedColorMapper.return_value)
+
+    def test_should_evaluate_at_twelve_bits_per_token_when_method_is_color(self) -> None:
+        patched = _run_classification(EvalArgs(method="color"), _evaluation_result({}, bits_per_token=12.0))
+
+        patched.EvaluateUseCase.return_value.execute.assert_called_once_with(
+            bits_per_token=12.0, max_samples=400, seed=7
+        )
+
+    def test_should_print_bits_per_token_when_method_is_color(self) -> None:
+        patched = _run_classification(EvalArgs(method="color"), _evaluation_result({}, bits_per_token=12.0))
+
+        assert "Bits per token: 12.00" in _printed_text(patched.print)
 
     @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
     @patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter")
@@ -347,59 +304,22 @@ class TestEvalCLI:
         with pytest.raises(ValueError, match="Unknown method: invalid_method"):
             main(args)
 
-    @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter")
-    @patch("colors_of_meaning.interface.cli.eval.HNSWClassifier")
-    @patch("colors_of_meaning.interface.cli.eval.EvaluateUseCase")
-    @patch("colors_of_meaning.interface.cli.eval.SklearnMetricsCalculator")
-    @patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter")
-    @patch("builtins.print")
-    def test_should_execute_evaluation_with_hnsw_method(
-        self,
-        mock_print: Mock,
-        mock_embedding_adapter_class: Mock,
-        mock_metrics_class: Mock,
-        mock_use_case_class: Mock,
-        mock_classifier_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
-    ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
+    def test_should_build_the_hnsw_classifier_with_k_neighbors_when_method_is_hnsw(self) -> None:
+        patched = _run_classification(EvalArgs(method="hnsw", k_neighbors=3), _evaluation_result({}))
 
-        mock_dataset = Mock()
-        mock_dataset_class.return_value = mock_dataset
+        patched.HNSWClassifier.assert_called_once_with(patched.SentenceEmbeddingAdapter.return_value, k=3)
 
-        mock_embedding_adapter = Mock()
-        mock_embedding_adapter_class.return_value = mock_embedding_adapter
+    def test_should_evaluate_the_hnsw_classifier_without_bits_per_token_when_method_is_hnsw(self) -> None:
+        patched = _run_classification(EvalArgs(method="hnsw"), _evaluation_result({}))
 
-        mock_classifier = Mock()
-        mock_classifier_class.return_value = mock_classifier
-
-        mock_metrics = Mock()
-        mock_metrics_class.return_value = mock_metrics
-
-        mock_use_case = Mock()
-        mock_result = Mock()
-        mock_result.accuracy = 0.87
-        mock_result.macro_f1 = 0.84
-        mock_result.mrr = 0.80
-        mock_result.recall_at_k = {}
-        mock_result.bits_per_token = None
-        mock_use_case.execute.return_value = mock_result
-        mock_use_case_class.return_value = mock_use_case
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text("dummy")
-
-        args = EvalArgs(config=str(config_path), dataset="ag_news", method="hnsw", k_neighbors=3)
-
-        main(args)
-
-        mock_use_case.execute.assert_called_once()
-        mock_classifier_class.assert_called_once()
-        assert mock_classifier_class.call_args[1]["k"] == 3
+        patched.EvaluateUseCase.assert_called_once_with(
+            patched.HNSWClassifier.return_value,
+            patched.SklearnMetricsCalculator.return_value,
+            patched.AGNewsDatasetAdapter.return_value,
+        )
+        patched.EvaluateUseCase.return_value.execute.assert_called_once_with(
+            bits_per_token=None, max_samples=400, seed=7
+        )
 
 
 class TestEvalDistanceSelection:
@@ -551,26 +471,38 @@ class TestRetrievalPrinting:
         assert any("Bits per token" in str(call) for call in print_mock.call_args_list)
 
 
+def _run_retrieval(args: EvalArgs) -> SimpleNamespace:
+    config = _evaluation_config()
+    with ExitStack() as stack:
+        patched = SimpleNamespace(
+            config_class=stack.enter_context(patch(f"{CLI}.SynestheticConfig")),
+            dataset_class=stack.enter_context(patch(f"{CLI}.AGNewsDatasetAdapter")),
+            create_retriever=stack.enter_context(patch(f"{CLI}._create_retriever")),
+            use_case_class=stack.enter_context(patch(f"{CLI}.RetrievalEvaluateUseCase", autospec=True)),
+            metrics_class=stack.enter_context(patch(f"{CLI}.SklearnMetricsCalculator")),
+        )
+        stack.enter_context(patch("builtins.print"))
+        patched.config_class.from_yaml.return_value = config
+        patched.dataset_class.return_value = create_autospec(DatasetRepository, instance=True)
+        patched.metrics_class.return_value = create_autospec(MetricsCalculator, instance=True)
+        patched.retriever = create_autospec(Retriever, instance=True)
+        patched.create_retriever.return_value = (patched.retriever, 12.0)
+        patched.use_case_class.return_value.execute.return_value = _retrieval_evaluation(bits_per_token=12.0)
+        main(args)
+    return patched
+
+
 class TestEvalRetrievalMain:
-    def test_should_route_to_retrieval_when_task_is_retrieval(self, tmp_path: Path) -> None:
-        with ExitStack() as stack:
-            config = Mock()
-            config.training.seed = 1
-            stack.enter_context(
-                patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
-            ).from_yaml.return_value = config
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter"))
-            create = stack.enter_context(patch("colors_of_meaning.interface.cli.eval._create_retriever"))
-            create.return_value = (Mock(), 12.0)
-            use_case_class = stack.enter_context(patch("colors_of_meaning.interface.cli.eval.RetrievalEvaluateUseCase"))
-            use_case = Mock()
-            use_case.execute.return_value = _retrieval_evaluation(bits_per_token=12.0)
-            use_case_class.return_value = use_case
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval.SklearnMetricsCalculator"))
-            stack.enter_context(patch("builtins.print"))
-            config_path = tmp_path / "config.yaml"
-            config_path.write_text("dummy")
+    def test_should_build_the_retrieval_evaluation_with_the_requested_k_values_when_task_is_retrieval(self) -> None:
+        patched = _run_retrieval(EvalArgs(method="color", task="retrieval", k_values=[1, 5]))
 
-            main(EvalArgs(config=str(config_path), method="color", task="retrieval"))
+        patched.use_case_class.assert_called_once_with(
+            patched.retriever, patched.metrics_class.return_value, patched.dataset_class.return_value, [1, 5]
+        )
 
-        use_case.execute.assert_called_once()
+    def test_should_evaluate_retrieval_at_the_retriever_bits_per_token_when_task_is_retrieval(self) -> None:
+        patched = _run_retrieval(EvalArgs(method="color", task="retrieval"))
+
+        patched.use_case_class.return_value.execute.assert_called_once_with(
+            bits_per_token=12.0, max_samples=400, seed=7
+        )

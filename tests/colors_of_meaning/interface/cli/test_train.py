@@ -1,5 +1,7 @@
+from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch, mock_open
+from types import SimpleNamespace
+from unittest.mock import ANY, Mock, create_autospec, patch
 import numpy as np
 import pytest
 
@@ -38,6 +40,48 @@ from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import 
 from colors_of_meaning.infrastructure.ml.supervised_pytorch_color_mapper import (
     SupervisedPyTorchColorMapper,
 )
+from colors_of_meaning.domain.repository.color_codebook_repository import ColorCodebookRepository
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
+
+TRAIN = "colors_of_meaning.interface.cli.train"
+EMBEDDED_TEXTS = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+
+
+def _training_config() -> Mock:
+    config = Mock()
+    config.training.batch_size = 16
+    config.training.epochs = 10
+    config.training.learning_rate = 0.001
+    config.training.seed = 42
+    config.codebook.bins_per_dimension = 4
+    config.codebook.num_bins = 64
+    return config
+
+
+def _run_training_main(args: TrainArgs) -> SimpleNamespace:
+    with ExitStack() as stack:
+        patched = SimpleNamespace(
+            config_class=stack.enter_context(patch(f"{TRAIN}.SynestheticConfig")),
+            seed_everything=stack.enter_context(patch(f"{TRAIN}.seed_everything")),
+            adapter_class=stack.enter_context(patch(f"{TRAIN}.SentenceEmbeddingAdapter")),
+            create_mapper=stack.enter_context(patch(f"{TRAIN}._create_color_mapper")),
+            repository_class=stack.enter_context(patch(f"{TRAIN}.FileColorCodebookRepository")),
+            use_case_class=stack.enter_context(patch(f"{TRAIN}.TrainColorMappingUseCase", autospec=True)),
+        )
+        stack.enter_context(patch("builtins.print"))
+        patched.config_class.from_yaml.return_value = _training_config()
+        patched.repository_class.return_value = create_autospec(ColorCodebookRepository, instance=True)
+        patched.adapter_class.return_value.encode_batch.return_value = EMBEDDED_TEXTS
+        patched.create_mapper.return_value = create_autospec(ColorMapper, instance=True)
+        patched.use_case_class.return_value.execute.return_value = -0.5
+        main(args)
+    return patched
+
+
+def _texts_file(tmp_path: Path) -> str:
+    dataset_path = tmp_path / "train.txt"
+    dataset_path.write_text("text1\ntext2\n\ntext3\n")
+    return str(dataset_path)
 
 
 class TestDocumentsSource:
@@ -351,32 +395,54 @@ class TestConfigureSupervisedMapper:
 
 
 class TestExecuteTraining:
-    @patch("colors_of_meaning.interface.cli.train.FileColorCodebookRepository")
-    @patch("colors_of_meaning.interface.cli.train.TrainColorMappingUseCase")
+    @patch(f"{TRAIN}.FileColorCodebookRepository")
+    @patch(f"{TRAIN}.TrainColorMappingUseCase", autospec=True)
     @patch("builtins.print")
-    def test_should_execute_training_use_case(
+    def test_should_train_on_the_configured_schedule_into_the_named_outputs_when_training(
         self,
-        mock_print: Mock,
+        _mock_print: Mock,
         mock_use_case_class: Mock,
         mock_repo_class: Mock,
     ) -> None:
-        mock_use_case = Mock()
-        mock_use_case.execute.return_value = -0.5
-        mock_use_case_class.return_value = mock_use_case
-
-        mock_config = Mock()
-        mock_config.training.epochs = 10
-        mock_config.training.learning_rate = 0.001
-        mock_config.training.seed = 42
-        mock_config.codebook.bins_per_dimension = 4
-
-        args = TrainArgs()
-        mock_mapper = Mock()
+        mock_repo_class.return_value = create_autospec(ColorCodebookRepository, instance=True)
+        mock_use_case_class.return_value.execute.return_value = -0.5
+        args = TrainArgs(output_model="model.pth", output_codebook="codebook_64", codebook_mode="learned")
         embeddings = np.array([[1.0, 2.0], [3.0, 4.0]])
 
-        _execute_training(args, mock_config, mock_mapper, embeddings)
+        _execute_training(args, _training_config(), create_autospec(ColorMapper, instance=True), embeddings)
 
-        mock_use_case.execute.assert_called_once()
+        mock_use_case_class.return_value.execute.assert_called_once_with(
+            embeddings=embeddings,
+            evaluation_embeddings=ANY,
+            epochs=10,
+            learning_rate=0.001,
+            bins_per_dimension=4,
+            model_name="model.pth",
+            codebook_name="codebook_64",
+            codebook_mode="learned",
+            num_bins=64,
+            seed=42,
+        )
+
+    @patch(f"{TRAIN}.FileColorCodebookRepository")
+    @patch(f"{TRAIN}.TrainColorMappingUseCase", autospec=True)
+    @patch("builtins.print")
+    def test_should_select_checkpoints_on_a_seeded_capped_subset_when_the_embeddings_exceed_the_cap(
+        self,
+        _mock_print: Mock,
+        mock_use_case_class: Mock,
+        mock_repo_class: Mock,
+    ) -> None:
+        mock_repo_class.return_value = create_autospec(ColorCodebookRepository, instance=True)
+        mock_use_case_class.return_value.execute.return_value = -0.5
+        embeddings = np.arange(600, dtype=np.float64).reshape(300, 2)
+
+        _execute_training(TrainArgs(), _training_config(), create_autospec(ColorMapper, instance=True), embeddings)
+
+        np.testing.assert_array_equal(
+            mock_use_case_class.return_value.execute.call_args.kwargs["evaluation_embeddings"],
+            embeddings[np.random.default_rng(42).permutation(300)[:256]],
+        )
 
     @patch("colors_of_meaning.interface.cli.train.FileColorCodebookRepository")
     @patch("colors_of_meaning.interface.cli.train.TrainColorMappingUseCase")
@@ -438,72 +504,23 @@ class TestCreateCodebookFactory:
 
 
 class TestTrainCLI:
-    @patch("colors_of_meaning.interface.cli.train.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.train.SentenceEmbeddingAdapter")
-    @patch("colors_of_meaning.interface.cli.train._create_color_mapper")
-    @patch("colors_of_meaning.interface.cli.train.FileColorCodebookRepository")
-    @patch("colors_of_meaning.interface.cli.train.TrainColorMappingUseCase")
-    @patch("builtins.open", new_callable=mock_open, read_data="text1\ntext2\ntext3\n")
-    @patch("builtins.print")
-    def test_should_execute_training_workflow(
-        self,
-        mock_print: Mock,
-        mock_file: Mock,
-        mock_use_case_class: Mock,
-        mock_repo_class: Mock,
-        mock_create_mapper: Mock,
-        mock_adapter_class: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
-    ) -> None:
-        mock_config = Mock()
-        mock_config.training.batch_size = 32
-        mock_config.training.epochs = 10
-        mock_config.training.learning_rate = 0.001
-        mock_config.training.device = "cpu"
-        mock_config.training.seed = 42
-        mock_config.codebook.bins_per_dimension = 4
-        mock_config.projector.embedding_dim = 384
-        mock_config.projector.hidden_dim_1 = 128
-        mock_config.projector.hidden_dim_2 = 64
-        mock_config.projector.dropout_rate = 0.1
-        mock_config_class.from_yaml.return_value = mock_config
+    def test_should_load_the_config_from_the_given_path_when_training(self, tmp_path: Path) -> None:
+        patched = _run_training_main(TrainArgs(config="custom.yaml", dataset_path=_texts_file(tmp_path)))
 
-        mock_adapter = Mock()
-        mock_adapter.encode_batch.return_value = np.array([[1.0, 2.0], [3.0, 4.0]])
-        mock_adapter_class.return_value = mock_adapter
+        patched.config_class.from_yaml.assert_called_once_with("custom.yaml")
 
-        mock_mapper = Mock()
-        mock_create_mapper.return_value = mock_mapper
+    def test_should_embed_the_non_blank_dataset_lines_once_when_training(self, tmp_path: Path) -> None:
+        patched = _run_training_main(TrainArgs(dataset_path=_texts_file(tmp_path)))
 
-        mock_repo = Mock()
-        mock_repo_class.return_value = mock_repo
-
-        mock_use_case = Mock()
-        mock_use_case.execute.return_value = -0.5
-        mock_use_case_class.return_value = mock_use_case
-
-        config_path = tmp_path / "config.yaml"
-        dataset_path = tmp_path / "train.txt"
-        output_model = tmp_path / "model.pth"
-        output_codebook = tmp_path / "codebook"
-
-        config_path.write_text("dummy")
-        dataset_path.write_text("text1\ntext2\ntext3\n")
-
-        args = TrainArgs(
-            config=str(config_path),
-            dataset_path=str(dataset_path),
-            output_model=str(output_model),
-            output_codebook=str(output_codebook),
-            mapper_type="unconstrained",
+        patched.adapter_class.return_value.encode_batch.assert_called_once_with(
+            ["text1", "text2", "text3"], batch_size=16, show_progress=True
         )
 
-        main(args)
+    def test_should_train_the_created_mapper_on_the_embedded_texts_when_training(self, tmp_path: Path) -> None:
+        patched = _run_training_main(TrainArgs(dataset_path=_texts_file(tmp_path)))
 
-        mock_config_class.from_yaml.assert_called_once_with(str(config_path))
-        mock_adapter.encode_batch.assert_called_once()
-        mock_use_case.execute.assert_called_once()
+        assert patched.use_case_class.call_args.kwargs["color_mapper"] is patched.create_mapper.return_value
+        assert patched.use_case_class.return_value.execute.call_args.kwargs["embeddings"] is EMBEDDED_TEXTS
 
     @patch("colors_of_meaning.interface.cli.train.SynestheticConfig")
     @patch("colors_of_meaning.interface.cli.train.SentenceEmbeddingAdapter")

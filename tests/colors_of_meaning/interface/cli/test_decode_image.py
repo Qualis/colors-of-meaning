@@ -1,10 +1,14 @@
 import pickle
+from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import create_autospec, patch
 
 import pytest
 
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
+from colors_of_meaning.domain.service.document_image_renderer import DocumentImageRenderer
 from colors_of_meaning.interface.cli.decode_image import (
     DecodeImageArgs,
     _load_corpus,
@@ -13,6 +17,33 @@ from colors_of_meaning.interface.cli.decode_image import (
 )
 
 MODULE = "colors_of_meaning.interface.cli.decode_image"
+
+
+def _run_decode_main(args: DecodeImageArgs) -> SimpleNamespace:
+    with ExitStack() as stack:
+        patched = SimpleNamespace(
+            load_codebook=stack.enter_context(patch(f"{MODULE}.load_codebook")),
+            load_corpus=stack.enter_context(patch(f"{MODULE}._load_corpus")),
+            use_case_class=stack.enter_context(patch(f"{MODULE}.DecodeImageToDocumentUseCase", autospec=True)),
+        )
+        stack.enter_context(
+            patch(
+                f"{MODULE}.WassersteinDistanceCalculator",
+                return_value=create_autospec(DistanceCalculator, instance=True),
+            )
+        )
+        stack.enter_context(
+            patch(
+                f"{MODULE}.PillowDocumentImageRenderer",
+                return_value=create_autospec(DocumentImageRenderer, instance=True),
+            )
+        )
+        stack.enter_context(patch(f"{MODULE}.CompareDocumentsUseCase"))
+        stack.enter_context(patch("builtins.print"))
+        document = ColoredDocument.from_color_sequence([0, 1], num_bins=8, document_id="decoded")
+        patched.use_case_class.return_value.execute.return_value = (document, [("source_doc", 0.05)])
+        main(args)
+    return patched
 
 
 class TestDecodeImageArgs:
@@ -52,27 +83,15 @@ class TestPrintSummary:
 
 
 class TestDecodeImageMain:
-    @patch(f"{MODULE}.DecodeImageToDocumentUseCase")
-    @patch(f"{MODULE}.PillowDocumentImageRenderer")
-    @patch(f"{MODULE}.CompareDocumentsUseCase")
-    @patch(f"{MODULE}.WassersteinDistanceCalculator")
-    @patch(f"{MODULE}._load_corpus")
-    @patch(f"{MODULE}.load_codebook")
-    @patch("builtins.print")
-    def test_should_decode_image_and_print_summary(
-        self,
-        _mock_print: Mock,
-        _mock_load_codebook: Mock,
-        mock_load_corpus: Mock,
-        _mock_distance_class: Mock,
-        _mock_compare_class: Mock,
-        _mock_renderer_class: Mock,
-        mock_use_case_class: Mock,
-    ) -> None:
-        mock_load_corpus.return_value = []
-        document = ColoredDocument.from_color_sequence([0, 1], num_bins=8, document_id="decoded")
-        mock_use_case_class.return_value.execute.return_value = (document, [("source_doc", 0.05)])
+    def test_should_decode_the_given_image_against_the_loaded_corpus_when_k_is_given(self) -> None:
+        patched = _run_decode_main(DecodeImageArgs(image_path="page.png", encoded_documents="corpus.pkl", k=3))
 
-        main(DecodeImageArgs())
+        patched.load_corpus.assert_called_once_with("corpus.pkl")
+        patched.use_case_class.return_value.execute.assert_called_once_with(
+            "page.png", patched.load_codebook.return_value, patched.load_corpus.return_value, k=3
+        )
 
-        mock_use_case_class.return_value.execute.assert_called_once()
+    def test_should_load_the_named_codebook_when_a_codebook_name_is_given(self) -> None:
+        patched = _run_decode_main(DecodeImageArgs(image_path="page.png", codebook_name="codebook_64"))
+
+        patched.load_codebook.assert_called_once_with("codebook_64")

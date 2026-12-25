@@ -1,6 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock, create_autospec
 
 import numpy as np
 import pytest
@@ -11,6 +11,8 @@ from colors_of_meaning.domain.model.objective_comparison import (
     ObjectiveArmResult,
     ObjectiveComparison,
 )
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
 from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
     AGNewsDatasetAdapter,
 )
@@ -62,7 +64,7 @@ CHALLENGER_ARM = "delta_e_correlation"
 EMBEDDING_DIM = 6
 
 
-def _config() -> Mock:
+def _config(epochs: int = 1) -> Mock:
     config = Mock()
     config.projector.embedding_dim = EMBEDDING_DIM
     config.projector.hidden_dim_1 = 5
@@ -70,7 +72,7 @@ def _config() -> Mock:
     config.projector.dropout_rate = 0.0
     config.training.device = "cpu"
     config.training.seed = 42
-    config.training.epochs = 1
+    config.training.epochs = epochs
     config.training.learning_rate = 0.01
     config.training.batch_size = 4
     config.codebook.bins_per_dimension = 2
@@ -157,13 +159,25 @@ class TestTrainedMapperCache:
         cache = TrainedMapperCache(CompareObjectivesArgs(), _config(), _embeddings(4))
         return SimpleNamespace(cache=cache, train_use_case=train_use_case)
 
-    def test_should_train_an_objective_arm_once_per_seed(self, mocker) -> None:
-        context = self._cache(mocker)
+    def test_should_train_an_objective_arm_once_per_seed_when_it_is_requested_twice(self, mocker) -> None:
+        train_use_case = mocker.patch(f"{MODULE}.TrainColorMappingUseCase")
+        selection = _embeddings(4)
+        cache = TrainedMapperCache(CompareObjectivesArgs(model_dir="runs/objectives"), _config(epochs=3), selection)
+        first = _request(BASELINE_ARM, seed=7)
 
-        context.cache.mapper(_request(BASELINE_ARM))
-        context.cache.mapper(_request(BASELINE_ARM))
+        cache.mapper(first)
+        cache.mapper(_request(BASELINE_ARM, seed=7))
 
-        assert context.train_use_case.call_count == 1
+        train_use_case.return_value.execute.assert_called_once_with(
+            embeddings=first.train_embeddings,
+            evaluation_embeddings=selection,
+            epochs=3,
+            learning_rate=0.01,
+            bins_per_dimension=2,
+            model_name=f"runs/objectives/{BASELINE_ARM}_seed7.pth",
+            codebook_name=f"{BASELINE_ARM}_seed7",
+            seed=7,
+        )
 
     def test_should_share_one_training_between_the_head_control_and_its_preclamp_twin(self, mocker) -> None:
         context = self._cache(mocker)
@@ -180,13 +194,16 @@ class TestTrainedMapperCache:
 
         assert context.train_use_case.call_count == 0
 
-    def test_should_train_each_seed_separately(self, mocker) -> None:
+    def test_should_train_each_seed_separately_when_one_arm_is_requested_under_two_seeds(self, mocker) -> None:
         context = self._cache(mocker)
 
         context.cache.mapper(_request(BASELINE_ARM, seed=1))
         context.cache.mapper(_request(BASELINE_ARM, seed=2))
 
-        assert context.train_use_case.call_count == 2
+        trained_seeds = [
+            trained.kwargs["seed"] for trained in context.train_use_case.return_value.execute.call_args_list
+        ]
+        assert trained_seeds == [1, 2]
 
     def test_should_select_the_checkpoint_on_the_held_out_selection_slice(self, mocker) -> None:
         context = self._cache(mocker)
@@ -416,14 +433,18 @@ class TestHeldOutSplit:
 class TestCompareObjectivesCli:
     def _setup(self, mocker, tmp_path, **overrides) -> SimpleNamespace:
         mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = _config()
-        dataset = mocker.patch(f"{MODULE}.AGNewsDatasetAdapter")
+        dataset = mocker.patch(
+            f"{MODULE}.AGNewsDatasetAdapter", return_value=create_autospec(DatasetRepository, instance=True)
+        )
         dataset.return_value.get_samples.return_value = [Mock(text="a")] * 6
         embedding = mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
         embedding.return_value.encode_batch.return_value = _embeddings(6)
         mocker.patch(f"{MODULE}.load_codebook", return_value=ColorCodebook.create_uniform_grid(bins_per_dimension=2))
         use_case = mocker.patch(f"{MODULE}.CompareStructureObjectivesUseCase")
         use_case.return_value.execute.return_value = _comparison(_arm(BASELINE_ARM, -0.39), _arm(CHALLENGER_ARM, -0.45))
-        renderer = mocker.patch(f"{MODULE}.MatplotlibFigureRenderer")
+        renderer = mocker.patch(
+            f"{MODULE}.MatplotlibFigureRenderer", return_value=create_autospec(FigureRenderer, instance=True)
+        )
         mocker.patch("builtins.print")
         args = CompareObjectivesArgs(
             output_path=str(tmp_path / "structure_objective.md"),
@@ -433,7 +454,7 @@ class TestCompareObjectivesCli:
             structure_samples=4,
             **overrides,
         )
-        return SimpleNamespace(use_case=use_case, renderer=renderer, args=args)
+        return SimpleNamespace(use_case=use_case, renderer=renderer, embedding=embedding, args=args)
 
     def test_should_write_the_report_to_the_output_path(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path)
@@ -457,12 +478,17 @@ class TestCompareObjectivesCli:
 
         assert "Adopted arm" in (tmp_path / "structure_objective.md").read_text()
 
-    def test_should_render_the_comparison_figure(self, mocker, tmp_path) -> None:
+    def test_should_render_the_final_comparison_to_the_figure_path(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path)
+        nominating = _comparison(_arm(BASELINE_ARM, -0.39), _arm(CHALLENGER_ARM, -0.45))
+        final = _comparison(_arm(BASELINE_ARM, -0.41), _arm(CHALLENGER_ARM, -0.52))
+        context.use_case.return_value.execute.side_effect = [nominating, final]
 
         main(context.args)
 
-        assert context.renderer.return_value.render_objective_comparison.call_count == 1
+        context.renderer.return_value.render_objective_comparison.assert_called_once_with(
+            final, context.args.figure_path
+        )
 
     def test_should_forward_the_requested_arms_to_the_use_case(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, arms=[BASELINE_ARM])
@@ -504,18 +530,70 @@ class TestCompareObjectivesCli:
         assert context.use_case.call_args.kwargs["downstream_bits_per_token"] == 3.0
 
     def test_should_run_a_single_pass_when_no_downstream_arm_is_nominated(self, mocker, tmp_path) -> None:
-        context = self._setup(mocker, tmp_path, downstream_top_k=0)
+        context = self._setup(
+            mocker, tmp_path, downstream_top_k=0, arms=[BASELINE_ARM], seeds=[3], controls=[NOISE_CONTROL]
+        )
 
         main(context.args)
 
-        assert context.use_case.return_value.execute.call_count == 1
+        context.use_case.return_value.execute.assert_called_once_with(
+            train_embeddings=ANY,
+            eval_embeddings=ANY,
+            arms=[BASELINE_ARM],
+            seeds=[3],
+            baseline_arm=BASELINE_ARM,
+            controls=[NOISE_CONTROL],
+            log_decision=False,
+            correlation_id=ANY,
+        )
+
+    def test_should_repeat_the_requested_axes_on_the_downstream_pass_when_arms_are_nominated(
+        self, mocker, tmp_path
+    ) -> None:
+        context = self._setup(
+            mocker,
+            tmp_path,
+            arms=[BASELINE_ARM, CHALLENGER_ARM],
+            seeds=[3],
+            controls=[NOISE_CONTROL, COMMITTED_CONTROL],
+            downstream_seeds=[5],
+        )
+
+        main(context.args)
+
+        context.use_case.return_value.execute.assert_called_with(
+            train_embeddings=ANY,
+            eval_embeddings=ANY,
+            arms=[BASELINE_ARM, CHALLENGER_ARM],
+            seeds=[3],
+            baseline_arm=BASELINE_ARM,
+            controls=[NOISE_CONTROL, COMMITTED_CONTROL],
+            downstream_arms=[BASELINE_ARM, CHALLENGER_ARM, COMMITTED_CONTROL],
+            downstream_seeds=[5],
+            correlation_id=ANY,
+        )
+
+    def test_should_score_the_structure_slice_against_the_training_split_on_both_passes(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path)
+        train = _embeddings(6)
+        held_out = np.random.default_rng(1).normal(size=(6, EMBEDDING_DIM)).astype(np.float32)
+        context.embedding.return_value.encode_batch.side_effect = [train, held_out]
+
+        main(context.args)
+
+        passes = context.use_case.return_value.execute.call_args_list
+        passed = [(run.kwargs["train_embeddings"] is train, run.kwargs["eval_embeddings"].tolist()) for run in passes]
+        assert passed == [(True, held_out[2:].tolist())] * 2
 
     def test_should_still_log_the_decision_when_no_downstream_arm_is_nominated(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, downstream_top_k=0)
 
         main(context.args)
 
-        assert context.use_case.return_value.log_decision.call_count == 1
+        execute = context.use_case.return_value.execute
+        context.use_case.return_value.log_decision.assert_called_once_with(
+            execute.return_value, execute.call_args.kwargs["correlation_id"]
+        )
 
     def test_should_thread_one_correlation_id_through_both_passes(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path)

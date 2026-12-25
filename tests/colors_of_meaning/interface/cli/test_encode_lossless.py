@@ -1,6 +1,7 @@
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
+from colors_of_meaning.domain.service.data_image_codec import DataImageCodec
 from colors_of_meaning.interface.cli.encode_lossless import (
     EncodeLosslessArgs,
     _resolve_text,
@@ -39,14 +40,16 @@ class TestResolveText:
 
 
 class TestEncodeLosslessMain:
-    @patch(f"{MODULE}.EncodeTextToImageUseCase")
+    @patch(f"{MODULE}.EncodeTextToImageUseCase", autospec=True)
     @patch(f"{MODULE}.PillowDataImageCodec")
     @patch("builtins.print")
-    def test_should_encode_resolved_text_to_pages(
-        self, _mock_print: Mock, _mock_codec_class: Mock, mock_use_case_class: Mock
+    def test_should_encode_the_resolved_text_at_the_requested_cell_size_and_dpi_when_encoding(
+        self, _mock_print: Mock, mock_codec_class: Mock, mock_use_case_class: Mock
     ) -> None:
-        mock_use_case_class.return_value.execute.return_value = ["reports/figures/document_exact.png"]
+        mock_codec_class.return_value = create_autospec(DataImageCodec, instance=True)
+        mock_use_case_class.return_value.execute.return_value = ["page.png"]
 
-        main(EncodeLosslessArgs(text="hello"))
+        main(EncodeLosslessArgs(text="hello", output_path="page.png", dpi=150, cell_size=6))
 
-        mock_use_case_class.return_value.execute.assert_called_once()
+        mock_codec_class.assert_called_once_with(cell_size=6)
+        mock_use_case_class.return_value.execute.assert_called_once_with("hello", "page.png", 150)
