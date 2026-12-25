@@ -1,4 +1,4 @@
-from unittest.mock import Mock
+from unittest.mock import Mock, create_autospec
 
 import numpy as np
 
@@ -6,6 +6,7 @@ from colors_of_meaning.application.use_case.encode_document_to_image_use_case im
     EncodeDocumentToImageUseCase,
 )
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.domain.service.document_image_renderer import DocumentImageRenderer
 
 
 def _build_encode_use_case() -> Mock:
@@ -18,13 +19,20 @@ def _build_encode_use_case() -> Mock:
 
 
 class TestEncodeDocumentToImageUseCase:
-    def test_should_render_image_after_encoding(self) -> None:
-        renderer = Mock()
-        use_case = EncodeDocumentToImageUseCase(_build_encode_use_case(), renderer)
+    def test_should_render_the_encoded_document_with_its_codebook_when_encoding_to_an_image(self) -> None:
+        encode_use_case = _build_encode_use_case()
+        renderer = create_autospec(DocumentImageRenderer, instance=True)
+        use_case = EncodeDocumentToImageUseCase(encode_use_case, renderer)
 
         use_case.execute(np.zeros((3, 8)), "doc_0", "score", "/out/a4.png", 300)
 
-        renderer.render_document_image.assert_called_once()
+        renderer.render_document_image.assert_called_once_with(
+            encode_use_case.execute.return_value,
+            encode_use_case.quantized_mapper.codebook,
+            "score",
+            "/out/a4.png",
+            300,
+        )
 
     def test_should_return_encoded_document(self) -> None:
         encode_use_case = _build_encode_use_case()

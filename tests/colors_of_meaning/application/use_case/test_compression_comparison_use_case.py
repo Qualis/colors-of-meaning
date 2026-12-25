@@ -26,7 +26,7 @@ class TestCompressionComparisonUseCase:
         )
 
         use_case = CompressionComparisonUseCase(baselines=[mock_baseline_1, mock_baseline_2])
-        embeddings = np.random.randn(10, 384).astype(np.float32)
+        embeddings = np.random.default_rng(0).standard_normal((10, 384)).astype(np.float32)
 
         results = use_case.execute(embeddings)
 
@@ -41,7 +41,7 @@ class TestCompressionComparisonUseCase:
         )
 
         use_case = CompressionComparisonUseCase(baselines=[mock_baseline])
-        embeddings = np.random.randn(10, 384).astype(np.float32)
+        embeddings = np.random.default_rng(0).standard_normal((10, 384)).astype(np.float32)
 
         results = use_case.execute(embeddings)
 
@@ -56,7 +56,7 @@ class TestCompressionComparisonUseCase:
         )
 
         use_case = CompressionComparisonUseCase(baselines=[mock_baseline])
-        embeddings = np.random.randn(10, 384).astype(np.float32)
+        embeddings = np.random.default_rng(0).standard_normal((10, 384)).astype(np.float32)
 
         results = use_case.execute(embeddings)
 
@@ -71,7 +71,7 @@ class TestCompressionComparisonUseCase:
         )
 
         use_case = CompressionComparisonUseCase(baselines=[mock_baseline])
-        embeddings = np.random.randn(10, 384).astype(np.float32)
+        embeddings = np.random.default_rng(0).standard_normal((10, 384)).astype(np.float32)
 
         results = use_case.execute(embeddings)
 
@@ -79,7 +79,7 @@ class TestCompressionComparisonUseCase:
 
     def test_should_handle_empty_baselines(self) -> None:
         use_case = CompressionComparisonUseCase(baselines=[])
-        embeddings = np.random.randn(10, 384).astype(np.float32)
+        embeddings = np.random.default_rng(0).standard_normal((10, 384)).astype(np.float32)
 
         results = use_case.execute(embeddings)
 
@@ -95,7 +95,7 @@ class TestCompressionComparisonUseCase:
         )
 
         use_case = CompressionComparisonUseCase(baselines=[mock_baseline])
-        embeddings = np.random.randn(10, 384).astype(np.float32)
+        embeddings = np.random.default_rng(0).standard_normal((10, 384)).astype(np.float32)
 
         results = use_case.execute(embeddings)
 

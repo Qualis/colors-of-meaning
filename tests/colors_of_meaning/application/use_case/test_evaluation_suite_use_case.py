@@ -1,8 +1,9 @@
 from typing import Callable, List
-from unittest.mock import Mock
+from unittest.mock import Mock, call, create_autospec
 
 import pytest
 
+from colors_of_meaning.application.use_case.evaluate_use_case import EvaluateUseCase
 from colors_of_meaning.application.use_case.evaluation_suite_use_case import (
     EvaluatedCell,
     EvaluationCell,
@@ -62,7 +63,7 @@ def _factory(evaluate_use_case: Mock) -> Mock:
 
 
 def _evaluate_use_case(result: EvaluationResult) -> Mock:
-    evaluate_use_case = Mock()
+    evaluate_use_case = create_autospec(EvaluateUseCase, instance=True)
     evaluate_use_case.execute.return_value = result
     return evaluate_use_case
 
@@ -117,13 +118,13 @@ class TestEvaluationSuiteUseCase:
 
         assert evaluated[0].seconds == pytest.approx(2.5)
 
-    def test_should_build_an_evaluate_use_case_per_cell(self) -> None:
+    def test_should_build_an_evaluate_use_case_per_cell_when_several_cells_are_executed(self) -> None:
         factory = _factory(_evaluate_use_case(_evaluation_result()))
         suite = EvaluationSuiteUseCase(factory)
 
         suite.execute([_cell(), _cell(distance="jensen_shannon")])
 
-        assert factory.call_count == 2
+        assert factory.call_args_list == [call(_cell()), call(_cell(distance="jensen_shannon"))]
 
     def test_should_leave_retrieval_absent_when_no_retrieval_factory_provided(self) -> None:
         suite = EvaluationSuiteUseCase(_factory(_evaluate_use_case(_evaluation_result())))

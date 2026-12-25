@@ -1,6 +1,6 @@
 import pytest
 from assertpy import assert_that
-from unittest.mock import MagicMock
+from unittest.mock import call, create_autospec
 
 from colors_of_meaning.application.use_case.health_use_case import HealthUseCase
 from colors_of_meaning.domain.health.health_checker import HealthChecker
@@ -9,7 +9,7 @@ from colors_of_meaning.domain.health.health_status import HealthResult, HealthSt
 
 @pytest.fixture
 def mock_health_checker():
-    health_checker = MagicMock(spec=HealthChecker)
+    health_checker = create_autospec(HealthChecker, instance=True)
 
     liveness_result = HealthResult(HealthStatus.HEALTHY)
     health_checker.check_liveness.return_value = liveness_result
@@ -35,15 +35,15 @@ class TestHealthUseCase:
         result = use_case.check_readiness()
         assert_that(result.is_healthy).is_true()
 
-    def test_should_delegate_liveness_check_to_health_checker(self, mock_health_checker):
+    def test_should_ask_only_for_liveness_when_liveness_is_checked(self, mock_health_checker):
         use_case = HealthUseCase(mock_health_checker)
         use_case.check_liveness()
-        mock_health_checker.check_liveness.assert_called_once()
+        assert_that(mock_health_checker.mock_calls).is_equal_to([call.check_liveness()])
 
-    def test_should_delegate_readiness_check_to_health_checker(self, mock_health_checker):
+    def test_should_ask_only_for_readiness_when_readiness_is_checked(self, mock_health_checker):
         use_case = HealthUseCase(mock_health_checker)
         use_case.check_readiness()
-        mock_health_checker.check_readiness.assert_called_once()
+        assert_that(mock_health_checker.mock_calls).is_equal_to([call.check_readiness()])
 
     def test_should_return_result_from_liveness_check(self, mock_health_checker):
         expected_result = HealthResult(HealthStatus.HEALTHY)

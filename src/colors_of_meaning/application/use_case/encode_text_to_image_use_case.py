@@ -26,7 +26,6 @@ class EncodeTextToImageUseCase:
                 "compressed_bytes": len(compress_text(text)),
                 "pages": len(paths),
                 "dpi": dpi,
-                "cell_size": getattr(self.codec, "cell_size", None),
                 "output_paths": paths,
             },
         )

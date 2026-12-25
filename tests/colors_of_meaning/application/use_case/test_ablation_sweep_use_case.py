@@ -1,4 +1,4 @@
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, create_autospec, patch
 
 import numpy as np
 from assertpy import assert_that
@@ -6,6 +6,11 @@ from assertpy import assert_that
 from colors_of_meaning.application.use_case.ablation_sweep_use_case import AblationSweepUseCase
 from colors_of_meaning.application.use_case.evaluate_use_case import EvaluateUseCase
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.domain.service.classifier import Classifier
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
+from colors_of_meaning.domain.service.metrics_calculator import MetricsCalculator
+from colors_of_meaning.domain.service.structure_preservation_evaluator import StructurePreservationEvaluator
 
 
 def _evaluation_result() -> EvaluationResult:
@@ -91,18 +96,18 @@ class TestAblationSweepUseCase:
 
         assert_that(results[0].result).is_equal_to(standalone)
 
-    def test_should_quantize_evaluation_colors_through_codebook_for_structure_score(self) -> None:
+    def test_should_quantize_evaluation_colors_through_codebook_when_scoring_structure(self) -> None:
         codebook = Mock()
         codebook.quantize.return_value = 7
-        color_mapper = Mock()
+        color_mapper = create_autospec(ColorMapper, instance=True)
         color_mapper.embed_batch_to_lab.return_value = [Mock(), Mock()]
-        structure_evaluator = Mock()
+        structure_evaluator = create_autospec(StructurePreservationEvaluator, instance=True)
         structure_evaluator.evaluate.return_value = -0.4
 
         use_case = AblationSweepUseCase(
-            classifier_factory=Mock(return_value=Mock()),
-            metrics_calculator=Mock(),
-            dataset_repository=Mock(),
+            classifier_factory=Mock(return_value=create_autospec(Classifier, instance=True)),
+            metrics_calculator=create_autospec(MetricsCalculator, instance=True),
+            dataset_repository=create_autospec(DatasetRepository, instance=True),
             color_mapper=color_mapper,
             structure_preservation_evaluator=structure_evaluator,
             codebooks=[("grid1024", codebook)],
@@ -111,4 +116,4 @@ class TestAblationSweepUseCase:
 
         use_case.execute(np.zeros((2, 3)))
 
-        assert codebook.get_color.call_count == 2
+        assert codebook.get_color.call_args_list == [call(7), call(7)]
