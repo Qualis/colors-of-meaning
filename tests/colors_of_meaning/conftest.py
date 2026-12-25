@@ -1,19 +1,11 @@
 import logging
 from typing import Iterator, List
-from unittest.mock import Mock
 
 import pytest
 import torch
 
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
-from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.infrastructure.observability.json_logging import PACKAGE_LOGGER_NAME
-
-
-@pytest.fixture
-def mock_dataset_repository() -> Mock:
-    mock_repository = Mock(spec=DatasetRepository)
-    return mock_repository
 
 
 @pytest.fixture

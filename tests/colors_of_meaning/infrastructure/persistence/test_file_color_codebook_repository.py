@@ -6,20 +6,18 @@ from colors_of_meaning.domain.model.lab_color import LabColor
 
 
 class TestFileColorCodebookRepository:
-    def test_should_save_and_load_codebook(self, tmp_path: Path) -> None:
+    def test_should_load_an_equal_codebook_when_reloaded_from_disk(self, tmp_path: Path) -> None:
         repo = FileColorCodebookRepository(base_path=str(tmp_path))
         colors = [
-            LabColor(l=0.0, a=0.0, b=0.0),
-            LabColor(l=50.0, a=0.0, b=0.0),
+            LabColor(l=12.3456789012, a=-40.2512345678, b=60.7598765432),
+            LabColor(l=87.5432109876, a=33.0123456789, b=-90.5987654321),
         ]
         codebook = ColorCodebook(colors=colors, num_bins=2)
 
         repo.save(codebook, "test_codebook")
-        loaded = repo.load("test_codebook")
+        loaded = FileColorCodebookRepository(base_path=str(tmp_path)).load("test_codebook")
 
-        assert loaded is not None
-        assert loaded.num_bins == 2
-        assert len(loaded.colors) == 2
+        assert loaded == codebook
 
     def test_should_return_none_when_codebook_not_found(self, tmp_path: Path) -> None:
         repo = FileColorCodebookRepository(base_path=str(tmp_path))

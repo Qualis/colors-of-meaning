@@ -1,5 +1,5 @@
-from typing import List
-from unittest.mock import Mock
+from typing import Dict, List, Tuple
+from unittest.mock import ANY, Mock, create_autospec
 
 import numpy as np
 import pytest
@@ -34,7 +34,41 @@ from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.model.lab_color import LabColor
-from colors_of_meaning.domain.service.compression_baseline import CompressedResult
+from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
+from colors_of_meaning.domain.service.compression_baseline import CompressedResult, CompressionBaseline
+from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
+from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
+
+GREY_RAMP_STEP = 25.0
+GREY_RAMP = ColorCodebook(
+    colors=[LabColor(l=GREY_RAMP_STEP * index, a=0.0, b=0.0) for index in range(4)],
+    num_bins=4,
+)
+
+
+def _greys(*bins: int) -> List[LabColor]:
+    return [LabColor(l=GREY_RAMP_STEP * bin_index, a=0.0, b=0.0) for bin_index in bins]
+
+
+def _grey_ramp_mapper_returning(*batches: List[LabColor]) -> QuantizedColorMapper:
+    color_mapper = create_autospec(ColorMapper, instance=True)
+    color_mapper.embed_batch_to_lab.side_effect = list(batches)
+    return QuantizedColorMapper(color_mapper, GREY_RAMP)
+
+
+def _distance_calculator_reading(distances: Dict[Tuple[str, str], float]) -> DistanceCalculator:
+    calculator = create_autospec(DistanceCalculator, instance=True)
+    calculator.compute_distance.side_effect = lambda doc1, doc2: distances[(doc1.document_id, doc2.document_id)]
+    return calculator
+
+
+def _baseline_reporting(name: str, compressed_size_bits: int) -> CompressionBaseline:
+    baseline = create_autospec(CompressionBaseline, instance=True)
+    baseline.name.return_value = name
+    baseline.compress.return_value = CompressedResult(
+        compressed_size_bits=compressed_size_bits, original_size_bits=1000
+    )
+    return baseline
 
 
 class TestEncodeDocumentOrchestration:
@@ -58,19 +92,15 @@ class TestEncodeDocumentOrchestration:
 
         assert result.document_id == "my_doc"
 
-    def test_should_produce_normalized_histogram(self) -> None:
-        mock_mapper = Mock()
-        mock_mapper.embed_batch_to_bins.return_value = [0, 1, 0]
-        mock_mapper.codebook.num_bins = 4
-        use_case = EncodeDocumentUseCase(mock_mapper)
+    def test_should_give_each_bin_its_share_of_the_sentences_when_encoding(self) -> None:
+        use_case = EncodeDocumentUseCase(_grey_ramp_mapper_returning(_greys(0, 1, 0)))
 
         result = use_case.execute(np.zeros((3, 8)), document_id="doc_0")
 
-        assert np.isclose(result.histogram.sum(), 1.0, atol=1e-6)
+        np.testing.assert_array_equal(result.histogram, np.array([2.0, 1.0, 0.0, 0.0]) / 3.0)
 
-    def test_batch_should_reject_mismatched_lengths(self) -> None:
-        mock_mapper = Mock()
-        use_case = EncodeDocumentUseCase(mock_mapper)
+    def test_should_reject_mismatched_lengths_when_encoding_a_batch(self) -> None:
+        use_case = EncodeDocumentUseCase(_grey_ramp_mapper_returning())
 
         with pytest.raises(ValueError, match="Mismatch"):
             use_case.execute_batch(
@@ -78,18 +108,18 @@ class TestEncodeDocumentOrchestration:
                 ["id_1", "id_2"],
             )
 
-    def test_batch_should_return_list_of_colored_documents(self) -> None:
-        mock_mapper = Mock()
-        mock_mapper.embed_batch_to_bins.return_value = [0, 1]
-        mock_mapper.codebook.num_bins = 4
-        use_case = EncodeDocumentUseCase(mock_mapper)
+    def test_should_encode_each_document_under_its_own_id_when_encoding_a_batch(self) -> None:
+        use_case = EncodeDocumentUseCase(_grey_ramp_mapper_returning(_greys(0, 1), _greys(2, 2)))
 
         results = use_case.execute_batch(
             [np.zeros((2, 8)), np.zeros((2, 8))],
             ["doc_a", "doc_b"],
         )
 
-        assert all(isinstance(r, ColoredDocument) for r in results)
+        assert [(document.document_id, document.color_sequence) for document in results] == [
+            ("doc_a", [0, 1]),
+            ("doc_b", [2, 2]),
+        ]
 
 
 class TestEvaluateOrchestration:
@@ -175,27 +205,27 @@ class TestCompareDocumentsOrchestration:
 
         assert isinstance(result, float)
 
-    def test_pairwise_should_return_tuple_list(self) -> None:
-        mock_calculator = Mock()
-        mock_calculator.compute_distance.return_value = 0.5
+    def test_should_compare_each_unordered_pair_once_when_comparing_pairwise(self) -> None:
+        calculator = _distance_calculator_reading({("d0", "d1"): 0.1, ("d0", "d2"): 0.2, ("d1", "d2"): 0.3})
         documents = [ColoredDocument.from_color_sequence([0], num_bins=4, document_id=f"d{i}") for i in range(3)]
 
-        use_case = CompareDocumentsUseCase(mock_calculator)
+        use_case = CompareDocumentsUseCase(calculator)
         results = use_case.execute_pairwise(documents)
 
-        assert len(results) == 3
-        assert all(len(r) == 3 for r in results)
+        assert results == [("d0", "d1", 0.1), ("d0", "d2", 0.2), ("d1", "d2", 0.3)]
 
-    def test_nearest_neighbors_should_return_at_most_k_results(self) -> None:
-        mock_calculator = Mock()
-        mock_calculator.compute_distance.return_value = 0.5
+    def test_should_return_the_k_nearest_in_ascending_distance_when_the_corpus_is_larger_than_k(self) -> None:
+        corpus_distances = [0.9, 0.1, 0.5, 0.3, 0.7, 0.2, 0.8, 0.4, 0.6, 1.0]
+        calculator = _distance_calculator_reading(
+            {("query", f"c{index}"): distance for index, distance in enumerate(corpus_distances)}
+        )
         query = ColoredDocument.from_color_sequence([0], num_bins=4, document_id="query")
         corpus = [ColoredDocument.from_color_sequence([i % 4], num_bins=4, document_id=f"c{i}") for i in range(10)]
 
-        use_case = CompareDocumentsUseCase(mock_calculator)
+        use_case = CompareDocumentsUseCase(calculator)
         results = use_case.find_nearest_neighbors(query, corpus, k=3)
 
-        assert len(results) == 3
+        assert results == [("c1", 0.1), ("c5", 0.2), ("c3", 0.3)]
 
 
 class TestCompressDocumentOrchestration:
@@ -307,68 +337,67 @@ class TestVisualizeCodebookOrchestration:
 
 
 class TestVisualizeDocumentsOrchestration:
-    def test_should_delegate_histogram_rendering(self) -> None:
-        mock_renderer = Mock()
+    def test_should_pass_documents_labels_names_path_and_default_sample_count_when_rendering_histograms(
+        self,
+    ) -> None:
+        renderer = create_autospec(FigureRenderer, instance=True)
         documents = [ColoredDocument.from_color_sequence([0, 1], num_bins=4, document_id="d0")]
 
-        use_case = VisualizeDocumentsUseCase(mock_renderer)
+        use_case = VisualizeDocumentsUseCase(renderer)
         use_case.execute_histograms(documents, [0], ["class_a"], "/output/hist.png")
 
-        mock_renderer.render_document_histograms.assert_called_once()
+        renderer.render_document_histograms.assert_called_once_with(documents, [0], ["class_a"], "/output/hist.png", 2)
 
-    def test_should_delegate_projection_rendering(self) -> None:
-        mock_renderer = Mock()
-        documents = [ColoredDocument.from_color_sequence([0, 1], num_bins=4, document_id="d0")]
+    def test_should_pass_documents_labels_names_and_path_when_rendering_the_projection(self) -> None:
+        renderer = create_autospec(FigureRenderer, instance=True)
+        documents = [
+            ColoredDocument.from_color_sequence([0, 1], num_bins=4, document_id="d0"),
+            ColoredDocument.from_color_sequence([2, 3], num_bins=4, document_id="d1"),
+        ]
 
-        use_case = VisualizeDocumentsUseCase(mock_renderer)
-        use_case.execute_projection(documents, [0], ["class_a"], "/output/tsne.png")
+        use_case = VisualizeDocumentsUseCase(renderer)
+        use_case.execute_projection(documents, [0, 1], ["class_a", "class_b"], "/output/tsne.png")
 
-        mock_renderer.render_tsne_projection.assert_called_once()
+        renderer.render_tsne_projection.assert_called_once_with(
+            documents, [0, 1], ["class_a", "class_b"], "/output/tsne.png"
+        )
 
-    def test_should_delegate_confusion_matrix_rendering(self) -> None:
-        mock_renderer = Mock()
+    def test_should_pass_true_labels_before_predictions_when_rendering_the_confusion_matrix(self) -> None:
+        renderer = create_autospec(FigureRenderer, instance=True)
 
-        use_case = VisualizeDocumentsUseCase(mock_renderer)
+        use_case = VisualizeDocumentsUseCase(renderer)
         use_case.execute_confusion_matrix([0, 1, 0], [0, 1, 1], ["a", "b"], "/output/cm.png")
 
-        mock_renderer.render_confusion_matrix.assert_called_once()
+        renderer.render_confusion_matrix.assert_called_once_with([0, 1, 0], [0, 1, 1], ["a", "b"], "/output/cm.png")
 
 
 class TestCompressionComparisonOrchestration:
-    def test_should_return_list_of_results(self) -> None:
-        mock_baseline = Mock()
-        mock_baseline.name.return_value = "gzip"
-        mock_baseline.compress.return_value = CompressedResult(compressed_size_bits=500, original_size_bits=1000)
+    def test_should_report_the_baseline_sizes_ratio_and_bits_per_sentence_when_comparing(self) -> None:
+        use_case = CompressionComparisonUseCase(baselines=[_baseline_reporting("gzip", 500)])
 
-        use_case = CompressionComparisonUseCase(baselines=[mock_baseline])
-        results = use_case.execute(np.random.randn(10, 8).astype(np.float32))
+        results = use_case.execute(np.random.default_rng(0).standard_normal((10, 8)).astype(np.float32))
 
-        assert isinstance(results, list)
+        assert results == [
+            {
+                "method": "gzip",
+                "compressed_size_bits": 500,
+                "original_size_bits": 1000,
+                "compression_ratio": 2.0,
+                "bits_per_token": 50.0,
+                "reconstruction_error": None,
+            }
+        ]
 
-    def test_should_include_method_name_in_results(self) -> None:
-        mock_baseline = Mock()
-        mock_baseline.name.return_value = "test_method"
-        mock_baseline.compress.return_value = CompressedResult(compressed_size_bits=500, original_size_bits=1000)
+    def test_should_compress_the_same_embeddings_with_every_baseline_when_comparing(self) -> None:
+        first_baseline = _baseline_reporting("b1", 500)
+        second_baseline = _baseline_reporting("b2", 200)
 
-        use_case = CompressionComparisonUseCase(baselines=[mock_baseline])
-        results = use_case.execute(np.random.randn(10, 8).astype(np.float32))
-
-        assert results[0]["method"] == "test_method"
-
-    def test_should_call_compress_on_each_baseline(self) -> None:
-        mock_b1 = Mock()
-        mock_b1.name.return_value = "b1"
-        mock_b1.compress.return_value = CompressedResult(compressed_size_bits=500, original_size_bits=1000)
-        mock_b2 = Mock()
-        mock_b2.name.return_value = "b2"
-        mock_b2.compress.return_value = CompressedResult(compressed_size_bits=200, original_size_bits=1000)
-
-        use_case = CompressionComparisonUseCase(baselines=[mock_b1, mock_b2])
-        embeddings = np.random.randn(5, 8).astype(np.float32)
+        use_case = CompressionComparisonUseCase(baselines=[first_baseline, second_baseline])
+        embeddings = np.random.default_rng(2).standard_normal((5, 8)).astype(np.float32)
         use_case.execute(embeddings)
 
-        mock_b1.compress.assert_called_once()
-        mock_b2.compress.assert_called_once()
+        first_baseline.compress.assert_called_once_with(embeddings)
+        second_baseline.compress.assert_called_once_with(embeddings)
 
 
 class TestQueryByPaletteOrchestration:
@@ -387,33 +416,20 @@ class TestQueryByPaletteOrchestration:
 
         assert isinstance(results, list)
 
-    def test_should_delegate_to_compare_use_case(self) -> None:
-        mock_compare = Mock()
-        mock_compare.find_nearest_neighbors.return_value = []
+    def test_should_delegate_the_corpus_and_k_with_the_palette_histogram_when_querying(self) -> None:
+        compare_use_case = create_autospec(CompareDocumentsUseCase, instance=True)
+        compare_use_case.find_nearest_neighbors.return_value = []
+        corpus = [ColoredDocument.from_color_sequence([0], num_bins=8, document_id="c0")]
 
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-        use_case = QueryByPaletteUseCase(mock_compare, codebook)
+        use_case = QueryByPaletteUseCase(compare_use_case, codebook)
 
         use_case.execute(
-            palette=[(LabColor(l=50, a=0, b=0), 1.0)],
-            corpus_docs=[],
+            palette=[(LabColor(l=10, a=-100, b=100), 3.0), (LabColor(l=90, a=100, b=-100), 1.0)],
+            corpus_docs=corpus,
             k=3,
         )
 
-        mock_compare.find_nearest_neighbors.assert_called_once()
-
-    def test_should_pass_k_to_compare_use_case(self) -> None:
-        mock_compare = Mock()
-        mock_compare.find_nearest_neighbors.return_value = []
-
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-        use_case = QueryByPaletteUseCase(mock_compare, codebook)
-
-        use_case.execute(
-            palette=[(LabColor(l=50, a=0, b=0), 1.0)],
-            corpus_docs=[],
-            k=7,
-        )
-
-        call_kwargs = mock_compare.find_nearest_neighbors.call_args
-        assert call_kwargs[1].get("k") == 7 or call_kwargs[0][2] == 7
+        compare_use_case.find_nearest_neighbors.assert_called_once_with(query_doc=ANY, corpus_docs=corpus, k=3)
+        query_histogram = compare_use_case.find_nearest_neighbors.call_args.kwargs["query_doc"].histogram
+        assert query_histogram.tolist() == [0.0, 0.75, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0]

@@ -6,20 +6,23 @@ from colors_of_meaning.domain.model.lab_color import LabColor
 
 
 class TestInMemoryColorCodebookRepository:
-    def test_should_save_and_load_codebook(self) -> None:
+    def test_should_load_each_saved_codebook_when_loaded_by_the_name_it_was_saved_under(self) -> None:
         repo = InMemoryColorCodebookRepository()
-        colors = [
-            LabColor(l=0.0, a=0.0, b=0.0),
-            LabColor(l=50.0, a=0.0, b=0.0),
-        ]
-        codebook = ColorCodebook(colors=colors, num_bins=2)
+        first_codebook = ColorCodebook(
+            colors=[
+                LabColor(l=12.3456789012, a=-40.2512345678, b=60.7598765432),
+                LabColor(l=87.5432109876, a=33.0123456789, b=-90.5987654321),
+            ],
+            num_bins=2,
+        )
+        second_codebook = ColorCodebook(
+            colors=[LabColor(l=64.1234567891, a=-7.8901234567, b=21.4567890123)], num_bins=1
+        )
 
-        repo.save(codebook, "test_codebook")
-        loaded = repo.load("test_codebook")
+        repo.save(first_codebook, "first_codebook")
+        repo.save(second_codebook, "second_codebook")
 
-        assert loaded is not None
-        assert loaded.num_bins == 2
-        assert len(loaded.colors) == 2
+        assert (repo.load("first_codebook"), repo.load("second_codebook")) == (first_codebook, second_codebook)
 
     def test_should_return_none_when_codebook_not_found(self) -> None:
         repo = InMemoryColorCodebookRepository()
