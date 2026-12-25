@@ -25,6 +25,9 @@ EUCLIDEAN_RELATIVE_TOLERANCE = 1e-15
 SQUARE_UNDERFLOW_TOLERANCE = 1e-150
 SHRUNK_SUBNORMAL_OFFSET = 2.225073858507e-311
 TRIANGLE_TOLERANCE = 1e-9
+SRGB_SEGMENT_RELATIVE_TOLERANCE = 1e-12
+CIE_DELTA = 6.0 / 29.0
+CIE_KNOT = CIE_DELTA**3
 
 D65_SRGB_TO_LAB_REFERENCES = [
     pytest.param((255, 0, 0), (53.2408, 80.0925, 67.2032), id="red"),
@@ -47,6 +50,13 @@ D65_LAB_TO_SRGB_REFERENCES = [
     pytest.param((0.0, 0.0, 0.0), (0, 0, 0), id="black"),
 ]
 
+OUT_OF_GAMUT_AXIS_BOUNDS = [
+    pytest.param((448, 0, 255), "a", 127.0, id="a-above-range"),
+    pytest.param((0, 510, 192), "a", -128.0, id="a-below-range"),
+    pytest.param((510, 383, 0), "b", 127.0, id="b-above-range"),
+    pytest.param((0, 0, 383), "b", -128.0, id="b-below-range"),
+]
+
 
 def _chroma(color: LabColor) -> float:
     return math.hypot(color.a, color.b)
@@ -62,6 +72,12 @@ class TestRgbToLab:
         self, rgb: Tuple[int, int, int], expected_lab: Tuple[float, float, float]
     ) -> None:
         assert rgb_to_lab(*rgb).to_tuple() == pytest.approx(expected_lab, abs=REFERENCE_TOLERANCE)
+
+    @pytest.mark.parametrize("rgb, axis, bound", OUT_OF_GAMUT_AXIS_BOUNDS)
+    def test_should_clamp_the_axis_to_the_lab_range_when_the_channel_values_lie_beyond_the_8_bit_gamut(
+        self, rgb: Tuple[int, int, int], axis: str, bound: float
+    ) -> None:
+        assert getattr(rgb_to_lab(*rgb), axis) == bound
 
 
 class TestLabToRgb:
@@ -110,6 +126,9 @@ class TestGammaFunctions:
 
         assert result > 0
 
+    def test_should_divide_by_12_92_when_the_encoded_value_sits_on_the_0_04045_threshold(self) -> None:
+        assert _gamma_expand(0.04045) == pytest.approx(0.04045 / 12.92, rel=SRGB_SEGMENT_RELATIVE_TOLERANCE)
+
     def test_should_gamma_compress_small_value(self) -> None:
         result = _gamma_compress(0.001)
 
@@ -119,6 +138,9 @@ class TestGammaFunctions:
         result = _gamma_compress(0.5)
 
         assert result > 0
+
+    def test_should_multiply_by_12_92_when_the_linear_value_sits_on_the_0_0031308_threshold(self) -> None:
+        assert _gamma_compress(0.0031308) == pytest.approx(12.92 * 0.0031308, rel=SRGB_SEGMENT_RELATIVE_TOLERANCE)
 
 
 class TestLabFFunctions:
@@ -131,6 +153,9 @@ class TestLabFFunctions:
         result = _lab_f(0.001)
 
         assert result > 0
+
+    def test_should_meet_the_cube_root_segment_exactly_when_t_sits_on_the_cie_knot(self) -> None:
+        assert _lab_f(CIE_KNOT) == CIE_DELTA
 
     def test_should_compute_lab_f_inv_for_large_value(self) -> None:
         result = _lab_f_inv(0.5)

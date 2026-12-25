@@ -554,6 +554,48 @@ calls pay only for the delta. Refusals and typed API errors surface as a domain-
 The `colors-of-meaning-cli` entry point declared in `pyproject.toml`. It is a scaffold placeholder
 that prints its `--message` argument and is not part of the pipeline.
 
+### `mutation`
+
+Mutation-tests the numeric core with [mutmut](https://github.com/boxed/mutmut) 3. It makes one
+small change to the code at a time and re-runs the tests that reach it; a change that no test
+notices survives. The scope is the 14 modules listed under `[tool.mutmut]` in `pyproject.toml`:
+colour conversion, `LabColor`, the codebook, coloured documents, the lossless payload and cell
+geometry, the EMD, Jensen-Shannon and cosine distances, the PQ and colour-VQ baselines, the metrics
+calculator, and the palette-query and compression use cases. Logging calls, `raise` messages and
+string case changes are left unmutated by configuration. The two architecture test modules are
+skipped: every mutated module imports mutmut's trampoline, which the domain and application
+allowlists reject, and a test of the source's structure cannot kill a mutant anyway.
+
+It is opt-in: plain `tox` does not run it and neither does any workflow, so it never gates a pull
+request. A full run takes about seven minutes with three children; a re-run with nothing changed
+re-tests nothing.
+
+```bash
+ulimit -c 0
+tox -e mutation
+MUTMUT_MAX_CHILDREN=8 OMP_NUM_THREADS=1 tox -e mutation
+tox -e mutation -- 'colors_of_meaning.shared.lab_utils.*'
+```
+
+- `MUTMUT_MAX_CHILDREN` sets how many mutants run at once (3). With many children, set
+  `OMP_NUM_THREADS=1` so each child's numerical libraries do not start a thread per core.
+- Run `ulimit -c 0` first. A mutant that segfaults, as one Wasserstein mutant does inside POT,
+  writes a core dump of over a gigabyte into `build/mutants` on a machine that keeps them.
+- Arguments after `--` name the mutants to re-run; glob patterns are allowed.
+
+`mutmut run` exits 0 whatever survives, so the environment never fails on the score. Read the
+score from `build/mutants/mutmut-cicd-stats.json` (`killed`, `survived`, `total` and the
+timeout, suspicious and segfault counts), which the environment writes after each run; `mutmut
+results` then lists the survivors. To see a survivor's diff, run the environment's own mutmut from
+the repository root, where it reads `pyproject.toml` to find the mutants:
+
+```bash
+/tmp/.tox/mutation/bin/mutmut show colors_of_meaning.shared.lab_utils.x_rgb_to_lab__mutmut_4
+```
+
+The mutants and their results live under `build/mutants/`, which git, ruff, semgrep, xenon and
+pytest ignore and `tox -e clean` removes.
+
 ---
 
 ## Not commands

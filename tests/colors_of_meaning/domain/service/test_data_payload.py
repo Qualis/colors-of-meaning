@@ -15,6 +15,13 @@ from colors_of_meaning.domain.service.data_payload import (
     split_into_pages,
 )
 
+ZLIB_MAXIMUM_COMPRESSION_FLEVEL = 3
+LARGEST_SIXTEEN_BIT_PAGE_COUNT = 65535
+
+
+def _zlib_compression_flevel(stream: bytes) -> int:
+    return stream[1] >> 6
+
 
 def _corrupt_version(framed: bytes) -> bytes:
     fields = list(struct.unpack(HEADER_FORMAT, framed[:HEADER_SIZE]))
@@ -36,6 +43,11 @@ class TestCompression:
 
         assert len(compress_text(text)) < len(text.encode("utf-8"))
 
+    def test_should_flag_the_zlib_stream_as_maximum_compression_when_compressing_text(self) -> None:
+        stream = compress_text("the quick brown fox jumps over the lazy dog")
+
+        assert _zlib_compression_flevel(stream) == ZLIB_MAXIMUM_COMPRESSION_FLEVEL
+
 
 class TestFraming:
     def test_should_round_trip_payload_through_frame_and_parse(self) -> None:
@@ -53,6 +65,11 @@ class TestFraming:
     def test_should_raise_when_page_count_exceeds_the_wire_format_limit(self) -> None:
         with pytest.raises(ValueError, match="wire-format limit"):
             frame_page(b"x", page_index=0, page_count=70000)
+
+    def test_should_keep_the_page_count_when_it_is_the_largest_the_wire_format_holds(self) -> None:
+        parsed = parse_page(frame_page(b"x", page_index=0, page_count=LARGEST_SIXTEEN_BIT_PAGE_COUNT))
+
+        assert parsed.page_count == LARGEST_SIXTEEN_BIT_PAGE_COUNT
 
     def test_should_read_payload_length_from_the_header_alone(self) -> None:
         header = frame_page(b"abcdef", page_index=0, page_count=1)[:HEADER_SIZE]
@@ -100,6 +117,9 @@ class TestSplitIntoPages:
 
     def test_should_yield_single_empty_page_for_empty_blob(self) -> None:
         assert split_into_pages(b"", capacity=10) == [b""]
+
+    def test_should_put_each_byte_on_its_own_page_when_capacity_is_one(self) -> None:
+        assert split_into_pages(b"abc", capacity=1) == [b"a", b"b", b"c"]
 
     def test_should_reject_non_positive_capacity(self) -> None:
         with pytest.raises(ValueError, match="capacity must be positive"):

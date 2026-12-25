@@ -483,6 +483,7 @@ the lock.
 | `tox` | Every quality gate, the full test suite, 100% coverage |
 | `tox -e format` | Format with ruff |
 | `tox -e watch` | Re-run affected tests on change |
+| `tox -e mutation` | Mutation-test the numeric core with mutmut; opt-in, never part of the gate ([how to run and read it](docs/cli.md#mutation)) |
 | `./bin/run-local -c` | Run the API locally |
 | `./bin/smoke-service <image>` | Start a service image and check it is live, non-root, echoes and logs a request's correlation ID, and stops cleanly |
 | `./bin/generate` | Regenerate every artifact under `reports/` |
