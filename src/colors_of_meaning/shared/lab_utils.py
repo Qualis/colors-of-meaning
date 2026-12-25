@@ -99,19 +99,3 @@ def _lab_f_inv(t: float) -> float:
         return t**3
     else:
         return 3.0 * delta**2 * (t - 4.0 / 29.0)
-
-
-def scale_to_lab_range(value: float, min_val: float, max_val: float, lab_component: str) -> float:
-    if lab_component == "l":
-        target_min, target_max = 0.0, 100.0
-    elif lab_component in ["a", "b"]:
-        target_min, target_max = -128.0, 127.0
-    else:
-        raise ValueError(f"Unknown Lab component: {lab_component}")
-
-    if max_val == min_val:
-        return (target_min + target_max) / 2.0
-
-    normalized = (value - min_val) / (max_val - min_val)
-    scaled = normalized * (target_max - target_min) + target_min
-    return float(np.clip(scaled, target_min, target_max))

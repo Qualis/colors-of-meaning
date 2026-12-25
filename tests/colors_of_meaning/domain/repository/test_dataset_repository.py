@@ -1,5 +1,4 @@
 from typing import List, Optional
-from unittest.mock import Mock
 
 import pytest
 from assertpy import assert_that
@@ -32,44 +31,11 @@ class TestDatasetRepositoryPort:
 
         assert_that(result[0].text).is_equal_to("train-7")
 
+    def test_should_refuse_instantiation_when_the_port_is_used_directly(self) -> None:
+        with pytest.raises(TypeError, match="abstract"):
+            DatasetRepository()  # type: ignore
 
-class TestDatasetRepository:
-    def test_should_get_samples_successfully(self, mock_dataset_repository: Mock) -> None:
-        expected_samples = [EvaluationSample(text="test", label=0, split="train")]
-        mock_dataset_repository.get_samples.return_value = expected_samples
-
-        result = mock_dataset_repository.get_samples("train")
-
-        assert_that(result).is_equal_to(expected_samples)
-
-    def test_should_get_samples_with_max_samples_limit(self, mock_dataset_repository: Mock) -> None:
-        expected_samples = [EvaluationSample(text="test", label=0, split="train")]
-        mock_dataset_repository.get_samples.return_value = expected_samples
-
-        mock_dataset_repository.get_samples("train", max_samples=1)
-
-        mock_dataset_repository.get_samples.assert_called_once_with("train", max_samples=1)
-
-    def test_should_get_label_names_successfully(self, mock_dataset_repository: Mock) -> None:
-        expected_labels = ["class_0", "class_1"]
-        mock_dataset_repository.get_label_names.return_value = expected_labels
-
-        result = mock_dataset_repository.get_label_names()
-
-        assert_that(result).is_equal_to(expected_labels)
-
-    def test_should_get_num_classes_successfully(self, mock_dataset_repository: Mock) -> None:
-        expected_num_classes = 4
-        mock_dataset_repository.get_num_classes.return_value = expected_num_classes
-
-        result = mock_dataset_repository.get_num_classes()
-
-        assert_that(result).is_equal_to(expected_num_classes)
-
-    def test_should_throw_exception_when_get_samples_fails(self, mock_dataset_repository: Mock) -> None:
-        mock_dataset_repository.get_samples.side_effect = Exception("Failed to load dataset")
-
-        with pytest.raises(Exception) as excinfo:
-            mock_dataset_repository.get_samples("train")
-
-        assert_that(str(excinfo.value)).is_equal_to("Failed to load dataset")
+    def test_should_declare_the_three_dataset_queries_as_abstract_when_the_port_is_inspected(self) -> None:
+        assert_that(DatasetRepository.__abstractmethods__).is_equal_to(
+            frozenset({"get_samples", "get_label_names", "get_num_classes"})
+        )

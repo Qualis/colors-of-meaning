@@ -1,7 +1,35 @@
+import math
+from typing import Tuple
+
 import numpy as np
 import pytest
+from assertpy import assert_that
+from hypothesis import given
+
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
+from tests.colors_of_meaning.property_strategies import codebooks, lab_colors
+
+NEAREST_DISTANCE_TOLERANCE = 1e-12
+GRID_COORDINATE_TOLERANCE = 1e-12
+LIGHTNESS_STEP = 100.0 / 15.0
+OPPONENT_STEP = 255.0 / 15.0
+
+PRODUCTION_GRID_COLOURS = [
+    pytest.param(0, (0.0, -128.0, -128.0), id="first"),
+    pytest.param(1, (0.0, -128.0, -128.0 + OPPONENT_STEP), id="next-b"),
+    pytest.param(16, (0.0, -128.0 + OPPONENT_STEP, -128.0), id="next-a"),
+    pytest.param(256, (LIGHTNESS_STEP, -128.0, -128.0), id="next-lightness"),
+    pytest.param(4095, (100.0, 127.0, 127.0), id="last"),
+]
+
+
+def _distance(first: LabColor, second: LabColor) -> float:
+    return math.dist(first.to_tuple(), second.to_tuple())
+
+
+def _brute_force_nearest_distance(codebook: ColorCodebook, query: LabColor) -> float:
+    return min(_distance(query, color) for color in codebook.colors)
 
 
 class TestColorCodebook:
@@ -34,6 +62,11 @@ class TestColorCodebook:
         bin_index = codebook.quantize(LabColor(l=45.0, a=0.0, b=0.0))
 
         assert bin_index == 1
+
+    def test_should_pick_the_euclidean_nearest_colour_when_the_l1_nearest_colour_differs(self) -> None:
+        codebook = ColorCodebook(colors=[LabColor(l=50.0, a=12.0, b=0.0), LabColor(l=50.0, a=7.0, b=7.0)], num_bins=2)
+
+        assert_that(codebook.quantize(LabColor(l=50.0, a=0.0, b=0.0))).is_equal_to(1)
 
     def test_should_match_first_minimum_when_distances_tie(self) -> None:
         colors = [
@@ -99,14 +132,38 @@ class TestColorCodebook:
         with pytest.raises(ValueError, match="bin_index must be in"):
             codebook.get_color(5)
 
+    def test_should_raise_error_when_bin_index_is_negative(self) -> None:
+        codebook = ColorCodebook(colors=[LabColor(l=0.0, a=0.0, b=0.0), LabColor(l=50.0, a=0.0, b=0.0)], num_bins=2)
+
+        with pytest.raises(ValueError, match="bin_index must be in"):
+            codebook.get_color(-1)
+
     def test_should_create_uniform_grid_codebook(self) -> None:
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=16)
 
         assert codebook.num_bins == 4096
         assert len(codebook.colors) == 4096
 
+    @pytest.mark.parametrize("bin_index, expected_lab", PRODUCTION_GRID_COLOURS)
+    def test_should_place_the_grid_colour_at_its_evenly_spaced_lab_coordinates_when_the_grid_has_16_bins_per_axis(
+        self, bin_index: int, expected_lab: Tuple[float, float, float]
+    ) -> None:
+        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=16)
+
+        assert codebook.get_color(bin_index).to_tuple() == pytest.approx(expected_lab, abs=GRID_COORDINATE_TOLERANCE)
+
     def test_should_raise_error_when_num_bins_is_not_positive(self) -> None:
         colors = []
 
         with pytest.raises(ValueError, match="num_bins must be positive"):
             ColorCodebook(colors=colors, num_bins=0)
+
+
+class TestColorCodebookQuantizeProperties:
+    @given(codebooks, lab_colors)
+    def test_should_pick_a_closest_palette_colour_when_any_colour_is_quantized(
+        self, codebook: ColorCodebook, query: LabColor
+    ) -> None:
+        chosen = codebook.get_color(codebook.quantize(query))
+
+        assert _distance(query, chosen) <= _brute_force_nearest_distance(codebook, query) + NEAREST_DISTANCE_TOLERANCE
