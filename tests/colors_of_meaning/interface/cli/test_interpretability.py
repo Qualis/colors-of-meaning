@@ -131,6 +131,7 @@ class TestInterpretabilityArgs:
 
 
 class TestInterpretabilityCorpora:
+    @patch("colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter.fetch_20newsgroups", Mock())
     @pytest.mark.parametrize(
         "dataset, adapter_class",
         [("imdb", IMDBDatasetAdapter), ("ag_news", AGNewsDatasetAdapter), ("newsgroups", NewsgroupsDatasetAdapter)],
@@ -156,6 +157,7 @@ class TestInterpretabilityCorpora:
 
         assert get_samples.call_args_list[1].kwargs == {"split": "test", "max_samples": 4000, "seed": 42}
 
+    @patch("colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter.fetch_20newsgroups", Mock())
     def test_should_name_twenty_newsgroups_when_building_its_corpus(self) -> None:
         config = SynestheticConfig.from_yaml(INTERPRETABILITY_CONFIG)
         with patch.object(NewsgroupsDatasetAdapter, "get_samples", return_value=[]):

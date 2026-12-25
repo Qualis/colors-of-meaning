@@ -1,0 +1,87 @@
+from typing import List, Tuple
+
+import numpy as np
+import numpy.typing as npt
+from hypothesis import strategies as st
+from hypothesis.extra.numpy import arrays
+
+from colors_of_meaning.domain.model.color_codebook import ColorCodebook
+from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.shared.lab_utils import delta_e, rgb_to_lab
+
+MAXIMUM_PALETTE_SIZE = 12
+MAXIMUM_SEQUENCE_LENGTH = 200
+MAXIMUM_SEQUENCE_BINS = 64
+MINIMUM_PALETTE_SEPARATION = 2.0
+EMBEDDING_MAGNITUDE = 1.0e3
+
+eight_bit_channels = st.integers(min_value=0, max_value=255)
+srgb_triples = st.tuples(eight_bit_channels, eight_bit_channels, eight_bit_channels)
+lightnesses = st.floats(min_value=0.0, max_value=100.0)
+opponent_axis_values = st.floats(min_value=-128.0, max_value=127.0)
+lab_colors = st.builds(LabColor, l=lightnesses, a=opponent_axis_values, b=opponent_axis_values)
+finite_coordinates = st.floats(allow_nan=False, allow_infinity=False)
+bin_masses = st.floats(min_value=0.0, max_value=1.0, allow_subnormal=False)
+palettes = st.lists(lab_colors, min_size=1, max_size=MAXIMUM_PALETTE_SIZE)
+embedding_values = st.floats(
+    min_value=-EMBEDDING_MAGNITUDE,
+    max_value=EMBEDDING_MAGNITUDE,
+    allow_subnormal=False,
+    width=32,
+)
+
+
+def _carries_mass(weights: npt.NDArray[np.float64]) -> bool:
+    return bool(weights.sum() > 0.0)
+
+
+def _normalised(weights: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    return weights / weights.sum()
+
+
+def histograms(num_bins: int) -> st.SearchStrategy[npt.NDArray[np.float64]]:
+    return arrays(np.float64, num_bins, elements=bin_masses).filter(_carries_mass).map(_normalised)
+
+
+def colored_documents(num_bins: int) -> st.SearchStrategy[ColoredDocument]:
+    return histograms(num_bins).map(lambda histogram: ColoredDocument(histogram=histogram))
+
+
+def _codebook_of(colors: List[LabColor]) -> ColorCodebook:
+    return ColorCodebook(colors=colors, num_bins=len(colors))
+
+
+codebooks = palettes.map(_codebook_of)
+
+
+@st.composite
+def codebook_with_two_bins(draw: st.DrawFn) -> Tuple[ColorCodebook, int, int]:
+    codebook = draw(codebooks)
+    bins = st.integers(min_value=0, max_value=codebook.num_bins - 1)
+    return codebook, draw(bins), draw(bins)
+
+
+@st.composite
+def color_sequences(draw: st.DrawFn) -> Tuple[int, List[int]]:
+    num_bins = draw(st.integers(min_value=1, max_value=MAXIMUM_SEQUENCE_BINS))
+    bins = st.integers(min_value=0, max_value=num_bins - 1)
+    sequence = draw(st.lists(bins, min_size=1, max_size=MAXIMUM_SEQUENCE_LENGTH))
+    return num_bins, sequence
+
+
+def _well_separated(colors: List[LabColor]) -> List[LabColor]:
+    kept: List[LabColor] = []
+    for color in colors:
+        if all(delta_e(color, other) > MINIMUM_PALETTE_SEPARATION for other in kept):
+            kept.append(color)
+    return kept
+
+
+def _in_gamut_colors(triples: List[Tuple[int, int, int]]) -> List[LabColor]:
+    return [rgb_to_lab(*triple) for triple in triples]
+
+
+separated_in_gamut_palettes = (
+    st.lists(srgb_triples, min_size=1, max_size=MAXIMUM_PALETTE_SIZE).map(_in_gamut_colors).map(_well_separated)
+)

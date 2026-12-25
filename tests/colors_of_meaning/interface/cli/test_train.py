@@ -276,7 +276,8 @@ class TestCreateDatasetAdapter:
 
         assert adapter is not None
 
-    def test_should_create_newsgroups_adapter(self) -> None:
+    @patch("colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter.fetch_20newsgroups")
+    def test_should_create_newsgroups_adapter(self, _fetch_20newsgroups: Mock) -> None:
         adapter = _create_dataset_adapter("newsgroups")
 
         assert isinstance(adapter, NewsgroupsDatasetAdapter)
