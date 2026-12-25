@@ -1,3 +1,4 @@
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, Dict, Set, Tuple
 
@@ -26,7 +27,7 @@ projector:
   embedding_dim: 512
   hidden_dim_1: 256
   hidden_dim_2: 128
-  output_dim: 3
+  output_dim: 4
   dropout_rate: 0.2
 
 codebook:
@@ -46,8 +47,8 @@ distance:
 
 dataset:
   name: custom_dataset
-  train_split: train
-  test_split: test
+  train_split: fit
+  test_split: holdout
   max_samples: 1000
 
 structured_mapper:
@@ -59,54 +60,71 @@ structured_mapper:
 """
 
 
-def _assert_projector_values(config: SynestheticConfig) -> None:
-    assert config.projector.embedding_dim == 512
-    assert config.projector.hidden_dim_1 == 256
-
-
-def _assert_other_config_values(config: SynestheticConfig) -> None:
-    assert config.codebook.bins_per_dimension == 8
-    assert config.training.batch_size == 64
-    assert config.distance.metric == "jensen_shannon"
-    assert config.dataset.name == "custom_dataset"
+YAML_FIXTURE_SETTINGS = [
+    ("projector.embedding_dim", 512),
+    ("projector.hidden_dim_1", 256),
+    ("projector.hidden_dim_2", 128),
+    ("projector.output_dim", 4),
+    ("projector.dropout_rate", 0.2),
+    ("codebook.bins_per_dimension", 8),
+    ("codebook.num_bins", 512),
+    ("training.batch_size", 64),
+    ("training.learning_rate", 0.002),
+    ("training.epochs", 50),
+    ("training.seed", 123),
+    ("training.device", "cpu"),
+    ("distance.metric", "jensen_shannon"),
+    ("dataset.name", "custom_dataset"),
+    ("dataset.train_split", "fit"),
+    ("dataset.test_split", "holdout"),
+    ("dataset.max_samples", 1000),
+]
 
 
 class TestSynestheticConfig:
-    def test_should_create_config_from_yaml(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("setting", "expected"), YAML_FIXTURE_SETTINGS, ids=[row[0] for row in YAML_FIXTURE_SETTINGS]
+    )
+    def test_should_read_each_setting_when_created_from_yaml(self, tmp_path: Path, setting: str, expected: Any) -> None:
         config_path = tmp_path / "config.yaml"
         config_path.write_text(_create_test_yaml_content())
 
         config = SynestheticConfig.from_yaml(str(config_path))
 
-        _assert_projector_values(config)
-        _assert_other_config_values(config)
+        assert attrgetter(setting)(config) == expected
 
-    def test_should_save_config_to_yaml(self, tmp_path: Path) -> None:
+    def test_should_reload_an_equal_config_when_saved_to_yaml(self, tmp_path: Path) -> None:
         config = SynestheticConfig(
-            projector=ProjectorConfig(embedding_dim=256),
-            codebook=CodebookConfig(bins_per_dimension=8),
-            training=TrainingConfig(epochs=50),
-            distance=DistanceConfig(metric="wasserstein"),
-            dataset=DatasetConfig(name="test_dataset"),
+            projector=ProjectorConfig(embedding_dim=256, hidden_dim_1=96, hidden_dim_2=48, dropout_rate=0.25),
+            codebook=CodebookConfig(bins_per_dimension=8, num_bins=512),
+            training=TrainingConfig(batch_size=16, learning_rate=0.005, epochs=50, seed=7, device="cpu"),
+            distance=DistanceConfig(metric="jensen_shannon", smoothing_epsilon=1e-6, sinkhorn_reg=0.05),
+            dataset=DatasetConfig(name="test_dataset", max_samples=250, paragraphs_per_work=30),
+            structured_mapper=StructuredMapperConfig(alpha=2.0, num_clusters=8, sentiment_source="labels"),
+            supervised_mapper=SupervisedMapperConfig(classification_weight=0.3, num_classes=8),
+            compass=CompassConfig(drift_threshold=9.0, mapper="plain"),
+            generation=GenerationConfig(effort="max", retry_budget=5),
+            grounding=GroundingConfig(threshold=6.0, metric="jensen_shannon"),
         )
         config_path = tmp_path / "output.yaml"
 
         config.to_yaml(str(config_path))
 
-        assert config_path.exists()
-        loaded_config = SynestheticConfig.from_yaml(str(config_path))
-        assert loaded_config.projector.embedding_dim == 256
-        assert loaded_config.codebook.bins_per_dimension == 8
+        assert SynestheticConfig.from_yaml(str(config_path)) == config
 
-    def test_should_use_defaults_for_missing_values(self, tmp_path: Path) -> None:
+    def test_should_equal_the_default_config_when_the_yaml_is_empty(self, tmp_path: Path) -> None:
         config_path = tmp_path / "minimal.yaml"
         config_path.write_text("{}")
 
         config = SynestheticConfig.from_yaml(str(config_path))
 
-        assert config.projector.embedding_dim == 384
-        assert config.codebook.bins_per_dimension == 16
-        assert config.training.batch_size == 32
+        assert config == SynestheticConfig(
+            projector=ProjectorConfig(),
+            codebook=CodebookConfig(),
+            training=TrainingConfig(),
+            distance=DistanceConfig(),
+            dataset=DatasetConfig(),
+        )
 
     def test_should_create_parent_directories_when_saving(self, tmp_path: Path) -> None:
         config = SynestheticConfig(
@@ -239,44 +257,35 @@ class TestSynestheticConfig:
         assert config.structured_mapper.sentiment_source == "none"
 
 
-def _assert_projector_defaults(config: ProjectorConfig) -> None:
-    assert config.embedding_dim == 384
-    assert config.hidden_dim_1 == 128
-    assert config.hidden_dim_2 == 64
-
-
-def _assert_projector_other_defaults(config: ProjectorConfig) -> None:
-    assert config.output_dim == 3
-    assert config.dropout_rate == 0.1
-
-
-def _assert_training_defaults(config: TrainingConfig) -> None:
-    assert config.batch_size == 32
-    assert config.learning_rate == 0.001
-    assert config.epochs == 100
-
-
-def _assert_training_other_defaults(config: TrainingConfig) -> None:
-    assert config.seed == 42
-    assert config.device == "cuda"
-
-
-def _assert_dataset_defaults(config: DatasetConfig) -> None:
-    assert config.name == "ag_news"
-    assert config.train_split == "train"
-
-
-def _assert_dataset_other_defaults(config: DatasetConfig) -> None:
-    assert config.test_split == "test"
-    assert config.max_samples is None
-    assert config.paragraphs_per_work == 60
+PROJECTOR_DEFAULTS = [
+    ("embedding_dim", 384),
+    ("hidden_dim_1", 128),
+    ("hidden_dim_2", 64),
+    ("output_dim", 3),
+    ("dropout_rate", 0.1),
+]
+TRAINING_DEFAULTS = [
+    ("batch_size", 32),
+    ("learning_rate", 0.001),
+    ("epochs", 100),
+    ("seed", 42),
+    ("device", "cuda"),
+]
+DATASET_DEFAULTS = [
+    ("name", "ag_news"),
+    ("train_split", "train"),
+    ("test_split", "test"),
+    ("max_samples", None),
+    ("paragraphs_per_work", 60),
+]
 
 
 class TestProjectorConfig:
-    def test_should_have_default_values(self) -> None:
-        config = ProjectorConfig()
-        _assert_projector_defaults(config)
-        _assert_projector_other_defaults(config)
+    @pytest.mark.parametrize(("setting", "expected"), PROJECTOR_DEFAULTS, ids=[row[0] for row in PROJECTOR_DEFAULTS])
+    def test_should_default_each_projector_setting_when_constructed_without_arguments(
+        self, setting: str, expected: Any
+    ) -> None:
+        assert getattr(ProjectorConfig(), setting) == expected
 
 
 class TestCodebookConfig:
@@ -288,10 +297,11 @@ class TestCodebookConfig:
 
 
 class TestTrainingConfig:
-    def test_should_have_default_values(self) -> None:
-        config = TrainingConfig()
-        _assert_training_defaults(config)
-        _assert_training_other_defaults(config)
+    @pytest.mark.parametrize(("setting", "expected"), TRAINING_DEFAULTS, ids=[row[0] for row in TRAINING_DEFAULTS])
+    def test_should_default_each_training_setting_when_constructed_without_arguments(
+        self, setting: str, expected: Any
+    ) -> None:
+        assert getattr(TrainingConfig(), setting) == expected
 
 
 class TestDistanceConfig:
@@ -308,10 +318,11 @@ class TestDistanceConfig:
 
 
 class TestDatasetConfig:
-    def test_should_have_default_values(self) -> None:
-        config = DatasetConfig()
-        _assert_dataset_defaults(config)
-        _assert_dataset_other_defaults(config)
+    @pytest.mark.parametrize(("setting", "expected"), DATASET_DEFAULTS, ids=[row[0] for row in DATASET_DEFAULTS])
+    def test_should_default_each_dataset_setting_when_constructed_without_arguments(
+        self, setting: str, expected: Any
+    ) -> None:
+        assert getattr(DatasetConfig(), setting) == expected
 
 
 class TestStructuredMapperConfig:
@@ -632,15 +643,23 @@ class TestGroundingInSynestheticConfig:
 
 
 CONFIGS_DIR = Path(__file__).resolve().parents[3] / "configs"
+BASE_CONFIG_SETTINGS = [
+    ("projector.embedding_dim", 384),
+    ("dataset.name", "ag_news"),
+    ("dataset.max_samples", 12000),
+]
 
 
 class TestConfigFileBackCompat:
-    def test_should_parse_base_config_unchanged_when_loaded_from_yaml(self) -> None:
+    @pytest.mark.parametrize(
+        ("setting", "expected"), BASE_CONFIG_SETTINGS, ids=[row[0] for row in BASE_CONFIG_SETTINGS]
+    )
+    def test_should_parse_each_base_config_setting_unchanged_when_loaded_from_yaml(
+        self, setting: str, expected: Any
+    ) -> None:
         config = SynestheticConfig.from_yaml(str(CONFIGS_DIR / "base.yaml"))
 
-        assert config.projector.embedding_dim == 384
-        assert config.dataset.name == "ag_news"
-        assert config.dataset.max_samples == 12000
+        assert attrgetter(setting)(config) == expected
 
     def test_should_parse_structured_config_unchanged_when_loaded_from_yaml(self) -> None:
         config = SynestheticConfig.from_yaml(str(CONFIGS_DIR / "structured.yaml"))

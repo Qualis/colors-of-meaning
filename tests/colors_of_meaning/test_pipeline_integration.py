@@ -111,14 +111,23 @@ class TestEncodePipeline:
 
         assert document.document_id == "doc_0"
 
-    def test_should_produce_normalized_histogram(
+    def test_should_give_each_palette_colour_the_share_of_sentences_nearest_to_it_when_encoding(
         self,
-        encode_use_case: EncodeDocumentUseCase,
+        small_color_mapper: PyTorchColorMapper,
         synthetic_embeddings: np.ndarray,
     ) -> None:
+        codebook = ColorCodebook.create_uniform_grid()
+        encode_use_case = EncodeDocumentUseCase(QuantizedColorMapper(small_color_mapper, codebook))
+        nearest_bins = [
+            min(range(codebook.num_bins), key=lambda index: math.dist(coordinates, codebook.colors[index].to_tuple()))
+            for coordinates in small_color_mapper.embed_batch_to_coordinates(synthetic_embeddings)
+        ]
+
         document = encode_use_case.execute(synthetic_embeddings, document_id="doc_0")
 
-        assert np.isclose(document.histogram.sum(), 1.0, atol=1e-6)
+        np.testing.assert_array_equal(
+            document.histogram, np.bincount(nearest_bins, minlength=codebook.num_bins) / len(nearest_bins)
+        )
 
     def test_should_produce_histogram_matching_codebook_size(
         self,

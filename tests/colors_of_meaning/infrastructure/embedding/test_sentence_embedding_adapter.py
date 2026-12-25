@@ -1,22 +1,8 @@
 import pickle
 from unittest.mock import Mock, patch
 import numpy as np
-from typing import List
 
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import SentenceEmbeddingAdapter
-
-
-def _assert_sentence_count(result: List[str]) -> None:
-    """Helper to assert sentence count and first sentence."""
-    assert len(result) == 4
-    assert "First sentence." in result
-
-
-def _assert_remaining_sentences(result: List[str]) -> None:
-    """Helper to assert remaining sentence content."""
-    assert "Second sentence!" in result
-    assert "Third sentence?" in result
-    assert "Remainder" in result
 
 
 class TestSentenceEmbeddingAdapter:
@@ -26,7 +12,7 @@ class TestSentenceEmbeddingAdapter:
         assert adapter.model_name == "test-model"
         assert adapter._model is None
 
-    def test_should_encode_text(self) -> None:
+    def test_should_return_the_model_embedding_as_float32_when_encoding_text(self) -> None:
         adapter = SentenceEmbeddingAdapter()
         mock_model = Mock()
         mock_model.encode.return_value = np.array([1.0, 2.0, 3.0])
@@ -34,24 +20,40 @@ class TestSentenceEmbeddingAdapter:
 
         result = adapter.encode("test text")
 
-        assert isinstance(result, np.ndarray)
-        assert result.dtype == np.float32
+        assert (result.dtype, result.tolist()) == (np.float32, [1.0, 2.0, 3.0])
+
+    def test_should_ask_the_model_for_a_numpy_embedding_when_encoding_text(self) -> None:
+        adapter = SentenceEmbeddingAdapter()
+        mock_model = Mock()
+        mock_model.encode.return_value = np.array([1.0, 2.0, 3.0])
+        adapter._model = mock_model
+
+        adapter.encode("test text")
+
         mock_model.encode.assert_called_once_with("test text", convert_to_numpy=True)
 
-    def test_should_encode_batch(self) -> None:
+    def test_should_return_the_model_embeddings_as_float32_when_encoding_a_batch(self) -> None:
+        adapter = SentenceEmbeddingAdapter()
+        mock_model = Mock()
+        mock_model.encode.return_value = np.array([[1.0, 2.0], [3.0, 4.0]])
+        adapter._model = mock_model
+
+        result = adapter.encode_batch(["text1", "text2"], batch_size=16, show_progress=True)
+
+        assert (result.dtype, result.tolist()) == (np.float32, [[1.0, 2.0], [3.0, 4.0]])
+
+    def test_should_pass_batch_size_and_progress_to_the_model_when_encoding_a_batch(self) -> None:
         adapter = SentenceEmbeddingAdapter()
         mock_model = Mock()
         mock_model.encode.return_value = np.array([[1.0, 2.0], [3.0, 4.0]])
         adapter._model = mock_model
 
         texts = ["text1", "text2"]
-        result = adapter.encode_batch(texts, batch_size=16, show_progress=True)
+        adapter.encode_batch(texts, batch_size=16, show_progress=True)
 
-        assert isinstance(result, np.ndarray)
-        assert result.dtype == np.float32
         mock_model.encode.assert_called_once_with(texts, batch_size=16, show_progress_bar=True, convert_to_numpy=True)
 
-    def test_should_encode_document_sentences(self) -> None:
+    def test_should_encode_each_split_sentence_in_one_batch_when_encoding_a_document(self) -> None:
         adapter = SentenceEmbeddingAdapter()
         mock_model = Mock()
         mock_model.encode.return_value = np.array([[1.0, 2.0], [3.0, 4.0]])
@@ -60,16 +62,22 @@ class TestSentenceEmbeddingAdapter:
         document = "This is a sentence. This is another sentence!"
         result = adapter.encode_document_sentences(document, batch_size=16)
 
-        assert isinstance(result, np.ndarray)
-        mock_model.encode.assert_called_once()
+        mock_model.encode.assert_called_once_with(
+            ["This is a sentence.", "This is another sentence!"],
+            batch_size=16,
+            show_progress_bar=False,
+            convert_to_numpy=True,
+        )
+        assert result.tolist() == [[1.0, 2.0], [3.0, 4.0]]
 
-    def test_should_split_into_sentences(self) -> None:
+    def test_should_split_at_terminal_punctuation_and_keep_the_remainder_when_splitting_into_sentences(
+        self,
+    ) -> None:
         document = "First sentence. Second sentence! Third sentence? Remainder"
 
         result = SentenceEmbeddingAdapter._split_into_sentences(document)
 
-        _assert_sentence_count(result)
-        _assert_remaining_sentences(result)
+        assert result == ["First sentence.", "Second sentence!", "Third sentence?", "Remainder"]
 
     def test_should_handle_document_without_punctuation(self) -> None:
         document = "This is text without punctuation"
