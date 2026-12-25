@@ -1,9 +1,9 @@
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import numpy.typing as npt
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, create_autospec, patch
 
 from colors_of_meaning.infrastructure.evaluation.color_histogram_classifier import (
     ColorHistogramClassifier,
@@ -11,9 +11,11 @@ from colors_of_meaning.infrastructure.evaluation.color_histogram_classifier impo
 from colors_of_meaning.infrastructure.evaluation.color_histogram_retrieval_core import (
     ColorHistogramRetrievalCore,
 )
+from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import SentenceEmbeddingAdapter
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import WassersteinDistanceCalculator
 from colors_of_meaning.application.use_case.encode_document_use_case import EncodeDocumentUseCase
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
+from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
@@ -78,24 +80,35 @@ def _class_separated_dataset() -> Tuple[List[EvaluationSample], List[EvaluationS
     return train_samples, test_samples, embedding_by_text
 
 
+def _uniform_document(sentence_embeddings: npt.NDArray, document_id: str) -> ColoredDocument:
+    return ColoredDocument(histogram=np.full(4, 0.25), document_id=document_id)
+
+
+def _compared_document_ids(distance_calculator: Mock) -> List[Tuple[Optional[str], Optional[str]]]:
+    return [
+        (query.document_id, reference.document_id)
+        for query, reference in (compared.args for compared in distance_calculator.compute_distance.call_args_list)
+    ]
+
+
 class TestColorHistogramClassifier:
     @pytest.fixture
     def mock_embedding_adapter(self) -> Mock:
-        return Mock()
+        adapter = create_autospec(SentenceEmbeddingAdapter, instance=True)
+        adapter.encode_document_sentences.return_value = np.array([[0.1, 0.2, 0.3]])
+        return adapter
 
     @pytest.fixture
     def mock_encode_use_case(self) -> Mock:
-        mock_use_case = Mock()
-        histogram = np.array([0.25, 0.25, 0.25, 0.25])
-        mock_doc = ColoredDocument(histogram=histogram, document_id="doc_1")
-        mock_use_case.execute.return_value = mock_doc
-        return mock_use_case
+        use_case = create_autospec(EncodeDocumentUseCase, instance=True)
+        use_case.execute.side_effect = _uniform_document
+        return use_case
 
     @pytest.fixture
     def mock_distance_calculator(self) -> Mock:
-        mock_calc = Mock()
-        mock_calc.compute_distance.return_value = 0.5
-        return mock_calc
+        calculator = create_autospec(DistanceCalculator, instance=True)
+        calculator.compute_distance.return_value = 0.5
+        return calculator
 
     @pytest.fixture
     def classifier(
@@ -121,43 +134,62 @@ class TestColorHistogramClassifier:
         ]
 
     @patch("hnswlib.Index")
-    def test_should_fit_classifier_with_samples(
+    def test_should_keep_every_training_sample_and_its_document_when_fitting(
+        self, mock_index_class: Mock, classifier: ColorHistogramClassifier, train_samples: list
+    ) -> None:
+        classifier.fit(train_samples)
+
+        assert classifier.core.training_samples == train_samples
+        assert [document.document_id for document in classifier.core.training_docs] == [
+            "train_0",
+            "train_1",
+            "train_2",
+            "train_3",
+        ]
+
+    @patch("hnswlib.Index")
+    def test_should_encode_the_sentences_of_each_training_text_when_fitting(
         self,
         mock_index_class: Mock,
         classifier: ColorHistogramClassifier,
         train_samples: list,
         mock_embedding_adapter: Mock,
-        mock_encode_use_case: Mock,
     ) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
+        classifier.fit(train_samples)
+
+        assert mock_embedding_adapter.encode_document_sentences.call_args_list == [
+            call(sample.text) for sample in train_samples
+        ]
+
+    @patch("hnswlib.Index")
+    def test_should_add_one_histogram_row_per_training_document_when_fitting(
+        self, mock_index_class: Mock, classifier: ColorHistogramClassifier, train_samples: list
+    ) -> None:
+        mock_index = mock_index_class.return_value
 
         classifier.fit(train_samples)
 
-        assert len(classifier.core.training_samples) == 4
-        assert len(classifier.core.training_docs) == 4
-        assert mock_embedding_adapter.encode_document_sentences.call_count == 4
-        assert mock_encode_use_case.execute.call_count == 4
-        mock_index.add_items.assert_called_once()
+        assert [added.args[1].tolist() for added in mock_index.add_items.call_args_list] == [[0, 1, 2, 3]]
+        np.testing.assert_array_equal(mock_index.add_items.call_args.args[0], np.full((4, 4), 0.25, dtype=np.float32))
 
     @patch("hnswlib.Index")
-    def test_should_build_hnsw_index_with_cosine_space(
-        self,
-        mock_index_class: Mock,
-        classifier: ColorHistogramClassifier,
-        train_samples: list,
-        mock_embedding_adapter: Mock,
+    def test_should_build_hnsw_index_with_cosine_space_when_fitting(
+        self, mock_index_class: Mock, classifier: ColorHistogramClassifier, train_samples: list
     ) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
-
         classifier.fit(train_samples)
 
         mock_index_class.assert_called_once_with(space="cosine", dim=4)
-        mock_index.init_index.assert_called_once()
-        mock_index.set_ef.assert_called_once_with(100)
+        mock_index_class.return_value.init_index.assert_called_once_with(
+            max_elements=4, ef_construction=200, M=16, random_seed=100
+        )
+
+    @patch("hnswlib.Index")
+    def test_should_set_ef_to_100_when_fitting(
+        self, mock_index_class: Mock, classifier: ColorHistogramClassifier, train_samples: list
+    ) -> None:
+        classifier.fit(train_samples)
+
+        mock_index_class.return_value.set_ef.assert_called_once_with(100)
 
     @patch("hnswlib.Index")
     def test_should_set_ef_at_least_num_candidates_when_fitting(
@@ -217,27 +249,24 @@ class TestColorHistogramClassifier:
         assert predictions[0] == 0
 
     @patch("hnswlib.Index")
-    def test_should_rerank_candidates_with_distance_calculator(
+    def test_should_rerank_every_shortlisted_training_document_against_the_query_when_predicting(
         self,
         mock_index_class: Mock,
         classifier: ColorHistogramClassifier,
         train_samples: list,
-        mock_embedding_adapter: Mock,
         mock_distance_calculator: Mock,
     ) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_index.knn_query.return_value = (np.array([[0, 1, 2, 3]]), np.array([[0.1, 0.2, 0.3, 0.4]]))
-        mock_embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
-
+        mock_index_class.return_value.knn_query.return_value = (np.array([[0, 1, 2, 3]]), np.zeros((1, 4)))
         classifier.fit(train_samples)
 
-        test_samples = [
-            EvaluationSample(text="test", label=0, split="test"),
-        ]
-        classifier.predict(test_samples)
+        classifier.predict([EvaluationSample(text="test", label=0, split="test")])
 
-        assert mock_distance_calculator.compute_distance.call_count == 4
+        assert _compared_document_ids(mock_distance_calculator) == [
+            ("test_0", "train_0"),
+            ("test_0", "train_1"),
+            ("test_0", "train_2"),
+            ("test_0", "train_3"),
+        ]
 
     def test_should_raise_error_when_predicting_before_fit(self, classifier: ColorHistogramClassifier) -> None:
         test_samples = [
@@ -318,33 +347,41 @@ class TestColorHistogramClassifier:
         assert predictions[0] == 1
 
     @patch("hnswlib.Index")
-    def test_should_handle_edge_case_with_no_neighbors(
+    def test_should_give_the_vote_to_the_nearest_neighbours_label_when_two_labels_tie(
         self,
         mock_index_class: Mock,
         mock_embedding_adapter: Mock,
         mock_encode_use_case: Mock,
         mock_distance_calculator: Mock,
+        train_samples: list,
     ) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
-
+        mock_index_class.return_value.knn_query.return_value = (np.array([[0, 1, 2, 3]]), np.zeros((1, 4)))
+        mock_distance_calculator.compute_distance.side_effect = [0.2, 0.1, 0.3, 0.4]
         classifier = ColorHistogramClassifier(
             embedding_adapter=mock_embedding_adapter,
             encode_use_case=mock_encode_use_case,
             distance_calculator=mock_distance_calculator,
-            k=0,
+            k=2,
         )
-
-        train_samples = [
-            EvaluationSample(text="train", label=1, split="train"),
-        ]
         classifier.fit(train_samples)
 
-        test_samples = [EvaluationSample(text="test", label=0, split="test")]
-        predictions = classifier.predict(test_samples)
+        predictions = classifier.predict([EvaluationSample(text="test", label=0, split="test")])
 
-        assert predictions[0] == 0
+        assert predictions == [1]
+
+    def test_should_reject_k_when_k_is_below_one(
+        self,
+        mock_embedding_adapter: Mock,
+        mock_encode_use_case: Mock,
+        mock_distance_calculator: Mock,
+    ) -> None:
+        with pytest.raises(ValueError, match="k must be positive, got 0"):
+            ColorHistogramClassifier(
+                embedding_adapter=mock_embedding_adapter,
+                encode_use_case=mock_encode_use_case,
+                distance_calculator=mock_distance_calculator,
+                k=0,
+            )
 
     @patch("hnswlib.Index")
     def test_should_handle_fewer_training_samples_than_num_candidates(
@@ -378,88 +415,31 @@ class TestColorHistogramClassifier:
         call_args = mock_index.knn_query.call_args
         assert call_args[1]["k"] == 1
 
-    def test_should_handle_majority_vote_with_empty_list(self, mock_embedding_adapter: Mock) -> None:
-        mock_encode_use_case = Mock()
-        mock_distance_calculator = Mock()
-        classifier = ColorHistogramClassifier(
-            embedding_adapter=mock_embedding_adapter,
-            encode_use_case=mock_encode_use_case,
-            distance_calculator=mock_distance_calculator,
-        )
+    def test_should_refuse_a_majority_vote_when_there_are_no_neighbours(
+        self, classifier: ColorHistogramClassifier
+    ) -> None:
+        with pytest.raises(ValueError, match="no neighbours"):
+            classifier._majority_vote([])
 
-        result = classifier._majority_vote([])
-
-        assert result == 0
-
-    def test_should_handle_majority_vote_with_single_label(self, mock_embedding_adapter: Mock) -> None:
-        mock_encode_use_case = Mock()
-        mock_distance_calculator = Mock()
-        classifier = ColorHistogramClassifier(
-            embedding_adapter=mock_embedding_adapter,
-            encode_use_case=mock_encode_use_case,
-            distance_calculator=mock_distance_calculator,
-        )
-
+    def test_should_return_the_neighbours_label_when_a_single_neighbour_votes(
+        self, classifier: ColorHistogramClassifier
+    ) -> None:
         result = classifier._majority_vote([1])
 
         assert result == 1
 
-    def test_should_handle_majority_vote_with_tie(self, mock_embedding_adapter: Mock) -> None:
-        mock_encode_use_case = Mock()
-        mock_distance_calculator = Mock()
-        classifier = ColorHistogramClassifier(
-            embedding_adapter=mock_embedding_adapter,
-            encode_use_case=mock_encode_use_case,
-            distance_calculator=mock_distance_calculator,
-        )
-
-        result = classifier._majority_vote([0, 1])
-
-        assert result in [0, 1]
-
-    @patch("hnswlib.Index")
-    def test_should_filter_negative_indices_in_nearest_labels(
-        self,
-        mock_index_class: Mock,
-        classifier: ColorHistogramClassifier,
-        train_samples: list,
-        mock_embedding_adapter: Mock,
-        mock_distance_calculator: Mock,
+    def test_should_give_a_tied_vote_to_the_label_met_first_when_two_labels_tie(
+        self, classifier: ColorHistogramClassifier
     ) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_index.knn_query.return_value = (np.array([[0, -1, 2]]), np.array([[0.1, 0.2, 0.3]]))
-        mock_embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
+        result = classifier._majority_vote([1, 0])
 
-        classifier.fit(train_samples)
+        assert result == 1
 
-        test_samples = [EvaluationSample(text="test", label=0, split="test")]
-        predictions = classifier.predict(test_samples)
-
-        assert mock_distance_calculator.compute_distance.call_count == 2
-        assert predictions[0] == 0
-
-    def test_should_return_default_label_when_no_training_data(
-        self,
-        mock_embedding_adapter: Mock,
-        mock_encode_use_case: Mock,
-        mock_distance_calculator: Mock,
+    def test_should_reject_fitting_when_there_are_no_training_samples(
+        self, classifier: ColorHistogramClassifier
     ) -> None:
-        mock_embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
-
-        classifier = ColorHistogramClassifier(
-            embedding_adapter=mock_embedding_adapter,
-            encode_use_case=mock_encode_use_case,
-            distance_calculator=mock_distance_calculator,
-            k=3,
-        )
-        classifier.core.index = Mock()
-        classifier.core.training_samples = []
-
-        test_samples = [EvaluationSample(text="test", label=0, split="test")]
-        predictions = classifier.predict(test_samples)
-
-        assert predictions[0] == 0
+        with pytest.raises(ValueError, match="needs at least one training sample"):
+            classifier.fit([])
 
     def test_should_classify_above_chance_when_pipeline_maps_separable_classes(self) -> None:
         train_samples, test_samples, embedding_by_text = _class_separated_dataset()

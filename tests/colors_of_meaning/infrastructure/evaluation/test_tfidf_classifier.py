@@ -1,7 +1,21 @@
 import pytest
+from sklearn.feature_extraction.text import TfidfVectorizer  # type: ignore
 
 from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFClassifier
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
+
+
+def _separable_training_samples() -> list:
+    return [
+        EvaluationSample(text=text, label=label, split="train")
+        for text, label in [
+            ("cat meow purr", 0),
+            ("cat whiskers meow", 0),
+            ("dog bark woof", 1),
+            ("dog fetch bark", 1),
+            ("cat purr", 0),
+        ]
+    ]
 
 
 class TestTFIDFClassifier:
@@ -86,3 +100,31 @@ class TestTFIDFClassifier:
         classifier = TFIDFClassifier(random_state=123)
 
         assert classifier.classifier.random_state == 123
+
+    def test_should_predict_each_class_when_the_training_vocabularies_are_separable(self) -> None:
+        classifier = TFIDFClassifier()
+        classifier.fit(_separable_training_samples())
+
+        predictions = classifier.predict(
+            [
+                EvaluationSample(text="meow cat", label=0, split="test"),
+                EvaluationSample(text="woof dog", label=1, split="test"),
+            ]
+        )
+
+        assert predictions == [0, 1]
+
+    def test_should_build_the_published_baseline_when_no_setting_is_given(self) -> None:
+        classifier = TFIDFClassifier()
+
+        assert (
+            classifier.vectorizer.max_features,
+            classifier.classifier.solver,
+            classifier.classifier.max_iter,
+            classifier.classifier.random_state,
+        ) == (5000, "lbfgs", 1000, 42)
+
+    def test_should_keep_every_other_vectoriser_setting_at_its_default_when_no_setting_is_given(self) -> None:
+        classifier = TFIDFClassifier()
+
+        assert classifier.vectorizer.get_params() == TfidfVectorizer(max_features=5000).get_params()

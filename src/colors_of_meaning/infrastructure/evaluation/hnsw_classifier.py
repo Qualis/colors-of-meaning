@@ -20,6 +20,8 @@ class HNSWClassifier(Classifier):
         k: int = 5,
         ef: int = 50,
     ) -> None:
+        if k < 1:
+            raise ValueError(f"k must be positive, got {k}")
         self.embedding_adapter = embedding_adapter
         self.M = M  # noqa: N803
         self.ef_construction = ef_construction
@@ -32,6 +34,8 @@ class HNSWClassifier(Classifier):
     def fit(self, samples: List[EvaluationSample]) -> None:
         import hnswlib  # type: ignore
 
+        if not samples:
+            raise ValueError("HNSW classifier needs at least one training sample")
         texts = [sample.text for sample in samples]
         self.training_labels = [sample.label for sample in samples]
 
@@ -58,7 +62,7 @@ class HNSWClassifier(Classifier):
 
         embeddings_array = self._encode_samples(samples)
 
-        indices, _ = self.index.knn_query(embeddings_array, k=self.k)
+        indices, _ = self.index.knn_query(embeddings_array, k=min(self.k, len(self.training_labels)))
 
         predictions = [self._predict_label(neighbor_indices) for neighbor_indices in indices]
 
@@ -75,11 +79,11 @@ class HNSWClassifier(Classifier):
         return np.array(embeddings, dtype=np.float32)
 
     def _predict_label(self, neighbor_indices: np.ndarray) -> int:
-        neighbor_labels = [self.training_labels[idx] for idx in neighbor_indices if idx >= 0]
+        neighbor_labels = [self.training_labels[idx] for idx in neighbor_indices]
         return self._majority_vote(neighbor_labels)
 
     def _majority_vote(self, labels: List[int]) -> int:
         if not labels:
-            return 0
+            raise ValueError("cannot take a majority vote over no neighbours")
         counter = Counter(labels)
         return counter.most_common(1)[0][0]

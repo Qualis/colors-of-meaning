@@ -8,6 +8,7 @@ from hypothesis.extra.numpy import arrays
 
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.model.rate_distortion_point import RateDistortionPoint
 from colors_of_meaning.shared.lab_utils import delta_e, rgb_to_lab
@@ -158,3 +159,44 @@ def aligned_product_quantization_cases(draw: st.DrawFn) -> Tuple[npt.NDArray[np.
     num_centroids = draw(st.integers(min_value=2, max_value=PQ_MAXIMUM_ALIGNED_CENTROIDS))
     embeddings = draw(distinct_embedding_arrays(draw(pq_row_counts), num_subspaces * subspace_dimensions))
     return embeddings, num_subspaces, num_centroids
+
+
+RETRIEVAL_LABEL_COUNT = 4
+MAXIMUM_RETRIEVAL_QUERIES = 6
+MAXIMUM_RETRIEVED_RESULTS = 8
+MAXIMUM_RECALL_DEPTH = 10
+MAXIMUM_RECALL_DEPTHS = 4
+MAXIMUM_RETRIEVAL_DISTANCE = 10.0
+
+RankedResults = List[Tuple[EvaluationSample, float]]
+RetrievalCase = Tuple[EvaluationSample, RankedResults]
+
+retrieval_labels = st.integers(min_value=0, max_value=RETRIEVAL_LABEL_COUNT - 1)
+retrieval_distances = st.floats(min_value=0.0, max_value=MAXIMUM_RETRIEVAL_DISTANCE, allow_subnormal=False)
+
+
+def _evaluation_sample(label: int) -> EvaluationSample:
+    return EvaluationSample(text=f"label {label}", label=label, split="test")
+
+
+def _ranked_by_distance(labelled_distances: List[Tuple[int, float]]) -> RankedResults:
+    return [
+        (_evaluation_sample(label), distance)
+        for label, distance in sorted(labelled_distances, key=lambda labelled: labelled[1])
+    ]
+
+
+ranked_results = st.lists(st.tuples(retrieval_labels, retrieval_distances), max_size=MAXIMUM_RETRIEVED_RESULTS).map(
+    _ranked_by_distance
+)
+retrieval_cases = st.lists(
+    st.tuples(retrieval_labels.map(_evaluation_sample), ranked_results),
+    min_size=1,
+    max_size=MAXIMUM_RETRIEVAL_QUERIES,
+)
+recall_depths = st.lists(
+    st.integers(min_value=1, max_value=MAXIMUM_RECALL_DEPTH),
+    min_size=1,
+    max_size=MAXIMUM_RECALL_DEPTHS,
+    unique=True,
+).map(sorted)

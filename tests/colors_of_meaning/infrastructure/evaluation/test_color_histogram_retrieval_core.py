@@ -1,22 +1,25 @@
 import numpy as np
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
+from colors_of_meaning.application.use_case.encode_document_use_case import EncodeDocumentUseCase
+from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import SentenceEmbeddingAdapter
 from colors_of_meaning.infrastructure.evaluation.color_histogram_retrieval_core import (
     ColorHistogramRetrievalCore,
 )
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 
 
 def _core(distance_side_effect: list | None = None) -> ColorHistogramRetrievalCore:
-    embedding_adapter = Mock()
-    embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
-    encode_use_case = Mock()
+    embedding_adapter = create_autospec(SentenceEmbeddingAdapter, instance=True)
+    embedding_adapter.encode_document_sentences.return_value = np.array([[0.1, 0.2, 0.3]])
+    encode_use_case = create_autospec(EncodeDocumentUseCase, instance=True)
     encode_use_case.execute.return_value = ColoredDocument(
         histogram=np.array([0.25, 0.25, 0.25, 0.25]), document_id="doc"
     )
-    distance_calculator = Mock()
+    distance_calculator = create_autospec(DistanceCalculator, instance=True)
     if distance_side_effect is None:
         distance_calculator.compute_distance.return_value = 0.5
     else:
@@ -73,6 +76,10 @@ class TestColorHistogramRetrievalCore:
         core = _core()
 
         assert core.rank(_query(), k=0, document_id="query") == []
+
+    def test_should_reject_fitting_when_there_are_no_training_samples(self) -> None:
+        with pytest.raises(ValueError, match="Colour histogram retrieval needs at least one training sample"):
+            _core().fit([])
 
 
 def _documents_of_unequal_code_counts(bins: int) -> list:

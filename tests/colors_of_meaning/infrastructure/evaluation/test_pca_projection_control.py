@@ -90,6 +90,15 @@ class TestPcaProjectionControl:
 
         assert lightness.max() - lightness.min() < 90.0
 
+    def test_should_colour_each_row_independently_of_its_batch_mates_when_transforming(self) -> None:
+        control = _fitted_control()
+        unseen = _embeddings(2, EVAL_SAMPLES)
+
+        alone = _lab_coordinates(control.transform(unseen))
+        among_others = _lab_coordinates(control.transform(np.vstack([unseen, _embeddings(1, TRAIN_SAMPLES)])))
+
+        assert np.allclose(among_others[:EVAL_SAMPLES], alone, rtol=0.0, atol=1e-9)
+
     def test_should_log_the_explained_variance_when_fitted(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level("INFO"):
             _fitted_control()

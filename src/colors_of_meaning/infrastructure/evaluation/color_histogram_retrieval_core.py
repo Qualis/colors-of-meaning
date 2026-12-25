@@ -38,6 +38,8 @@ class ColorHistogramRetrievalCore:
     def fit(self, samples: List[EvaluationSample]) -> None:
         import hnswlib  # type: ignore
 
+        if not samples:
+            raise ValueError("Colour histogram retrieval needs at least one training sample")
         self.training_samples = list(samples)
         self.training_docs = []
         histograms = []
@@ -78,18 +80,12 @@ class ColorHistogramRetrievalCore:
         )
         query_histogram = query_doc.histogram.astype(np.float32).reshape(1, -1)
         candidate_indices = self._retrieve_candidate_indices(query_histogram, k)
-        if not candidate_indices:
-            return []
-
         return self._rerank_by_distance(query_doc, candidate_indices, k)
 
     def _retrieve_candidate_indices(self, query_histogram: np.ndarray, k: int) -> List[int]:
         effective_candidates = min(max(self.num_candidates, k), len(self.training_samples))
-        if effective_candidates <= 0:
-            return []
-
         indices, _ = self.index.knn_query(query_histogram, k=effective_candidates)  # type: ignore[union-attr]
-        return [int(i) for i in indices[0] if i >= 0]
+        return [int(i) for i in indices[0]]
 
     def _rerank_by_distance(
         self, query_doc: ColoredDocument, candidate_indices: List[int], k: int

@@ -32,10 +32,10 @@ class ValidationAccuracyCheckpointSelector:
         self.k = k
 
     def __call__(self, color_mapper: ColorMapper) -> Tuple[Any, float]:
-        scored = [
-            (checkpoint, self._validation_accuracy(color_mapper, checkpoint))
-            for checkpoint in color_mapper.epoch_checkpoints()
-        ]
+        checkpoints = color_mapper.epoch_checkpoints()
+        if not checkpoints:
+            raise ValueError("the colour mapper recorded no checkpoint to select from")
+        scored = [(checkpoint, self._validation_accuracy(color_mapper, checkpoint)) for checkpoint in checkpoints]
         return max(scored, key=lambda candidate: candidate[1])
 
     def _validation_accuracy(self, color_mapper: ColorMapper, checkpoint: Any) -> float:

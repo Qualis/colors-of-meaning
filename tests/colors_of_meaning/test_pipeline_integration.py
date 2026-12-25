@@ -1,6 +1,9 @@
 import math
+from typing import Dict, List, Sequence
+from unittest.mock import create_autospec
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 from colors_of_meaning.application.use_case.compare_documents_use_case import (
@@ -16,7 +19,13 @@ from colors_of_meaning.application.use_case.rate_distortion_sweep_use_case impor
     RateDistortionSweepUseCase,
 )
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
-from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
+from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
+from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
+from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import SentenceEmbeddingAdapter
+from colors_of_meaning.infrastructure.evaluation.color_histogram_classifier import ColorHistogramClassifier
+from colors_of_meaning.infrastructure.evaluation.color_histogram_retriever import ColorHistogramRetriever
+from colors_of_meaning.infrastructure.evaluation.hnsw_classifier import HNSWClassifier
 from colors_of_meaning.infrastructure.ml.color_vq_compression_baseline import (
     ColorVqCompressionBaseline,
 )
@@ -347,3 +356,129 @@ class TestRateDistortionSweepPipeline:
         second = use_case.execute(embeddings, budgets=[2, 4, 8, 16], methods=["color_vq", "gzip", "pq"])
 
         assert first.points == second.points
+
+
+class _FixedVectorEmbeddingAdapter(SentenceEmbeddingAdapter):
+    def __init__(self, vectors: Dict[str, Sequence[float]]) -> None:
+        super().__init__()
+        self.vectors = vectors
+
+    def encode_batch(self, texts: List[str], batch_size: int = 32, show_progress: bool = False) -> npt.NDArray:
+        return np.array([self.vectors[text] for text in texts], dtype=np.float32)
+
+
+def _lab_colours_of_the_first_three_coordinates(embeddings: npt.NDArray) -> List[LabColor]:
+    return [LabColor(l=float(row[0]), a=float(row[1]), b=float(row[2])) for row in np.asarray(embeddings)]
+
+
+def _lab_coordinate_color_mapper() -> ColorMapper:
+    color_mapper = create_autospec(ColorMapper, instance=True)
+    color_mapper.embed_batch_to_lab.side_effect = _lab_colours_of_the_first_three_coordinates
+    return color_mapper
+
+
+def _labelled_samples(labelled_texts: List[tuple], split: str) -> List[EvaluationSample]:
+    return [EvaluationSample(text=text, label=label, split=split) for text, label in labelled_texts]
+
+
+def _real_hnsw_predictions(
+    k: int, training: List[tuple], queries: List[str], vectors: Dict[str, Sequence[float]]
+) -> List[int]:
+    classifier = HNSWClassifier(_FixedVectorEmbeddingAdapter(vectors), k=k)
+    classifier.fit(_labelled_samples(training, "train"))
+    return classifier.predict(_labelled_samples([(query, 0) for query in queries], "test"))
+
+
+def _lightness_codebook(lightnesses: List[float]) -> ColorCodebook:
+    return ColorCodebook(colors=[LabColor(l=value, a=0.0, b=0.0) for value in lightnesses], num_bins=len(lightnesses))
+
+
+def _lightness_encoder(lightnesses: List[float]) -> EncodeDocumentUseCase:
+    return EncodeDocumentUseCase(QuantizedColorMapper(_lab_coordinate_color_mapper(), _lightness_codebook(lightnesses)))
+
+
+def _lightness_distances(lightnesses: List[float]) -> WassersteinDistanceCalculator:
+    return WassersteinDistanceCalculator(codebook=_lightness_codebook(lightnesses))
+
+
+GREY_LEVELS = [20.0, 50.0, 80.0]
+GREY_SENTENCES = {"dark.": [20.0, 0.0, 0.0], "mid.": [50.0, 0.0, 0.0], "light.": [80.0, 0.0, 0.0]}
+BLACK_AND_WHITE = [0.0, 100.0]
+BLACK_AND_WHITE_SENTENCES = {"black.": [0.0, 0.0, 0.0], "white.": [100.0, 0.0, 0.0]}
+
+
+def _black_and_white_document(white_sentences: int) -> str:
+    return " ".join(["black."] * (5 - white_sentences) + ["white."] * white_sentences)
+
+
+@pytest.mark.integration
+class TestRealHnswlib:
+    def test_should_vote_over_every_training_row_when_k_exceeds_the_training_rows(self) -> None:
+        vectors = {"three": [0.0, 0.0], "four": [1.0, 0.0], "four again": [2.0, 0.0], "query": [0.0, 0.0]}
+
+        predictions = _real_hnsw_predictions(5, [("three", 3), ("four", 4), ("four again", 4)], ["query"], vectors)
+
+        assert predictions == [4]
+
+    def test_should_predict_the_majority_of_k_neighbours_when_it_differs_from_the_nearest_label(self) -> None:
+        vectors = {
+            "a": [0.0, 0.0],
+            "b": [0.15, 0.0],
+            "c": [0.2, 0.0],
+            "d": [5.0, 0.0],
+            "e": [6.0, 0.0],
+            "query": [0.05, 0.0],
+        }
+        training = [("a", 1), ("b", 0), ("c", 0), ("d", 2), ("e", 2)]
+
+        predictions = _real_hnsw_predictions(3, training, ["query"], vectors)
+
+        assert predictions == [0]
+
+    def test_should_attach_each_training_row_to_its_own_label_when_k_is_one(self) -> None:
+        vectors = {
+            "first": [0.0, 0.0],
+            "second": [10.0, 0.0],
+            "third": [20.0, 0.0],
+            "near first": [0.1, 0.0],
+            "near second": [10.1, 0.0],
+            "near third": [20.1, 0.0],
+        }
+        training = [("first", 0), ("second", 1), ("third", 2)]
+
+        predictions = _real_hnsw_predictions(1, training, ["near first", "near second", "near third"], vectors)
+
+        assert predictions == [0, 1, 2]
+
+    def test_should_attach_each_colour_index_row_to_its_own_label_when_one_candidate_is_shortlisted(self) -> None:
+        classifier = ColorHistogramClassifier(
+            _FixedVectorEmbeddingAdapter(GREY_SENTENCES),
+            _lightness_encoder(GREY_LEVELS),
+            _lightness_distances(GREY_LEVELS),
+            k=1,
+            num_candidates=1,
+        )
+        classifier.fit(_labelled_samples([("dark.", 0), ("mid.", 1), ("light.", 2)], "train"))
+
+        predictions = classifier.predict(
+            _labelled_samples(
+                [("dark. dark. dark. mid.", 0), ("mid. mid. mid. light.", 1), ("light. light. light. dark.", 2)],
+                "test",
+            )
+        )
+
+        assert predictions == [0, 1, 2]
+
+    def test_should_shortlist_at_least_k_candidates_when_k_exceeds_the_candidate_count(self) -> None:
+        retriever = ColorHistogramRetriever(
+            _FixedVectorEmbeddingAdapter(BLACK_AND_WHITE_SENTENCES),
+            _lightness_encoder(BLACK_AND_WHITE),
+            _lightness_distances(BLACK_AND_WHITE),
+            num_candidates=2,
+        )
+        retriever.fit(_labelled_samples([(_black_and_white_document(white), white) for white in range(6)], "train"))
+
+        results = retriever.search(EvaluationSample(text="black.", label=0, split="test"), k=4)
+
+        assert [sample.label for sample, _ in results] == [0, 1, 2, 3]
+        assert [distance for _, distance in results] == pytest.approx([0.0, 20.0, 40.0, 60.0], abs=1e-9)
