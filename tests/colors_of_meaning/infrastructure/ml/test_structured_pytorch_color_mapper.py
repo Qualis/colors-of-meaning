@@ -1,10 +1,15 @@
 import logging
+import math
+import re
+import warnings
 
 import numpy as np
 import pytest
 import torch
 from pathlib import Path
-from typing import Dict
+from pytest_mock import MockerFixture
+from sklearn.exceptions import ConvergenceWarning
+from typing import Dict, List
 from unittest.mock import patch
 
 from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import (
@@ -12,6 +17,8 @@ from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import 
 )
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.concreteness_lexicon import ConcretenessLexicon
+
+pytestmark = pytest.mark.usefixtures("isolated_torch_rng")
 
 
 class _StubLexicon(ConcretenessLexicon):
@@ -40,6 +47,36 @@ def _structured_loss_on(mapper: StructuredPyTorchColorMapper, embeddings: np.nda
     return loss.item()
 
 
+def _seeded_embeddings(seed: int, rows: int) -> np.ndarray:
+    return np.random.default_rng(seed).standard_normal((rows, 10)).astype(np.float32)
+
+
+def _projector_state(mapper: StructuredPyTorchColorMapper) -> Dict[str, torch.Tensor]:
+    return {key: value.clone() for key, value in mapper.network.state_dict().items()}
+
+
+def _same_state(first: Dict[str, torch.Tensor], second: Dict[str, torch.Tensor]) -> bool:
+    return first.keys() == second.keys() and all(torch.equal(first[key], second[key]) for key in first)
+
+
+def _report_scripted_epoch_losses(
+    mapper: StructuredPyTorchColorMapper, mocker: MockerFixture, losses: List[float]
+) -> None:
+    real_train_epoch = mapper._train_epoch
+    scripted_losses = iter(losses)
+
+    def train_then_report_scripted_loss(*args: object) -> float:
+        real_train_epoch(*args)
+        return next(scripted_losses)
+
+    mocker.patch.object(mapper, "_train_epoch", side_effect=train_then_report_scripted_loss)
+
+
+def _scaled_copies_of_two_rows() -> np.ndarray:
+    first, second = _seeded_embeddings(11, 2)
+    return np.vstack([first, 2.0 * first, 4.0 * first, 0.5 * first, second, 8.0 * second]).astype(np.float32)
+
+
 class TestStructuredPyTorchColorMapper:
     def test_should_initialize_mapper(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
@@ -49,25 +86,30 @@ class TestStructuredPyTorchColorMapper:
 
     def test_should_embed_to_lab(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
-        embedding = np.random.randn(10).astype(np.float32)
+        embedding = _seeded_embeddings(42, 1)[0]
 
         result = mapper.embed_to_lab(embedding)
 
         assert isinstance(result, LabColor)
 
-    def test_should_produce_valid_lab_ranges(self) -> None:
-        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
-        embedding = np.random.randn(10).astype(np.float32)
+    def test_should_embed_to_the_network_output_clipped_to_the_lab_ranges(self) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", seed=3)
+        with torch.no_grad():
+            mapper.network.chroma_head[0].bias.fill_(500.0)
+            mapper.network.hue_head.bias.copy_(torch.tensor([500.0, 0.0]))
+        embedding = _seeded_embeddings(0, 1)[0]
 
         result = mapper.embed_to_lab(embedding)
 
-        assert 0 <= result.l <= 100
-        assert -128 <= result.a <= 127
-        assert -128 <= result.b <= 127
+        mapper.network.eval()
+        with torch.no_grad():
+            network_output = mapper.network(torch.from_numpy(embedding).unsqueeze(0))[0].numpy()
+        expected = np.clip(network_output, [0.0, -128.0, -128.0], [100.0, 127.0, 127.0])
+        assert result.to_tuple() == pytest.approx(tuple(expected), abs=1e-5)
 
     def test_should_embed_batch_to_lab(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
-        embeddings = np.random.randn(5, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 5)
 
         results = mapper.embed_batch_to_lab(embeddings)
 
@@ -75,7 +117,7 @@ class TestStructuredPyTorchColorMapper:
 
     def test_should_return_lab_colors_for_batch(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
-        embeddings = np.random.randn(3, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 3)
 
         results = mapper.embed_batch_to_lab(embeddings)
 
@@ -83,7 +125,7 @@ class TestStructuredPyTorchColorMapper:
 
     def test_should_reduce_structured_loss_when_trained_on_seeded_batch(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3, seed=0)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
         loss_before = _structured_loss_on(mapper, embeddings)
 
         mapper.train(embeddings, epochs=30, learning_rate=0.01)
@@ -101,7 +143,7 @@ class TestStructuredPyTorchColorMapper:
 
     def test_should_reproduce_saved_outputs_when_weights_are_reloaded(self, tmp_path: Path) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", seed=1)
-        embeddings = np.random.randn(4, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 4)
         save_path = tmp_path / "model.pth"
         mapper.save_weights(str(save_path))
         expected = [color.to_tuple() for color in mapper.embed_batch_to_lab(embeddings)]
@@ -121,9 +163,7 @@ class TestStructuredPyTorchColorMapper:
     def test_should_store_loss_weights(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, alpha=2.0, beta=0.5, gamma=1.5, device="cpu")
 
-        assert mapper.alpha == 2.0
-        assert mapper.beta == 0.5
-        assert mapper.gamma == 1.5
+        assert (mapper.alpha, mapper.beta, mapper.gamma) == (2.0, 0.5, 1.5)
 
     def test_should_store_num_clusters(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, num_clusters=32, device="cpu")
@@ -132,7 +172,7 @@ class TestStructuredPyTorchColorMapper:
 
     def test_should_produce_valid_color_when_trained_on_small_batch(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=2)
-        embeddings = np.random.randn(5, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 5)
 
         mapper.train(embeddings, epochs=1, learning_rate=0.001)
 
@@ -140,33 +180,21 @@ class TestStructuredPyTorchColorMapper:
 
     def test_should_log_loss_when_epoch_count_reaches_ten(self, caplog: pytest.LogCaptureFixture) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         with caplog.at_level(logging.INFO):
             mapper.train(embeddings, epochs=10, learning_rate=0.001)
 
         assert "Epoch [10/10]" in caplog.text
 
-    def test_should_skip_restore_when_best_state_is_none(self) -> None:
-        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+    def test_should_restore_the_trained_weights_when_one_epoch_runs(self) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3, seed=5)
+        initial_state = _projector_state(mapper)
 
-        with patch.object(mapper, "_run_training_loop", return_value=None):
-            mapper.train(embeddings, epochs=2, learning_rate=0.001)
+        mapper.train(_seeded_embeddings(5, 20), epochs=1, learning_rate=0.01)
 
-        result = mapper.embed_to_lab(embeddings[0])
-
-        assert isinstance(result, LabColor)
-
-    def test_should_restore_best_model_after_training(self, tmp_path: Path) -> None:
-        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
-
-        mapper.train(embeddings, epochs=5, learning_rate=0.001)
-
-        result = mapper.embed_to_lab(embeddings[0])
-
-        assert isinstance(result, LabColor)
+        assert _same_state(_projector_state(mapper), mapper.epoch_checkpoints()[0])
+        assert not _same_state(_projector_state(mapper), initial_state)
 
     def test_should_reproduce_lab_output_when_same_seed(self) -> None:
         embedding = np.arange(10, dtype=np.float32)
@@ -178,7 +206,7 @@ class TestStructuredPyTorchColorMapper:
 
     def test_should_capture_one_checkpoint_per_epoch(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         mapper.train(embeddings, epochs=4, learning_rate=0.001)
 
@@ -186,7 +214,7 @@ class TestStructuredPyTorchColorMapper:
 
     def test_should_restore_checkpoint_weights_deterministically(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3, seed=8)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
         mapper.train(embeddings, epochs=3, learning_rate=0.01)
         embedding = np.arange(10, dtype=np.float32)
 
@@ -201,7 +229,7 @@ class TestStructuredPyTorchColorMapper:
 class TestStructuredTargetDerivation:
     def test_should_derive_hue_targets(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         targets = mapper._derive_hue_targets(embeddings)
 
@@ -209,7 +237,7 @@ class TestStructuredTargetDerivation:
 
     def test_should_derive_hue_targets_in_valid_range(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         targets = mapper._derive_hue_targets(embeddings)
 
@@ -218,7 +246,7 @@ class TestStructuredTargetDerivation:
 
     def test_should_derive_lightness_targets(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         targets = mapper._derive_lightness_targets(embeddings)
 
@@ -226,7 +254,7 @@ class TestStructuredTargetDerivation:
 
     def test_should_derive_lightness_targets_in_valid_range(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         targets = mapper._derive_lightness_targets(embeddings)
 
@@ -235,7 +263,7 @@ class TestStructuredTargetDerivation:
 
     def test_should_derive_chroma_targets(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", max_chroma=128.0)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         targets = mapper._derive_chroma_targets(embeddings)
 
@@ -243,7 +271,7 @@ class TestStructuredTargetDerivation:
 
     def test_should_derive_chroma_targets_in_valid_range(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", max_chroma=128.0)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         targets = mapper._derive_chroma_targets(embeddings)
 
@@ -266,27 +294,48 @@ class TestStructuredTargetDerivation:
 
         assert torch.all(targets == 64.0)
 
-    def test_should_derive_all_targets(self) -> None:
+    def test_should_derive_the_hue_target_first_when_deriving_all_targets(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(0, 20)
 
-        hue, lightness, chroma = mapper._derive_targets(embeddings)
+        hue, _, _ = mapper._derive_targets(embeddings)
 
-        assert hue.shape == (20, 1)
-        assert lightness.shape == (20, 1)
-        assert chroma.shape == (20, 1)
+        assert torch.equal(hue, mapper._derive_hue_targets(embeddings))
+
+    def test_should_derive_neutral_lightness_then_half_chroma_when_no_side_information_is_set(self) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3, max_chroma=128.0)
+
+        _, lightness, chroma = mapper._derive_targets(_seeded_embeddings(0, 20))
+
+        assert (lightness.squeeze(1).tolist(), chroma.squeeze(1).tolist()) == ([50.0] * 20, [64.0] * 20)
 
     def test_should_limit_clusters_to_sample_count(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=100)
-        embeddings = np.random.randn(5, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(0, 5)
 
         targets = mapper._derive_hue_targets(embeddings)
 
         assert targets.shape == (5, 1)
 
+    def test_should_use_one_cluster_per_distinct_direction_when_rows_are_scaled_copies(self) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
+
+        targets = mapper._derive_hue_targets(_scaled_copies_of_two_rows()).squeeze(1)
+
+        assert sorted(set(targets.tolist())) == pytest.approx([0.0, math.pi])
+
+    def test_should_train_without_a_convergence_warning_when_rows_are_scaled_copies(self) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ConvergenceWarning)
+            mapper.train(_scaled_copies_of_two_rows(), epochs=1, learning_rate=0.001)
+
+        assert ConvergenceWarning not in {warning.category for warning in caught}
+
 
 class TestStructuredLossComputation:
-    def test_should_compute_loss(self) -> None:
+    def test_should_sum_the_hue_lightness_and_chroma_terms_when_weights_are_one(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
 
         pred_l = torch.tensor([[50.0]])
@@ -298,7 +347,7 @@ class TestStructuredLossComputation:
 
         loss = mapper._compute_loss(pred_l, pred_hue, pred_chroma, target_l, target_hue, target_chroma)
 
-        assert loss.item() > 0
+        assert loss.item() == pytest.approx(136.12242, rel=1e-5)
 
     def test_should_return_zero_loss_for_matching_values(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
@@ -337,6 +386,14 @@ class TestStructuredCheckpointing:
 
         assert result == (1.0, previous_best)
 
+    def test_should_restore_the_lowest_loss_epoch_when_training_ends(self, mocker: MockerFixture) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=3, seed=5)
+        _report_scripted_epoch_losses(mapper, mocker, [5.0, 3.0, 1.0, 2.0, 4.0, 6.0])
+
+        mapper.train(_seeded_embeddings(5, 20), epochs=6, learning_rate=0.02)
+
+        assert _same_state(_projector_state(mapper), mapper.epoch_checkpoints()[2])
+
 
 class TestStructuredSideInformation:
     def test_should_store_sentiment_scores_when_set(self) -> None:
@@ -360,7 +417,7 @@ class TestStructuredSideInformation:
 
     def test_should_raise_when_sentiment_length_mismatches_embeddings(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=2)
-        embeddings = np.random.randn(4, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 4)
         mapper.set_sentiment_scores(np.array([0.0, 1.0]))
 
         with pytest.raises(ValueError):
@@ -368,7 +425,7 @@ class TestStructuredSideInformation:
 
     def test_should_raise_when_text_length_mismatches_embeddings(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=2)
-        embeddings = np.random.randn(4, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 4)
         mapper.set_training_texts(["a", "b"])
 
         with pytest.raises(ValueError):
@@ -376,7 +433,7 @@ class TestStructuredSideInformation:
 
     def test_should_train_when_sentiment_and_texts_match_embeddings(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=2)
-        embeddings = np.random.randn(4, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 4)
         mapper.set_sentiment_scores(np.array([0.0, 1.0, 0.0, 1.0]))
         mapper.set_training_texts(["a", "b", "c", "d"])
 
@@ -409,7 +466,7 @@ class TestSentimentDrivenLightness:
 
     def test_should_return_neutral_lightness_when_no_sentiment_is_set(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
-        embeddings = np.random.randn(5, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 5)
 
         targets = mapper._derive_lightness_targets(embeddings)
 
@@ -458,7 +515,7 @@ class TestConcretenessDrivenChroma:
 
     def test_should_return_neutral_chroma_when_no_text_is_set(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", max_chroma=128.0)
-        embeddings = np.random.randn(5, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 5)
 
         targets = mapper._derive_chroma_targets(embeddings)
 
@@ -489,7 +546,7 @@ class TestSemanticHueOrdering:
 
     def test_should_order_clusters_deterministically_when_seed_is_fixed(self) -> None:
         mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu")
-        centers = np.random.randn(5, 4).astype(np.float32)
+        centers = np.random.default_rng(42).standard_normal((5, 4)).astype(np.float32)
 
         first = mapper._order_clusters_by_centroid(centers)
         second = mapper._order_clusters_by_centroid(centers)
@@ -503,3 +560,36 @@ class TestSemanticHueOrdering:
         ranks = mapper._order_clusters_by_centroid(centers)
 
         assert np.array_equal(ranks, np.zeros(1, dtype=np.int64))
+
+
+class TestStructuredTrainingInputValidation:
+    @pytest.mark.parametrize("epochs", [0, -1])
+    def test_should_raise_when_epochs_is_below_one(self, epochs: int) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=2)
+
+        with pytest.raises(ValueError, match=f"epochs must be at least 1, got {epochs}"):
+            mapper.train(_seeded_embeddings(0, 4), epochs=epochs, learning_rate=0.001)
+
+    def test_should_raise_when_there_are_no_embeddings(self) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=2)
+
+        with pytest.raises(ValueError, match="at least one embedding"):
+            mapper.train(np.empty((0, 10), dtype=np.float32), epochs=1, learning_rate=0.001)
+
+    @pytest.mark.parametrize("non_finite", [float("nan"), float("inf"), float("-inf")])
+    def test_should_raise_when_an_embedding_cell_is_not_finite(self, non_finite: float) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=2)
+        embeddings = _seeded_embeddings(0, 4)
+        embeddings[3, 0] = non_finite
+
+        expected_message = f"embeddings must be finite, got {non_finite} at index (3, 0); non-finite cells: 1"
+        with pytest.raises(ValueError, match=re.escape(expected_message)):
+            mapper.train(embeddings, epochs=1, learning_rate=0.001)
+
+    def test_should_raise_without_recording_a_checkpoint_when_an_epoch_loss_is_not_finite(self) -> None:
+        mapper = StructuredPyTorchColorMapper(input_dim=10, device="cpu", num_clusters=2, alpha=float("nan"))
+
+        with pytest.raises(ValueError, match="epoch 1/2 mean loss is not finite"):
+            mapper.train(_seeded_embeddings(0, 4), epochs=2, learning_rate=0.001)
+
+        assert mapper.epoch_checkpoints() == []

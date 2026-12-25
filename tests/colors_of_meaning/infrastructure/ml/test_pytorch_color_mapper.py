@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import List
 
 import numpy as np
@@ -13,11 +14,14 @@ from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import (
     LabProjectorNetwork,
 )
 from colors_of_meaning.infrastructure.ml.structure_objectives import (
+    StructureObjective,
     cosine_centred,
     delta_e_correlation,
 )
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.shared.lab_utils import delta_e
+
+pytestmark = pytest.mark.usefixtures("isolated_torch_rng")
 
 
 def _structure_loss_on(mapper: PyTorchColorMapper, embeddings: np.ndarray) -> float:
@@ -52,6 +56,17 @@ def _embedding_color_rank_correlation(mapper: PyTorchColorMapper, embeddings: np
     return float(spearmanr(cosine_similarities, color_distances).statistic)
 
 
+def _seeded_embeddings(seed: int, rows: int, dimensions: int = 10) -> np.ndarray:
+    return np.random.default_rng(seed).standard_normal((rows, dimensions)).astype(np.float32)
+
+
+def _constant_loss(value: float) -> StructureObjective:
+    def objective(lab_output: torch.Tensor, teacher_embeddings: torch.Tensor) -> torch.Tensor:
+        return lab_output.sum() * 0.0 + value
+
+    return objective
+
+
 class TestLabProjectorNetwork:
     def test_should_initialize_network(self) -> None:
         network = LabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4, dropout_rate=0.2)
@@ -59,16 +74,17 @@ class TestLabProjectorNetwork:
         assert isinstance(network, torch.nn.Module)
         assert network.network is not None
 
-    def test_should_forward_pass(self) -> None:
+    def test_should_scale_the_lightness_logit_by_a_sigmoid_and_the_opponent_logits_by_a_tanh(self) -> None:
         network = LabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4)
-        input_tensor = torch.randn(2, 10)
+        network.eval()
+        input_tensor = torch.randn(2, 10, generator=torch.Generator().manual_seed(0))
 
-        output = network.forward(input_tensor)
+        with torch.no_grad():
+            output = network.forward(input_tensor)
+            logits = network.network(input_tensor)
 
-        assert output.shape == (2, 3)
-        assert torch.all(output[:, 0] >= 0) and torch.all(output[:, 0] <= 100)
-        assert torch.all(output[:, 1] >= -127.5) and torch.all(output[:, 1] <= 127.5)
-        assert torch.all(output[:, 2] >= -127.5) and torch.all(output[:, 2] <= 127.5)
+        expected = torch.cat([torch.sigmoid(logits[:, :1]) * 100.0, torch.tanh(logits[:, 1:]) * 127.5], dim=1)
+        torch.testing.assert_close(output, expected, rtol=0.0, atol=1e-5)
 
 
 class TestUnconstrainedLabHead:
@@ -125,16 +141,19 @@ class TestPyTorchColorMapper:
         assert mapper.network is not None
         assert isinstance(mapper.device, torch.device)
 
-    def test_should_embed_to_lab(self) -> None:
-        mapper = PyTorchColorMapper(input_dim=10, device="cpu")
+    def test_should_embed_to_the_network_output_clipped_to_the_lab_ranges(self) -> None:
+        mapper = PyTorchColorMapper(input_dim=10, device="cpu", seed=3)
+        with torch.no_grad():
+            mapper.network.network[-1].bias[1] = 500.0
         embedding = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0], dtype=np.float32)
 
         result = mapper.embed_to_lab(embedding)
 
-        assert isinstance(result, LabColor)
-        assert 0 <= result.l <= 100
-        assert -128 <= result.a <= 127
-        assert -128 <= result.b <= 127
+        mapper.network.eval()
+        with torch.no_grad():
+            network_output = mapper.network(torch.from_numpy(embedding).unsqueeze(0))[0].numpy()
+        expected = np.clip(network_output, [0.0, -128.0, -128.0], [100.0, 127.0, 127.0])
+        assert result.to_tuple() == pytest.approx(tuple(expected), abs=1e-5)
 
     def test_should_embed_batch_to_lab(self) -> None:
         mapper = PyTorchColorMapper(input_dim=10, device="cpu")
@@ -153,7 +172,7 @@ class TestPyTorchColorMapper:
 
     def test_should_reduce_structure_loss_when_trained_on_seeded_batch(self) -> None:
         mapper = PyTorchColorMapper(input_dim=10, device="cpu", seed=0)
-        embeddings = np.random.randn(50, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(0, 50)
         loss_before = _structure_loss_on(mapper, embeddings)
 
         mapper.train(embeddings, epochs=100, learning_rate=0.01)
@@ -171,7 +190,7 @@ class TestPyTorchColorMapper:
 
     def test_should_reproduce_saved_outputs_when_weights_are_reloaded(self, tmp_path: Path) -> None:
         mapper = PyTorchColorMapper(input_dim=10, device="cpu", seed=1)
-        embeddings = np.random.randn(4, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(1, 4)
         save_path = tmp_path / "model.pth"
         mapper.save_weights(str(save_path))
         expected = [color.to_tuple() for color in mapper.embed_batch_to_lab(embeddings)]
@@ -238,7 +257,7 @@ class TestPyTorchColorMapper:
 
     def test_should_produce_valid_color_when_trained_on_small_batch(self) -> None:
         mapper = PyTorchColorMapper(input_dim=10, device="cpu")
-        embeddings = np.random.randn(5, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 5)
 
         mapper.train(embeddings, epochs=1, learning_rate=0.001)
 
@@ -246,7 +265,7 @@ class TestPyTorchColorMapper:
 
     def test_should_log_loss_when_epoch_count_reaches_ten(self, caplog: pytest.LogCaptureFixture) -> None:
         mapper = PyTorchColorMapper(input_dim=10, device="cpu")
-        embeddings = np.random.randn(20, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 20)
 
         with caplog.at_level(logging.INFO):
             mapper.train(embeddings, epochs=10, learning_rate=0.001)
@@ -285,7 +304,7 @@ class TestPyTorchColorMapper:
 
     def test_should_capture_one_checkpoint_per_epoch(self) -> None:
         mapper = PyTorchColorMapper(input_dim=10, device="cpu")
-        embeddings = np.random.randn(12, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(42, 12)
 
         mapper.train(embeddings, epochs=3, learning_rate=0.001)
 
@@ -293,7 +312,7 @@ class TestPyTorchColorMapper:
 
     def test_should_restore_checkpoint_weights_deterministically(self) -> None:
         mapper = PyTorchColorMapper(input_dim=10, device="cpu", seed=5)
-        embeddings = np.random.randn(12, 10).astype(np.float32)
+        embeddings = _seeded_embeddings(5, 12)
         mapper.train(embeddings, epochs=2, learning_rate=0.05)
         embedding = np.arange(10, dtype=np.float32)
 
@@ -303,3 +322,39 @@ class TestPyTorchColorMapper:
         second = mapper.embed_to_lab(embedding)
 
         assert first.to_tuple() == second.to_tuple()
+
+
+class TestTrainingInputValidation:
+    @pytest.mark.parametrize("epochs", [0, -1])
+    def test_should_raise_when_epochs_is_below_one(self, epochs: int) -> None:
+        mapper = PyTorchColorMapper(input_dim=10, device="cpu")
+
+        with pytest.raises(ValueError, match=f"epochs must be at least 1, got {epochs}"):
+            mapper.train(_seeded_embeddings(0, 4), epochs=epochs, learning_rate=0.001)
+
+    def test_should_raise_when_there_are_no_embeddings(self) -> None:
+        mapper = PyTorchColorMapper(input_dim=10, device="cpu")
+
+        with pytest.raises(ValueError, match="at least one embedding"):
+            mapper.train(np.empty((0, 10), dtype=np.float32), epochs=1, learning_rate=0.001)
+
+    @pytest.mark.parametrize("non_finite", [float("nan"), float("inf"), float("-inf")])
+    def test_should_raise_when_an_embedding_cell_is_not_finite(self, non_finite: float) -> None:
+        mapper = PyTorchColorMapper(input_dim=10, device="cpu")
+        embeddings = _seeded_embeddings(0, 4)
+        embeddings[2, 7] = non_finite
+
+        expected_message = f"embeddings must be finite, got {non_finite} at index (2, 7); non-finite cells: 1"
+        with pytest.raises(ValueError, match=re.escape(expected_message)):
+            mapper.train(embeddings, epochs=1, learning_rate=0.001)
+
+    @pytest.mark.parametrize("non_finite_loss", [float("nan"), float("inf"), float("-inf")])
+    def test_should_raise_without_recording_a_checkpoint_when_an_epoch_loss_is_not_finite(
+        self, non_finite_loss: float
+    ) -> None:
+        mapper = PyTorchColorMapper(input_dim=10, device="cpu", structure_objective=_constant_loss(non_finite_loss))
+
+        with pytest.raises(ValueError, match="epoch 1/2 mean loss is not finite"):
+            mapper.train(_seeded_embeddings(0, 4), epochs=2, learning_rate=0.001)
+
+        assert mapper.epoch_checkpoints() == []

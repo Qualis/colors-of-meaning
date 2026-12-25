@@ -18,13 +18,22 @@ def _write_fixture(tmp_path: Path) -> str:
 
 
 class TestTsvConcretenessLexicon:
-    def test_should_load_norms_from_bundled_resource_when_constructed(self, tmp_path: Path) -> None:
+    def test_should_resolve_the_named_resource_when_a_resource_name_is_given(self, tmp_path: Path) -> None:
         fixture_path = _write_fixture(tmp_path)
 
         with patch(_RESOLVER, return_value=fixture_path) as mock_resolve:
-            TsvConcretenessLexicon()
+            TsvConcretenessLexicon("glasgow_norms.tsv")
 
-        mock_resolve.assert_called_once()
+        mock_resolve.assert_called_once_with("glasgow_norms.tsv")
+
+    def test_should_load_every_norm_of_the_resolved_file_when_constructed(self, tmp_path: Path) -> None:
+        fixture = tmp_path / "norms.tsv"
+        fixture.write_text("alpha\t5.0\nbeta\t1.0\ngamma\t4.25\n")
+
+        with patch(_RESOLVER, return_value=str(fixture)):
+            lexicon = TsvConcretenessLexicon()
+
+        assert [lexicon.score(word) for word in ("alpha", "beta", "gamma")] == [5.0, 1.0, 4.25]
 
     def test_should_average_in_lexicon_token_scores_when_scoring_text(self, tmp_path: Path) -> None:
         fixture_path = _write_fixture(tmp_path)

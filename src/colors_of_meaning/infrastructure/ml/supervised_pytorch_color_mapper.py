@@ -7,7 +7,11 @@ from pathlib import Path
 
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
-from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import LabProjectorNetwork
+from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import (
+    LabProjectorNetwork,
+    reject_invalid_training_input,
+    reject_non_finite_loss,
+)
 from colors_of_meaning.infrastructure.ml.structure_objectives import offdiagonal_entries
 from colors_of_meaning.shared.determinism import seed_everything
 
@@ -64,8 +68,8 @@ class SupervisedPyTorchColorMapper(ColorMapper):
         return [LabColor.from_unclamped(row[0], row[1], row[2]) for row in lab_values]
 
     def train(self, embeddings: npt.NDArray, epochs: int, learning_rate: float) -> None:
-        if self._training_labels is None:
-            raise ValueError("Training labels must be set before training. Call set_training_labels first.")
+        reject_invalid_training_input(embeddings, epochs)
+        self._reject_invalid_training_labels(len(embeddings))
 
         self.network.train()
         self.classification_head.train()
@@ -89,8 +93,21 @@ class SupervisedPyTorchColorMapper(ColorMapper):
             epochs,
         )
 
-        if best_state is not None:
-            self.network.load_state_dict(best_state)
+        self.network.load_state_dict(best_state)
+
+    def _reject_invalid_training_labels(self, sample_count: int) -> None:
+        if self._training_labels is None:
+            raise ValueError("Training labels must be set before training. Call set_training_labels first.")
+        if len(self._training_labels) != sample_count:
+            raise ValueError(f"got {len(self._training_labels)} training labels for {sample_count} embeddings")
+        self._reject_labels_outside_the_classes(self._training_labels)
+
+    def _reject_labels_outside_the_classes(self, labels: torch.Tensor) -> None:
+        outside = labels[(labels < 0) | (labels >= self.num_classes)]
+        if outside.numel() > 0:
+            raise ValueError(
+                f"training labels must lie in [0, {self.num_classes}), got {sorted(set(outside.tolist()))}"
+            )
 
     def _capture_state(self) -> dict:
         return {key: value.clone() for key, value in self.network.state_dict().items()}
@@ -109,12 +126,13 @@ class SupervisedPyTorchColorMapper(ColorMapper):
         batch_size: int,
         num_batches: int,
         epochs: int,
-    ) -> Optional[dict]:
+    ) -> dict:
         best_loss = float("inf")
-        best_state: Optional[dict] = None
+        best_state = self._capture_state()
 
         for epoch in range(epochs):
             avg_loss = self._train_epoch(embeddings_tensor, optimizer, batch_size, num_batches)
+            reject_non_finite_loss(epoch, epochs, avg_loss)
             scheduler.step()
 
             best_loss, best_state = self._checkpoint_if_improved(avg_loss, best_loss, best_state)
@@ -205,7 +223,7 @@ class SupervisedPyTorchColorMapper(ColorMapper):
         self,
         avg_loss: float,
         best_loss: float,
-        best_state: Optional[dict],
+        best_state: dict,
     ) -> tuple:
         if avg_loss < best_loss:
             return avg_loss, {k: v.clone() for k, v in self.network.state_dict().items()}

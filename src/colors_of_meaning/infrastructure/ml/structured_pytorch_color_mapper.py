@@ -14,6 +14,10 @@ from colors_of_meaning.domain.service.concreteness_lexicon import ConcretenessLe
 from colors_of_meaning.infrastructure.ml.tsv_concreteness_lexicon import (
     TsvConcretenessLexicon,
 )
+from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import (
+    reject_invalid_training_input,
+    reject_non_finite_loss,
+)
 from colors_of_meaning.infrastructure.ml.structured_lab_projector_network import (
     StructuredLabProjectorNetwork,
 )
@@ -97,8 +101,9 @@ class StructuredPyTorchColorMapper(ColorMapper):
         return [LabColor.from_unclamped(row[0], row[1], row[2]) for row in lab_values]
 
     def train(self, embeddings: npt.NDArray, epochs: int, learning_rate: float) -> None:
-        self.network.train()
+        reject_invalid_training_input(embeddings, epochs)
         self._validate_side_information(len(embeddings))
+        self.network.train()
 
         embeddings_tensor = torch.tensor(embeddings, dtype=torch.float32, device=self.device)
         targets = self._prepare_targets(embeddings)
@@ -114,8 +119,7 @@ class StructuredPyTorchColorMapper(ColorMapper):
             embeddings_tensor, targets, optimizer, scheduler, batch_size, num_batches, epochs
         )
 
-        if best_state is not None:
-            self.network.load_state_dict(best_state)
+        self.network.load_state_dict(best_state)
 
     def _capture_state(self) -> dict:
         return {key: value.clone() for key, value in self.network.state_dict().items()}
@@ -137,10 +141,11 @@ class StructuredPyTorchColorMapper(ColorMapper):
         epochs: int,
     ) -> dict:
         best_loss = float("inf")
-        best_state: dict = {}
+        best_state = self._capture_state()
 
         for epoch in range(epochs):
             avg_loss = self._train_epoch(embeddings_tensor, targets, optimizer, batch_size, num_batches)
+            reject_non_finite_loss(epoch, epochs, avg_loss)
             scheduler.step()
 
             best_loss, best_state = self._checkpoint_if_improved(avg_loss, best_loss, best_state)
@@ -245,7 +250,7 @@ class StructuredPyTorchColorMapper(ColorMapper):
         norms = np.maximum(norms, 1e-8)
         normalized = embeddings / norms
 
-        num_clusters = min(self.num_clusters, len(embeddings))
+        num_clusters = min(self.num_clusters, len(np.unique(normalized, axis=0)))
         kmeans = KMeans(n_clusters=num_clusters, random_state=42, n_init=10)
         labels = kmeans.fit_predict(normalized)
 
