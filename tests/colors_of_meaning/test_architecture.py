@@ -1,14 +1,23 @@
 import ast
+import sys
+from functools import cache
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import List
+from typing import Dict, FrozenSet, List, Set, Tuple, TypeGuard, Union
 
 from assertpy import assert_that
-from pytest_archon.rule import archrule
+from pytest_archon.collect import ImportMap, collect_imports, recurse_imports, walk
+from pytest_archon.rule import ConstraintPredicate, archrule
 
+PACKAGE = "colors_of_meaning"
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src" / "colors_of_meaning"
 CORRELATION_ID_MODULE = SOURCE_ROOT / "shared" / "correlation_id.py"
 CLI_ROOT = SOURCE_ROOT / "interface" / "cli"
+CLI_PACKAGE = "colors_of_meaning.interface.cli"
 CLI_ENTRY_POINT_COUNT = 23
+INNER_LAYER_TOP_LEVEL_MODULES = frozenset(sys.stdlib_module_names) | {"numpy"}
+DOMAIN_REACHABLE_LAYERS = ("colors_of_meaning.domain", "colors_of_meaning.shared")
+APPLICATION_REACHABLE_LAYERS = ("colors_of_meaning.application", *DOMAIN_REACHABLE_LAYERS)
 
 
 def test_should_maintain_domain_layer_independence():
@@ -51,6 +60,18 @@ def test_should_maintain_application_infrastructure_independence():
     )
 
 
+def test_should_keep_infrastructure_independent_of_interface_when_checking_every_adapter():
+    (
+        archrule(
+            "Infrastructure Interface Independence",
+            comment="No infrastructure module, in any sub-package, may depend on the interface layer",
+        )
+        .match("colors_of_meaning.infrastructure", "colors_of_meaning.infrastructure.*")
+        .should_not_import("colors_of_meaning.interface", "colors_of_meaning.interface.*")
+        .check(PACKAGE)
+    )
+
+
 def test_should_use_application_use_case_in_controller():
     (
         archrule(
@@ -75,60 +96,106 @@ def test_should_not_use_domain_model_in_data_transfer_object():
     )
 
 
-def _does_not_import_argon2(module, direct_imports, all_imports):
-    return not any(
-        imported == "argon2" or imported.startswith("argon2.") for imported in all_imports.get(module, set())
+def _parent_package(module: str, all_imports: ImportMap) -> Set[str]:
+    parent = module.rpartition(".")[0]
+    return {parent} if parent in all_imports else set()
+
+
+def _with_parent_packages(all_imports: ImportMap) -> ImportMap:
+    return {module: imports | _parent_package(module, all_imports) for module, imports in all_imports.items()}
+
+
+def _reachable(module: str, all_imports: ImportMap) -> Set[str]:
+    return {path[-1] for path in recurse_imports(module, _with_parent_packages(all_imports))}
+
+
+def _is_within(imported: str, prefix: str) -> bool:
+    return imported == prefix or imported.startswith(f"{prefix}.")
+
+
+def _is_allowed_inner_layer_import(imported: str, allowed_layers: Tuple[str, ...]) -> bool:
+    if _is_within(imported, PACKAGE):
+        return imported == PACKAGE or any(_is_within(imported, layer) for layer in allowed_layers)
+    return imported.split(".")[0] in INNER_LAYER_TOP_LEVEL_MODULES
+
+
+def _only_standard_library_numpy_and(*allowed_layers: str) -> ConstraintPredicate:
+    def reaches_only_allowed_modules(module: str, direct_imports: Set[str], all_imports: ImportMap) -> bool:
+        return all(
+            _is_allowed_inner_layer_import(imported, allowed_layers) for imported in _reachable(module, all_imports)
+        )
+
+    return reaches_only_allowed_modules
+
+
+def test_should_reach_what_every_parent_package_imports_when_a_module_imports_nothing_itself():
+    root_package_imports_torch = {"package": {"torch"}, "package.layer": set(), "package.layer.module": set()}
+
+    assert_that(_reachable("package.layer.module", root_package_imports_torch)).contains("torch")
+
+
+def test_should_reach_only_the_standard_library_numpy_domain_and_shared_when_importing_any_domain_module():
+    (
+        archrule(
+            "Domain Allowlist",
+            comment="Every domain module transitively reaches only the standard library, numpy, domain and shared",
+        )
+        .match("colors_of_meaning.domain", "colors_of_meaning.domain.*")
+        .should(
+            _only_standard_library_numpy_and(*DOMAIN_REACHABLE_LAYERS),
+            "reaches_only_the_standard_library_numpy_domain_and_shared",
+        )
+        .check(PACKAGE)
     )
+
+
+def test_should_reach_only_the_standard_library_numpy_and_inner_layers_when_importing_any_application_module():
+    (
+        archrule(
+            "Application Allowlist",
+            comment="Every application module transitively reaches only the standard library, numpy, "
+            "application, domain and shared",
+        )
+        .match("colors_of_meaning.application", "colors_of_meaning.application.*")
+        .should(
+            _only_standard_library_numpy_and(*APPLICATION_REACHABLE_LAYERS),
+            "reaches_only_the_standard_library_numpy_application_domain_and_shared",
+        )
+        .check(PACKAGE)
+    )
+
+
+def _does_not_reach_argon2(module: str, direct_imports: Set[str], all_imports: ImportMap) -> bool:
+    return not any(_is_within(imported, "argon2") for imported in _reachable(module, all_imports))
 
 
 def test_should_not_ship_password_hashing_in_any_layer():
     (
         archrule(
             "No Password Hashing",
-            comment="The package ships no authentication, so no module may import Argon2",
+            comment="The package ships no authentication, so no module may import Argon2, directly or through another",
         )
-        .match("colors_of_meaning.*")
-        .should(_does_not_import_argon2, "does_not_import_argon2")
-        .check("colors_of_meaning")
+        .match(PACKAGE, "colors_of_meaning.*")
+        .should(_does_not_reach_argon2, "does_not_reach_argon2")
+        .check(PACKAGE)
     )
 
 
-def test_should_not_have_circular_dependencies():
-    (
-        archrule(
-            "No Circular Dependencies",
-            comment="No modules should have circular dependencies",
-        )
-        .match("colors_of_meaning.*")
-        .should(
-            lambda module, direct_imports, all_imports: (
-                module not in direct_imports and module not in all_imports.get(module, set())
-            ),
-            "no_circular_dependencies",
-        )
-        .check("colors_of_meaning")
-    )
+def _package_import_graph() -> Dict[str, Set[str]]:
+    imports = collect_imports(PACKAGE, walk)
+    return {module: {target for target in targets if target in imports} for module, targets in imports.items()}
 
 
-def _does_not_import_framework(module, direct_imports, all_imports):
-    frameworks = ("fastapi", "torch", "tyro", "yaml", "ot")
-    return not any(
-        imported == framework or imported.startswith(f"{framework}.")
-        for imported in all_imports.get(module, set())
-        for framework in frameworks
-    )
+def _import_cycle(graph: Dict[str, Set[str]]) -> List[str]:
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as error:
+        return list(error.args[1])
+    return []
 
 
-def test_should_keep_grounding_report_free_of_frameworks():
-    (
-        archrule(
-            "Grounding Report Purity",
-            comment="The grounding report value object must not import ML, web or serialisation frameworks",
-        )
-        .match("colors_of_meaning.domain.model.grounding_report")
-        .should(_does_not_import_framework, "does_not_import_framework")
-        .check("colors_of_meaning")
-    )
+def test_should_find_no_import_cycle_when_building_the_package_import_graph():
+    assert_that(_import_cycle(_package_import_graph())).is_empty()
 
 
 def test_should_keep_evaluate_grounding_use_case_off_infrastructure_and_interface():
@@ -167,6 +234,7 @@ def _is_call_to(node: ast.AST, name: str) -> bool:
     return isinstance(node, ast.Call) and _called_name(node.func) == name
 
 
+@cache
 def _parsed(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"))
 
@@ -204,6 +272,14 @@ def _cli_main_guards() -> List[ast.stmt]:
     return [guard for path in sorted(CLI_ROOT.glob("*.py")) for guard in _main_guards(path)]
 
 
+def _starts_through_run_cli(path: Path) -> bool:
+    return any(_calls_run_cli(guard) for guard in _main_guards(path))
+
+
+def _cli_module_names() -> List[str]:
+    return [f"{CLI_PACKAGE}.{path.stem}" for path in sorted(CLI_ROOT.glob("*.py")) if _starts_through_run_cli(path)]
+
+
 def test_should_mint_uuids_only_in_the_shared_correlation_module_when_scanning_source():
     assert_that(_uuid_minters()).is_empty()
 
@@ -216,6 +292,22 @@ def test_should_find_every_cli_entry_point_when_scanning_cli_modules():
     assert_that(_cli_main_guards()).is_length(CLI_ENTRY_POINT_COUNT)
 
 
+def test_should_name_every_cli_started_through_run_cli_when_listing_cli_modules():
+    assert_that(_cli_module_names()).is_length(CLI_ENTRY_POINT_COUNT)
+
+
+def test_should_use_application_use_case_in_every_cli_when_started_through_run_cli():
+    (
+        archrule(
+            "CLI Use Case",
+            comment="Every CLI started through run_cli should import an application use case itself",
+        )
+        .match(*_cli_module_names())
+        .should_import("colors_of_meaning.application.use_case.*")
+        .check(PACKAGE, only_direct_imports=True)
+    )
+
+
 ANTHROPIC_ADAPTER_MODULE = SOURCE_ROOT / "infrastructure" / "generation" / "anthropic_text_generator_adapter.py"
 
 
@@ -225,3 +317,518 @@ def _cast_call_lines(path: Path) -> List[int]:
 
 def test_should_build_sdk_requests_without_cast_when_reading_the_anthropic_adapter():
     assert_that(_cast_call_lines(ANTHROPIC_ADAPTER_MODULE)).is_empty()
+
+
+TESTS_ROOT = Path(__file__).resolve().parents[1]
+TEST_MODULE_PREFIX = "test_"
+TEST_NAME_PREFIX = "test_should_"
+CHECKS_PER_TEST_CEILING = 2
+BARE_MOCK_CHECKS = frozenset({"assert_called_once", "assert_called"})
+NUMPY_MODULE_NAMES = frozenset({"np", "numpy"})
+NUMPY_RANDOM_MODULE = "numpy.random"
+SEEDED_RNG_NAMES = frozenset(
+    {
+        "default_rng",
+        "Generator",
+        "SeedSequence",
+        "BitGenerator",
+        "PCG64",
+        "PCG64DXSM",
+        "MT19937",
+        "Philox",
+        "SFC64",
+    }
+)
+GLOBAL_RNG_EXEMPT_MODULES = frozenset({Path("colors_of_meaning") / "shared" / "test_determinism.py"})
+ASSERTION_STATEMENT_TYPES = (ast.Expr, ast.Assert, ast.Return, ast.Assign, ast.AnnAssign)
+RAISES_CALL_STATEMENT_TYPES = (ast.Expr, ast.Assign)
+CHECK_NODE_TYPES = (*ASSERTION_STATEMENT_TYPES, ast.withitem)
+GLOBAL_RNG_NODE_TYPES = (ast.Attribute, ast.Import, ast.ImportFrom, ast.Call)
+
+FunctionNode = Union[ast.FunctionDef, ast.AsyncFunctionDef]
+
+
+def _is_test_function(node: ast.AST) -> TypeGuard[FunctionNode]:
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test")
+
+
+def _is_test_class(node: ast.AST) -> TypeGuard[ast.ClassDef]:
+    return isinstance(node, ast.ClassDef) and node.name.startswith("Test")
+
+
+def _test_class_parts(test_class: ast.ClassDef) -> List[ast.AST]:
+    return [*test_class.body, *test_class.decorator_list, *test_class.bases, *test_class.keywords]
+
+
+def _split_test_classes(node: ast.stmt) -> List[ast.AST]:
+    return _test_class_parts(node) if _is_test_class(node) else [node]
+
+
+def _module_parts(module: ast.Module) -> List[ast.AST]:
+    return [part for node in module.body for part in _split_test_classes(node)]
+
+
+def _test_functions(module: ast.Module) -> List[FunctionNode]:
+    return [part for part in _module_parts(module) if _is_test_function(part)]
+
+
+def _is_test_module(path: Path) -> bool:
+    return path.name.startswith(TEST_MODULE_PREFIX)
+
+
+def _parts_outside_tests(path: Path) -> List[ast.AST]:
+    module = _parsed(path)
+    if not _is_test_module(path):
+        return list(module.body)
+    return [part for part in _module_parts(module) if not _is_test_function(part)]
+
+
+def _python_modules(root: Path) -> List[Path]:
+    return sorted(root.rglob("*.py"))
+
+
+def _test_modules(root: Path) -> List[Path]:
+    return [path for path in _python_modules(root) if _is_test_module(path)]
+
+
+@cache
+def _walked(node: ast.AST) -> Tuple[ast.AST, ...]:
+    return tuple(ast.walk(node))
+
+
+def _of_types(nodes: Tuple[ast.AST, ...], node_types: Tuple[type, ...]) -> List[ast.AST]:
+    return [node for node in nodes if isinstance(node, node_types)]
+
+
+def _nodes_of_types(parts: List[ast.AST], node_types: Tuple[type, ...]) -> List[ast.AST]:
+    return [node for part in parts for node in _of_types(_walked(part), node_types)]
+
+
+def _located(root: Path, path: Path, line: int) -> str:
+    return f"{path.relative_to(root)}:{line}"
+
+
+def _located_tests(root: Path) -> List[Tuple[str, FunctionNode]]:
+    return [
+        (_located(root, path, test.lineno), test)
+        for path in _test_modules(root)
+        for test in _test_functions(_parsed(path))
+    ]
+
+
+def _scanned_test_names(root: Path) -> List[str]:
+    return [test.name for _, test in _located_tests(root)]
+
+
+def _misnamed_tests(root: Path) -> List[str]:
+    return [
+        f"{location} {test.name}"
+        for location, test in _located_tests(root)
+        if not test.name.startswith(TEST_NAME_PREFIX)
+    ]
+
+
+def _is_assertion_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and _called_name(node.func).startswith("assert_")
+
+
+def _calls_an_assertion(node: ast.AST) -> bool:
+    return any(_is_assertion_call(call) for call in _of_types(_walked(node), (ast.Call,)))
+
+
+@cache
+def _is_assertion_statement(node: ast.AST) -> bool:
+    if isinstance(node, ast.Assert):
+        return True
+    return isinstance(node, ASSERTION_STATEMENT_TYPES) and _calls_an_assertion(node)
+
+
+def _is_raises_block(node: ast.AST) -> bool:
+    return isinstance(node, ast.withitem) and _is_call_to(node.context_expr, "raises")
+
+
+def _is_raises_call_statement(node: ast.AST) -> bool:
+    return isinstance(node, RAISES_CALL_STATEMENT_TYPES) and _is_call_to(node.value, "raises")
+
+
+def _is_check(node: ast.AST) -> bool:
+    return _is_assertion_statement(node) or _is_raises_block(node) or _is_raises_call_statement(node)
+
+
+def _checks(test: FunctionNode) -> List[ast.AST]:
+    return [node for node in _of_types(_walked(test), CHECK_NODE_TYPES) if _is_check(node)]
+
+
+def _over_checked_tests(root: Path) -> List[str]:
+    return [
+        f"{location} {test.name}"
+        for location, test in _located_tests(root)
+        if len(_checks(test)) > CHECKS_PER_TEST_CEILING
+    ]
+
+
+def _assertions_outside_tests(root: Path, path: Path) -> List[str]:
+    candidates = _nodes_of_types(_parts_outside_tests(path), ASSERTION_STATEMENT_TYPES)
+    return [_located(root, path, node.lineno) for node in candidates if _is_assertion_statement(node)]
+
+
+def _hidden_assertions(root: Path) -> List[str]:
+    return [location for path in _python_modules(root) for location in _assertions_outside_tests(root, path)]
+
+
+def _is_argumentless_call(node: ast.AST) -> TypeGuard[ast.Call]:
+    return isinstance(node, ast.Call) and not node.args and not node.keywords
+
+
+def _is_bare_mock_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and _is_argumentless_call(node.value)
+        and _called_name(node.value.func) in BARE_MOCK_CHECKS
+    )
+
+
+def _reads_called_flag(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == "called"
+
+
+def _is_true_constant(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value is True
+
+
+def _compares_called_flag_to_true(test: ast.expr) -> bool:
+    return (
+        isinstance(test, ast.Compare)
+        and isinstance(test.ops[0], (ast.Is, ast.Eq))
+        and _reads_called_flag(test.left)
+        and _is_true_constant(test.comparators[0])
+    )
+
+
+def _asserts_called_flag(node: ast.AST) -> bool:
+    return isinstance(node, ast.Assert) and (_reads_called_flag(node.test) or _compares_called_flag_to_true(node.test))
+
+
+def _receivers_of(node: ast.AST, method: str) -> List[ast.expr]:
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == method:
+        return [node.func.value]
+    return []
+
+
+def _is_assert_that_on_called_flag(node: ast.AST) -> bool:
+    return _is_call_to(node, "assert_that") and any(_reads_called_flag(subject) for subject in node.args[:1])
+
+
+def _affirms_asserted_called_flag(node: ast.AST) -> bool:
+    return isinstance(node, ast.Expr) and any(
+        _is_assert_that_on_called_flag(receiver) for receiver in _receivers_of(node.value, "is_true")
+    )
+
+
+def _is_bare_check(node: ast.AST) -> bool:
+    return _is_bare_mock_call(node) or _asserts_called_flag(node) or _affirms_asserted_called_flag(node)
+
+
+def _checks_only_bare_calls(test: FunctionNode) -> bool:
+    checks = _checks(test)
+    return bool(checks) and all(_is_bare_check(check) for check in checks)
+
+
+def _bare_call_tests(root: Path) -> List[str]:
+    return [f"{location} {test.name}" for location, test in _located_tests(root) if _checks_only_bare_calls(test)]
+
+
+def _is_numpy_random_module(node: ast.expr) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "random"
+        and isinstance(node.value, ast.Name)
+        and node.value.id in NUMPY_MODULE_NAMES
+    )
+
+
+def _is_global_rng_attribute(node: ast.AST) -> TypeGuard[ast.Attribute]:
+    return isinstance(node, ast.Attribute) and node.attr not in SEEDED_RNG_NAMES and _is_numpy_random_module(node.value)
+
+
+def _global_rng_attribute_draws(node: ast.AST) -> List[Tuple[int, str]]:
+    return [(node.lineno, node.attr)] if _is_global_rng_attribute(node) else []
+
+
+def _is_numpy_random_import(node: ast.AST) -> TypeGuard[ast.ImportFrom]:
+    return isinstance(node, ast.ImportFrom) and node.module == NUMPY_RANDOM_MODULE
+
+
+def _global_rng_import_draws(node: ast.AST) -> List[Tuple[int, str]]:
+    if not _is_numpy_random_import(node):
+        return []
+    return [(node.lineno, alias.name) for alias in node.names if alias.name not in SEEDED_RNG_NAMES]
+
+
+def _binds_the_numpy_random_module(node: Union[ast.Import, ast.ImportFrom], alias: ast.alias) -> bool:
+    if isinstance(node, ast.ImportFrom):
+        return node.module == "numpy" and alias.name == "random"
+    return alias.name == NUMPY_RANDOM_MODULE and alias.asname is not None
+
+
+def _numpy_random_module_bindings(node: ast.AST) -> List[Tuple[int, str]]:
+    if not isinstance(node, (ast.Import, ast.ImportFrom)):
+        return []
+    return [(node.lineno, NUMPY_RANDOM_MODULE) for alias in node.names if _binds_the_numpy_random_module(node, alias)]
+
+
+def _names_a_seeded_generator(function: ast.expr) -> bool:
+    if isinstance(function, ast.Attribute):
+        return function.attr in SEEDED_RNG_NAMES and _is_numpy_random_module(function.value)
+    return isinstance(function, ast.Name) and function.id in SEEDED_RNG_NAMES
+
+
+def _unseeded_generator_draws(node: ast.AST) -> List[Tuple[int, str]]:
+    if not _is_argumentless_call(node):
+        return []
+    return [(node.lineno, ast.unparse(node))] if _names_a_seeded_generator(node.func) else []
+
+
+GLOBAL_RNG_DETECTORS = (
+    _global_rng_attribute_draws,
+    _global_rng_import_draws,
+    _numpy_random_module_bindings,
+    _unseeded_generator_draws,
+)
+
+
+def _global_rng_draws_at(node: ast.AST) -> List[Tuple[int, str]]:
+    return [draw for detect in GLOBAL_RNG_DETECTORS for draw in detect(node)]
+
+
+def _global_rng_draws_in(root: Path, path: Path) -> List[str]:
+    return [
+        f"{_located(root, path, line)} {name}"
+        for node in _nodes_of_types(_module_parts(_parsed(path)), GLOBAL_RNG_NODE_TYPES)
+        for line, name in _global_rng_draws_at(node)
+    ]
+
+
+def _is_exempt_from_the_rng_gate(root: Path, path: Path, exempt: FrozenSet[Path]) -> bool:
+    return path.relative_to(root) in exempt
+
+
+def _rng_scanned_modules(root: Path, exempt: FrozenSet[Path]) -> List[Path]:
+    return [path for path in _python_modules(root) if not _is_exempt_from_the_rng_gate(root, path, exempt)]
+
+
+def _global_rng_draws(root: Path, exempt: FrozenSet[Path] = GLOBAL_RNG_EXEMPT_MODULES) -> List[str]:
+    return [draw for path in _rng_scanned_modules(root, exempt) for draw in _global_rng_draws_in(root, path)]
+
+
+def _drawing_modules(draws: List[str]) -> Set[str]:
+    return {draw.split(":")[0] for draw in draws}
+
+
+def test_should_start_every_test_name_with_test_should_when_scanning_test_modules():
+    assert_that(_misnamed_tests(TESTS_ROOT)).is_empty()
+
+
+def test_should_find_the_naming_gate_itself_when_scanning_test_modules():
+    assert_that(_scanned_test_names(TESTS_ROOT)).contains(
+        test_should_start_every_test_name_with_test_should_when_scanning_test_modules.__name__
+    )
+
+
+def test_should_miss_the_naming_gate_when_scanning_an_empty_directory(tmp_path: Path):
+    assert_that(_scanned_test_names(tmp_path)).does_not_contain(
+        test_should_start_every_test_name_with_test_should_when_scanning_test_modules.__name__
+    )
+
+
+def test_should_assert_only_inside_test_functions_when_scanning_test_modules():
+    assert_that(_hidden_assertions(TESTS_ROOT)).is_empty()
+
+
+def test_should_keep_every_test_within_two_checks_when_counting_assertions():
+    assert_that(_over_checked_tests(TESTS_ROOT)).is_empty()
+
+
+def test_should_check_more_than_bare_mock_calls_when_scanning_test_functions():
+    assert_that(_bare_call_tests(TESTS_ROOT)).is_empty()
+
+
+def test_should_draw_only_from_seeded_generators_when_scanning_test_modules():
+    assert_that(_global_rng_draws(TESTS_ROOT)).is_empty()
+
+
+def test_should_find_global_draws_only_in_the_determinism_tests_when_scanning_without_the_exemption():
+    assert_that(_drawing_modules(_global_rng_draws(TESTS_ROOT, frozenset()))).is_equal_to(
+        {str(module) for module in GLOBAL_RNG_EXEMPT_MODULES}
+    )
+
+
+PLANTED_HELPERS = "planted_helpers.py"
+PLANTED_TESTS = "test_planted.py"
+PLANTED_HELPER_MODULE = """\
+import numpy as np
+
+
+def check_planted_value(value):
+    np.random.seed(0)
+    assert value
+
+
+def test_named_helper_outside_a_test_module(flag):
+    assert flag
+"""
+PLANTED_TEST_MODULE = """\
+import random
+
+import numpy as np
+import numpy.random as numpy_random_alias
+import pytest
+from assertpy import assert_that
+from numpy import random as numpy_random
+from numpy.random import default_rng, randn
+
+
+def _hidden_check(value, mock):
+    assert value
+    mock.assert_called_once_with(value)
+
+
+def _hidden_returned_check(value):
+    return assert_that(value).is_true()
+
+
+def _swallow_an_expected_error():
+    with pytest.raises(ValueError):
+        raise ValueError
+
+
+def test_planted_without_the_prefix(mock):
+    _hidden_check(1, mock)
+
+
+def test_should_exceed_the_ceiling_when_planted(mock):
+    assert mock
+    mock.assert_called_once_with(1)
+    with pytest.raises(ValueError):
+        raise ValueError
+
+
+def test_should_check_only_bare_calls_when_planted(mock):
+    mock.assert_called_once()
+    assert mock.called
+
+
+def test_should_check_a_call_argument_when_planted(mock):
+    mock.assert_called_once()
+    mock.assert_called_once_with(1)
+
+
+def test_should_draw_seeded_numbers_when_planted(rng: np.random.Generator):
+    assert np.random.default_rng(0).normal() != rng.uniform() + default_rng(1).random()
+    random.Random(0).shuffle([1, 2])
+
+
+def test_should_draw_from_the_global_generator_when_planted():
+    assert np.random.normal() is not None
+
+
+def test_should_draw_from_an_unlisted_global_function_when_planted():
+    assert np.random.standard_normal() is not None
+
+
+def test_should_draw_from_an_unseeded_generator_when_planted():
+    assert np.random.default_rng().normal() is not None
+
+
+class TestPlanted:
+    def _hidden_method_check(self, checked):
+        assert checked
+
+    def test_planted_method_without_the_prefix(self):
+        self._hidden_method_check(1)
+
+    def test_should_exceed_the_ceiling_in_a_class_when_planted(self, mock):
+        assert mock
+        assert_that(mock).is_not_none()
+        pytest.raises(ValueError, int, "x")
+
+    def test_should_check_only_the_called_flag_in_a_class_when_planted(self, mock):
+        assert_that(mock.called).is_true()
+        assert mock.called is True
+"""
+
+
+PLANTED_MODULES = {PLANTED_HELPERS: PLANTED_HELPER_MODULE, PLANTED_TESTS: PLANTED_TEST_MODULE}
+
+
+def _planted_suite(root: Path) -> Path:
+    for name, source in PLANTED_MODULES.items():
+        (root / name).write_text(source, encoding="utf-8")
+    return root
+
+
+def _planted_line(module_name: str, fragment: str) -> int:
+    lines = PLANTED_MODULES[module_name].splitlines()
+    return next(number for number, line in enumerate(lines, start=1) if fragment in line)
+
+
+def _planted_location(module_name: str, fragment: str) -> str:
+    return f"{module_name}:{_planted_line(module_name, fragment)}"
+
+
+def _planted_test(name: str) -> str:
+    return f"{_planted_location(PLANTED_TESTS, f'def {name}(')} {name}"
+
+
+def test_should_flag_only_the_planted_misnamed_tests_when_scanning_a_planted_suite(tmp_path: Path):
+    assert_that(_misnamed_tests(_planted_suite(tmp_path))).is_equal_to(
+        [
+            _planted_test("test_planted_without_the_prefix"),
+            _planted_test("test_planted_method_without_the_prefix"),
+        ]
+    )
+
+
+def test_should_flag_only_the_planted_hidden_assertions_when_scanning_a_planted_suite(tmp_path: Path):
+    assert_that(_hidden_assertions(_planted_suite(tmp_path))).is_equal_to(
+        [
+            _planted_location(PLANTED_HELPERS, "assert value"),
+            _planted_location(PLANTED_HELPERS, "assert flag"),
+            _planted_location(PLANTED_TESTS, "assert value"),
+            _planted_location(PLANTED_TESTS, "mock.assert_called_once_with(value)"),
+            _planted_location(PLANTED_TESTS, "return assert_that(value)"),
+            _planted_location(PLANTED_TESTS, "assert checked"),
+        ]
+    )
+
+
+def test_should_flag_only_the_planted_over_checked_tests_when_scanning_a_planted_suite(tmp_path: Path):
+    assert_that(_over_checked_tests(_planted_suite(tmp_path))).is_equal_to(
+        [
+            _planted_test("test_should_exceed_the_ceiling_when_planted"),
+            _planted_test("test_should_exceed_the_ceiling_in_a_class_when_planted"),
+        ]
+    )
+
+
+def test_should_flag_only_the_planted_bare_call_tests_when_scanning_a_planted_suite(tmp_path: Path):
+    assert_that(_bare_call_tests(_planted_suite(tmp_path))).is_equal_to(
+        [
+            _planted_test("test_should_check_only_bare_calls_when_planted"),
+            _planted_test("test_should_check_only_the_called_flag_in_a_class_when_planted"),
+        ]
+    )
+
+
+def test_should_flag_only_the_planted_global_draws_when_scanning_a_planted_suite(tmp_path: Path):
+    assert_that(_global_rng_draws(_planted_suite(tmp_path))).is_equal_to(
+        [
+            f"{_planted_location(PLANTED_HELPERS, 'np.random.seed(0)')} seed",
+            f"{_planted_location(PLANTED_TESTS, 'import numpy.random as')} {NUMPY_RANDOM_MODULE}",
+            f"{_planted_location(PLANTED_TESTS, 'from numpy import random')} {NUMPY_RANDOM_MODULE}",
+            f"{_planted_location(PLANTED_TESTS, 'import default_rng, randn')} randn",
+            f"{_planted_location(PLANTED_TESTS, 'np.random.normal()')} normal",
+            f"{_planted_location(PLANTED_TESTS, 'np.random.standard_normal()')} standard_normal",
+            f"{_planted_location(PLANTED_TESTS, 'np.random.default_rng()')} np.random.default_rng()",
+        ]
+    )
