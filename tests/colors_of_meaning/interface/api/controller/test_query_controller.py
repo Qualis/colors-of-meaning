@@ -1,18 +1,20 @@
 import threading
 from typing import Any, Callable, List
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock, create_autospec
 import numpy as np
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from colors_of_meaning.application.use_case.health_use_case import HealthUseCase
+from colors_of_meaning.application.use_case.query_by_palette_use_case import QueryByPaletteUseCase
 from colors_of_meaning.domain.health.health_status import HealthResult, HealthStatus
 from colors_of_meaning.interface.api.controller.health_controller import create_health_controller
 from colors_of_meaning.interface.api.controller.query_controller import (
     create_query_controller,
 )
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.domain.model.lab_color import LabColor
 
 SINGLE_COLOR_PALETTE_QUERY = {"colors": [{"l": 50, "a": 0, "b": 0, "weight": 1.0}], "k": 5}
 QUERY_HOLD_TIMEOUT_SECONDS = 5
@@ -133,22 +135,16 @@ class TestQueryController:
 
         assert response.status_code == 422
 
-    def test_should_call_use_case_with_palette(self) -> None:
-        mock_use_case = Mock()
-        mock_use_case.execute.return_value = []
+    def test_should_pass_each_color_with_its_weight_and_k_to_the_use_case_when_a_palette_is_queried(self) -> None:
+        query_use_case = create_autospec(QueryByPaletteUseCase, instance=True)
+        query_use_case.execute.return_value = []
+        client = TestClient(_create_test_app(query_use_case))
 
-        app = _create_test_app(mock_use_case)
-        client = TestClient(app)
+        client.post("/query/palette", json={"colors": [{"l": 10, "a": -100, "b": 100, "weight": 3.0}], "k": 3})
 
-        client.post(
-            "/query/palette",
-            json={
-                "colors": [{"l": 50, "a": 0, "b": 0, "weight": 1.0}],
-                "k": 3,
-            },
+        query_use_case.execute.assert_called_once_with(
+            palette=[(LabColor(l=10, a=-100, b=100), 3.0)], corpus_docs=ANY, k=3
         )
-
-        mock_use_case.execute.assert_called_once()
 
     def test_should_answer_liveness_when_a_palette_query_is_in_progress(self) -> None:
         started = threading.Event()

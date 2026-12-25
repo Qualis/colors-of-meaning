@@ -1,10 +1,14 @@
+import json
 import logging
 import pickle  # nosec B403
 import sys
-from typing import List, Optional, cast
+from typing import Any, List, Optional, cast
 
 import uvicorn
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from lagom import Container
 
 from colors_of_meaning.application.use_case.compare_documents_use_case import CompareDocumentsUseCase
@@ -139,16 +143,6 @@ def get_container(runtime_context: Optional[ExperimentRuntimeContext] = None) ->
     return container
 
 
-_global_container: Optional[Container] = None
-
-
-def get_global_container() -> Container:
-    global _global_container
-    if _global_container is None:
-        _global_container = get_container()
-    return _global_container
-
-
 def _build_query_router(container: Container, corpus: Optional[List[ColoredDocument]]) -> APIRouter:
     if corpus is None:
         return create_unavailable_query_controller(CORPUS_UNAVAILABLE_DETAIL)
@@ -168,10 +162,25 @@ def _log_query_readiness(codebook: ColorCodebook, corpus: Optional[List[ColoredD
     )
 
 
+def with_non_finite_numbers_as_strings(payload: Any) -> Any:
+    return json.loads(json.dumps(payload), parse_constant=str)
+
+
+async def finite_request_validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={"detail": with_non_finite_numbers_as_strings(jsonable_encoder(exc.errors()))},
+    )
+
+
 def create_app() -> FastAPI:
     configure_logging()
     bind_correlation_id()
-    application = FastAPI(title=APPLICATION_TITLE, version=APPLICATION_VERSION)
+    application = FastAPI(
+        title=APPLICATION_TITLE,
+        version=APPLICATION_VERSION,
+        exception_handlers={RequestValidationError: finite_request_validation_exception_handler},
+    )
     application.add_middleware(CorrelationIdMiddleware)
 
     container = get_container()
