@@ -1,4 +1,6 @@
 from concurrent.futures import Executor, ThreadPoolExecutor
+from pathlib import Path
+from typing import List, Tuple
 from unittest.mock import Mock
 
 from colors_of_meaning.infrastructure.ml.authorship_scaling_sweep import (
@@ -41,6 +43,16 @@ def _thread_pool_factory(workers: int) -> Executor:
 
 def _deterministic_outcome(cap: int, seed: int) -> tuple:
     return (0.1 * (seed + 1) + cap / 1000.0, cap * 10)
+
+
+def _samples_for_split(split: str, max_samples: object, seed: int) -> List[Mock]:
+    if split == "train":
+        return [Mock(text="paragraph one", label=0), Mock(text="paragraph two", label=1)]
+    return [Mock(text="held-out paragraph", label=2)]
+
+
+def _texts_echoed_as_embeddings(texts: List[str], batch_size: int) -> Tuple[Tuple[str, ...], int]:
+    return tuple(texts), batch_size
 
 
 class TestRun:
@@ -143,7 +155,7 @@ class TestTrainAndEval:
 class TestTrainProjector:
     def _patch_collaborators(self, mocker) -> None:
         adapter = mocker.patch(f"{MODULE}.DocumentCorpusDatasetAdapter").return_value
-        adapter.get_samples.return_value = [Mock(text="paragraph one", label=0), Mock(text="paragraph two", label=1)]
+        adapter.get_samples.side_effect = _samples_for_split
         for name in (
             "SupervisedPyTorchColorMapper",
             "ValidationAccuracyCheckpointSelector",
@@ -166,23 +178,39 @@ class TestTrainProjector:
 
         assert train_count == 2
 
-    def test_should_set_the_training_labels_on_the_mapper(self, mocker) -> None:
+    def test_should_set_the_train_split_labels_on_the_mapper(self, mocker) -> None:
         self._patch_collaborators(mocker)
         mapper_class = mocker.patch(f"{MODULE}.SupervisedPyTorchColorMapper")
         sweep = _build_sweep()
 
         sweep._train_projector(60, 0)
 
-        mapper_class.return_value.set_training_labels.assert_called_once()
+        set_labels_calls = mapper_class.return_value.set_training_labels.call_args_list
+        assert [call.args[0].tolist() for call in set_labels_calls] == [[0, 1]]
 
-    def test_should_run_the_training_use_case(self, mocker) -> None:
+    def test_should_run_the_training_use_case_on_the_train_embeddings_with_the_configured_schedule(
+        self, mocker
+    ) -> None:
         self._patch_collaborators(mocker)
         train_use_case = mocker.patch(f"{MODULE}.TrainColorMappingUseCase")
-        sweep = _build_sweep()
+        sweep = _build_sweep(embedding_adapter=Mock(encode_batch=Mock(side_effect=_texts_echoed_as_embeddings)))
+        config = sweep.config
+        train_embeddings = (("paragraph one", "paragraph two"), config.training.batch_size)
 
         sweep._train_projector(60, 0)
 
-        train_use_case.return_value.execute.assert_called_once()
+        train_use_case.return_value.execute.assert_called_once_with(
+            embeddings=train_embeddings,
+            evaluation_embeddings=train_embeddings,
+            epochs=config.training.epochs,
+            learning_rate=config.training.learning_rate,
+            bins_per_dimension=config.codebook.bins_per_dimension,
+            model_name=str(Path(sweep.scratch_dir) / "projector_60_0.pth"),
+            codebook_name="codebook_60_0",
+            codebook_mode="uniform",
+            num_bins=config.codebook.num_bins,
+            seed=0,
+        )
 
 
 class TestHeldOutAccuracy:

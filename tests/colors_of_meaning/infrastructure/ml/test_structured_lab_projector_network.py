@@ -5,6 +5,10 @@ from colors_of_meaning.infrastructure.ml.structured_lab_projector_network import
 )
 
 
+def _seeded_inputs(rows: int) -> torch.Tensor:
+    return torch.randn(rows, 10, generator=torch.Generator().manual_seed(0))
+
+
 class TestStructuredLabProjectorNetwork:
     def test_should_initialize_network(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4, dropout_rate=0.2)
@@ -13,7 +17,7 @@ class TestStructuredLabProjectorNetwork:
 
     def test_should_forward_pass_with_correct_shape(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4)
-        input_tensor = torch.randn(2, 10)
+        input_tensor = _seeded_inputs(2)
 
         output = network.forward(input_tensor)
 
@@ -21,37 +25,36 @@ class TestStructuredLabProjectorNetwork:
 
     def test_should_output_valid_lightness_range(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4)
-        input_tensor = torch.randn(5, 10)
+        input_tensor = _seeded_inputs(5)
 
         output = network.forward(input_tensor)
 
         assert torch.all(output[:, 0] >= 0)
         assert torch.all(output[:, 0] <= 100)
 
-    def test_should_output_valid_ab_range(self) -> None:
+    def test_should_place_a_and_b_at_the_structured_hue_angle_and_chroma_radius(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4, max_chroma=128.0)
-        input_tensor = torch.randn(5, 10)
+        network.eval()
+        input_tensor = _seeded_inputs(5)
 
-        output = network.forward(input_tensor)
+        with torch.no_grad():
+            output = network.forward(input_tensor)
+            lightness, hue_angle, chroma = network.forward_structured(input_tensor)
 
-        assert torch.all(output[:, 1] >= -128.0)
-        assert torch.all(output[:, 1] <= 128.0)
-        assert torch.all(output[:, 2] >= -128.0)
-        assert torch.all(output[:, 2] <= 128.0)
+        expected = torch.cat([lightness, chroma * torch.cos(hue_angle), chroma * torch.sin(hue_angle)], dim=1)
+        torch.testing.assert_close(output, expected, rtol=0.0, atol=1e-4)
 
     def test_should_forward_structured_return_three_components(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4)
-        input_tensor = torch.randn(3, 10)
+        input_tensor = _seeded_inputs(3)
 
-        lightness, hue_angle, chroma = network.forward_structured(input_tensor)
+        components = network.forward_structured(input_tensor)
 
-        assert lightness.shape == (3, 1)
-        assert hue_angle.shape == (3, 1)
-        assert chroma.shape == (3, 1)
+        assert [tuple(component.shape) for component in components] == [(3, 1), (3, 1), (3, 1)]
 
     def test_should_output_lightness_in_valid_range_from_structured(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4)
-        input_tensor = torch.randn(5, 10)
+        input_tensor = _seeded_inputs(5)
 
         lightness, _, _ = network.forward_structured(input_tensor)
 
@@ -60,7 +63,7 @@ class TestStructuredLabProjectorNetwork:
 
     def test_should_output_hue_angle_in_valid_range(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4)
-        input_tensor = torch.randn(5, 10)
+        input_tensor = _seeded_inputs(5)
 
         _, hue_angle, _ = network.forward_structured(input_tensor)
 
@@ -69,7 +72,7 @@ class TestStructuredLabProjectorNetwork:
 
     def test_should_output_chroma_in_valid_range(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4, max_chroma=100.0)
-        input_tensor = torch.randn(5, 10)
+        input_tensor = _seeded_inputs(5)
 
         _, _, chroma = network.forward_structured(input_tensor)
 
@@ -81,10 +84,13 @@ class TestStructuredLabProjectorNetwork:
 
         assert network.max_chroma == 50.0
 
-    def test_should_have_separate_heads(self) -> None:
+    def test_should_give_the_hue_head_two_outputs_and_the_lightness_and_chroma_heads_one(self) -> None:
         network = StructuredLabProjectorNetwork(input_dim=10, hidden_dim_1=8, hidden_dim_2=4)
 
-        assert network.backbone is not None
-        assert network.lightness_head is not None
-        assert network.hue_head is not None
-        assert network.chroma_head is not None
+        head_widths = (
+            network.lightness_head[0].out_features,
+            network.hue_head.out_features,
+            network.chroma_head[0].out_features,
+        )
+
+        assert head_widths == (1, 2, 1)

@@ -1,5 +1,7 @@
 import logging
+import math
 from typing import Any, List
+import numpy as np
 import numpy.typing as npt
 import torch
 import torch.nn as nn
@@ -17,6 +19,29 @@ logger = logging.getLogger(__name__)
 
 LIGHTNESS_SCALE = 100.0
 CHROMA_SCALE = 127.5
+
+
+def reject_invalid_training_input(embeddings: npt.NDArray, epochs: int) -> None:
+    if epochs < 1:
+        raise ValueError(f"epochs must be at least 1, got {epochs}")
+    if len(embeddings) == 0:
+        raise ValueError("training needs at least one embedding, got none")
+    reject_non_finite_embeddings(np.asarray(embeddings))
+
+
+def reject_non_finite_embeddings(embeddings: npt.NDArray) -> None:
+    non_finite_cells = np.argwhere(~np.isfinite(embeddings))
+    if len(non_finite_cells):
+        first_cell = tuple(int(index) for index in non_finite_cells[0])
+        raise ValueError(
+            f"embeddings must be finite, got {embeddings[first_cell]} at index {first_cell};"
+            f" non-finite cells: {len(non_finite_cells)}"
+        )
+
+
+def reject_non_finite_loss(epoch: int, epochs: int, mean_loss: float) -> None:
+    if not math.isfinite(mean_loss):
+        raise ValueError(f"epoch {epoch + 1}/{epochs} mean loss is not finite: {mean_loss}")
 
 
 class LabProjectorNetwork(nn.Module):
@@ -101,6 +126,7 @@ class PyTorchColorMapper(ColorMapper):
         return lab_values
 
     def train(self, embeddings: npt.NDArray, epochs: int, learning_rate: float) -> None:
+        reject_invalid_training_input(embeddings, epochs)
         self.network.train()
 
         embeddings_tensor = torch.tensor(embeddings, dtype=torch.float32, device=self.device)
@@ -113,6 +139,7 @@ class PyTorchColorMapper(ColorMapper):
         self._epoch_checkpoints = []
         for epoch in range(epochs):
             avg_loss = self._train_epoch(embeddings_tensor, optimizer, batch_size, num_batches)
+            reject_non_finite_loss(epoch, epochs, avg_loss)
             self._epoch_checkpoints.append(self._capture_state())
 
             if (epoch + 1) % 10 == 0:

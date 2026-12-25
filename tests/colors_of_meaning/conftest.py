@@ -3,6 +3,7 @@ from typing import Iterator, List
 from unittest.mock import Mock
 
 import pytest
+import torch
 
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
@@ -28,6 +29,12 @@ def sample_evaluation_samples() -> List[EvaluationSample]:
 @pytest.fixture
 def sample_label_names() -> List[str]:
     return ["class_0", "class_1"]
+
+
+@pytest.fixture
+def isolated_torch_rng() -> Iterator[None]:
+    with torch.random.fork_rng():
+        yield
 
 
 @pytest.fixture

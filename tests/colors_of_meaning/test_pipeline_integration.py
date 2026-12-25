@@ -1,10 +1,12 @@
 import math
-from typing import Dict, List, Sequence
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Sequence
 from unittest.mock import create_autospec
 
 import numpy as np
 import numpy.typing as npt
 import pytest
+import torch
 
 from colors_of_meaning.application.use_case.compare_documents_use_case import (
     CompareDocumentsUseCase,
@@ -18,6 +20,9 @@ from colors_of_meaning.application.use_case.encode_document_use_case import (
 from colors_of_meaning.application.use_case.rate_distortion_sweep_use_case import (
     RateDistortionSweepUseCase,
 )
+from colors_of_meaning.application.use_case.train_color_mapping_use_case import (
+    TrainColorMappingUseCase,
+)
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.model.lab_color import LabColor
@@ -26,6 +31,9 @@ from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter impor
 from colors_of_meaning.infrastructure.evaluation.color_histogram_classifier import ColorHistogramClassifier
 from colors_of_meaning.infrastructure.evaluation.color_histogram_retriever import ColorHistogramRetriever
 from colors_of_meaning.infrastructure.evaluation.hnsw_classifier import HNSWClassifier
+from colors_of_meaning.infrastructure.evaluation.structure_preservation_evaluator import (
+    SpearmanStructurePreservationEvaluator,
+)
 from colors_of_meaning.infrastructure.ml.color_vq_compression_baseline import (
     ColorVqCompressionBaseline,
 )
@@ -36,8 +44,17 @@ from colors_of_meaning.infrastructure.ml.pq_compression_baseline import (
     PQCompressionBaseline,
 )
 from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
+from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import (
+    StructuredPyTorchColorMapper,
+)
+from colors_of_meaning.infrastructure.ml.supervised_pytorch_color_mapper import (
+    SupervisedPyTorchColorMapper,
+)
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
     WassersteinDistanceCalculator,
+)
+from colors_of_meaning.infrastructure.persistence.in_memory.in_memory_color_codebook_repository import (
+    InMemoryColorCodebookRepository,
 )
 
 
@@ -262,29 +279,6 @@ class TestTrainEncodePipeline:
 
         assert document.document_id == "test_doc"
 
-    def test_should_save_and_load_trained_weights(
-        self,
-        small_codebook: ColorCodebook,
-        tmp_path: str,
-    ) -> None:
-        mapper = PyTorchColorMapper(input_dim=8, hidden_dim_1=16, hidden_dim_2=8, dropout_rate=0.0, device="cpu")
-        rng = np.random.default_rng(42)
-        train_embeddings = rng.standard_normal((20, 8)).astype(np.float32)
-        mapper.train(train_embeddings, epochs=2, learning_rate=0.001)
-
-        model_path = f"{tmp_path}/model.pth"
-        mapper.save_weights(model_path)
-
-        loaded_mapper = PyTorchColorMapper(input_dim=8, hidden_dim_1=16, hidden_dim_2=8, dropout_rate=0.0, device="cpu")
-        loaded_mapper.load_weights(model_path)
-
-        quantized = QuantizedColorMapper(loaded_mapper, small_codebook)
-        encode_use_case = EncodeDocumentUseCase(quantized)
-        test_embeddings = rng.standard_normal((3, 8)).astype(np.float32)
-        document = encode_use_case.execute(test_embeddings, document_id="loaded_doc")
-
-        assert np.isclose(document.histogram.sum(), 1.0, atol=1e-6)
-
 
 @pytest.mark.integration
 class TestFullPipeline:
@@ -482,3 +476,110 @@ class TestRealHnswlib:
 
         assert [sample.label for sample, _ in results] == [0, 1, 2, 3]
         assert [distance for _, distance in results] == pytest.approx([0.0, 20.0, 40.0, 60.0], abs=1e-9)
+
+
+TRAINING_ROWS = 12
+TRAINING_DIMENSIONS = 8
+FINAL_PROJECTOR_LAYER_WEIGHT = "network.6.weight"
+
+
+def _training_embeddings() -> npt.NDArray:
+    return np.random.default_rng(7).standard_normal((TRAINING_ROWS, TRAINING_DIMENSIONS)).astype(np.float32)
+
+
+def _unconstrained_mapper(seed: int = 7) -> PyTorchColorMapper:
+    return PyTorchColorMapper(input_dim=TRAINING_DIMENSIONS, hidden_dim_1=16, hidden_dim_2=8, device="cpu", seed=seed)
+
+
+def _supervised_mapper() -> SupervisedPyTorchColorMapper:
+    mapper = SupervisedPyTorchColorMapper(
+        input_dim=TRAINING_DIMENSIONS, hidden_dim_1=16, hidden_dim_2=8, device="cpu", num_classes=2, seed=7
+    )
+    mapper.set_training_labels(np.arange(TRAINING_ROWS) % 2)
+    return mapper
+
+
+def _structured_mapper() -> StructuredPyTorchColorMapper:
+    return StructuredPyTorchColorMapper(
+        input_dim=TRAINING_DIMENSIONS, hidden_dim_1=16, hidden_dim_2=8, device="cpu", num_clusters=3, seed=7
+    )
+
+
+def _every_weight_is_finite(mapper: Any) -> bool:
+    return all(bool(torch.isfinite(parameter).all()) for parameter in mapper.network.parameters())
+
+
+def _collapsed(state: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+    collapsed = {key: value.clone() for key, value in state.items()}
+    collapsed[FINAL_PROJECTOR_LAYER_WEIGHT].zero_()
+    return collapsed
+
+
+class _MapperWithACollapsedFirstCheckpoint(PyTorchColorMapper):
+    def epoch_checkpoints(self) -> List[Any]:
+        trained = super().epoch_checkpoints()
+        return [_collapsed(trained[0])] + trained
+
+
+def _train_through_the_use_case(mapper: ColorMapper, model_path: Path) -> float:
+    use_case = TrainColorMappingUseCase(
+        color_mapper=mapper,
+        structure_preservation_evaluator=SpearmanStructurePreservationEvaluator(),
+        codebook_repository=InMemoryColorCodebookRepository(),
+    )
+    embeddings = _training_embeddings()
+    return use_case.execute(
+        embeddings=embeddings,
+        evaluation_embeddings=embeddings,
+        epochs=2,
+        learning_rate=0.01,
+        bins_per_dimension=2,
+        model_name=str(model_path),
+        codebook_name="codebook",
+    )
+
+
+def _distinct_colours(mapper: PyTorchColorMapper, embeddings: npt.NDArray) -> int:
+    return len({color.to_tuple() for color in mapper.embed_batch_to_lab(embeddings)})
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("isolated_torch_rng")
+class TestRealTraining:
+    @pytest.mark.parametrize(
+        "build_mapper",
+        [_unconstrained_mapper, _supervised_mapper, _structured_mapper],
+        ids=["unconstrained", "supervised", "structured"],
+    )
+    def test_should_record_two_checkpoints_with_finite_weights_when_trained_for_two_epochs(
+        self, build_mapper: Callable[[], Any]
+    ) -> None:
+        mapper = build_mapper()
+
+        mapper.train(_training_embeddings(), epochs=2, learning_rate=0.01)
+
+        assert (len(mapper.epoch_checkpoints()), _every_weight_is_finite(mapper)) == (2, True)
+
+    def test_should_skip_a_collapsed_checkpoint_when_choosing_the_best_structure_score(self, tmp_path: Path) -> None:
+        mapper = _MapperWithACollapsedFirstCheckpoint(
+            input_dim=TRAINING_DIMENSIONS, hidden_dim_1=16, hidden_dim_2=8, device="cpu", seed=7
+        )
+
+        best_score = _train_through_the_use_case(mapper, tmp_path / "projector.pth")
+
+        assert math.isfinite(best_score)
+        assert _distinct_colours(mapper, _training_embeddings()) > 1
+
+    def test_should_reload_the_saved_weights_into_a_mapper_that_maps_inputs_to_the_same_colours(
+        self, tmp_path: Path
+    ) -> None:
+        trained = _unconstrained_mapper()
+        _train_through_the_use_case(trained, tmp_path / "projector.pth")
+        reloaded = _unconstrained_mapper(seed=8)
+
+        reloaded.load_weights(str(tmp_path / "projector.pth"))
+
+        probe = np.random.default_rng(8).standard_normal((5, TRAINING_DIMENSIONS)).astype(np.float32)
+        expected = np.array([color.to_tuple() for color in trained.embed_batch_to_lab(probe)])
+        actual = np.array([color.to_tuple() for color in reloaded.embed_batch_to_lab(probe)])
+        assert actual == pytest.approx(expected, abs=1e-6)
