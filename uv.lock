@@ -419,6 +419,7 @@ testing = [
     { name = "pytest-watch" },
     { name = "ruff" },
     { name = "setuptools" },
+    { name = "threadpoolctl" },
     { name = "xenon" },
 ]
 
@@ -466,6 +467,7 @@ requires-dist = [
     { name = "scipy" },
     { name = "sentence-transformers", specifier = ">=5.4" },
     { name = "setuptools", marker = "extra == 'testing'" },
+    { name = "threadpoolctl", marker = "extra == 'testing'" },
     { name = "torch", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchmetrics" },
     { name = "tyro" },

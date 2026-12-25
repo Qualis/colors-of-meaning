@@ -1,3 +1,4 @@
+import math
 from functools import cached_property
 from typing import List
 
@@ -89,9 +90,10 @@ class JensenShannonDistanceCalculator(DistanceCalculator):
         hist1_normalized = hist1_smoothed / hist1_smoothed.sum()
         hist2_normalized = hist2_smoothed / hist2_smoothed.sum()
 
-        distance = jensenshannon(hist1_normalized, hist2_normalized)
+        with np.errstate(invalid="ignore"):
+            distance = float(jensenshannon(hist1_normalized, hist2_normalized))
 
-        return float(distance)
+        return 0.0 if math.isnan(distance) else distance
 
     def compute_distance_matrix(self, queries: List[ColoredDocument], references: List[ColoredDocument]) -> FloatArray:
         if not queries or not references:

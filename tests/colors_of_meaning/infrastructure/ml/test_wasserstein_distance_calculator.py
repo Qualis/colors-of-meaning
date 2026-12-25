@@ -1,3 +1,4 @@
+import math
 import time
 from typing import Callable, Dict, List, Sequence, Tuple
 from unittest.mock import MagicMock, patch
@@ -5,12 +6,15 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import ot
 import pytest
+from hypothesis import example, given
 
 from colors_of_meaning.infrastructure.ml import wasserstein_distance_calculator as wasserstein_module
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import WassersteinDistanceCalculator
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.shared.correlation_id import correlation_id_scope
+from tests.colors_of_meaning.property_strategies import codebook_with_two_distinct_bins, colored_documents
 
 PERCEPTUALLY_CLOSE_DELTA_E = np.sqrt(5.0)
 PERCEPTUALLY_DISTANT_DELTA_E = np.sqrt(21600.0)
@@ -33,6 +37,27 @@ USED_COLOUR_TIMING_REPEATS = 3
 MINIMUM_BENCHMARK_SPEEDUP = 20.0
 EIGHT_COLOUR_GRID_BINS_PER_DIMENSION = 2
 EIGHT_COLOUR_PALETTE_COORDINATE_SHAPE = (8, 3)
+FLOAT64_EPSILON = float(np.finfo(np.float64).eps)
+LAB_BOX_DIAGONAL = math.dist((0.0, -128.0, -128.0), (100.0, 127.0, 127.0))
+SWAPPED_TRANSPORT_PRECISION = 2 * SCATTERED_PALETTE_SIZE * LAB_BOX_DIAGONAL * FLOAT64_EPSILON
+EXPANDED_GROUND_COST_PRECISION = 1e-5
+LOGGED_CORRELATION_ID = "wasserstein-construction"
+EXTREME_CORNER_CODEBOOK = ColorCodebook(
+    colors=[
+        LabColor(l=100.0, a=127.0, b=127.0),
+        LabColor(l=100.0, a=127.0, b=127.0),
+        LabColor(l=0.0, a=-128.0, b=-128.0),
+    ],
+    num_bins=3,
+)
+SHRUNK_NEAR_COINCIDENT_CODEBOOK = ColorCodebook(
+    colors=[LabColor(l=59.138671875, a=25.0, b=0.0), LabColor(l=59.13873509442303, a=25.0, b=0.0)],
+    num_bins=2,
+)
+DUPLICATED_COLOUR_CODEBOOK = ColorCodebook(
+    colors=[LabColor(l=90.67747021056464, a=123.91954995893457, b=-116.04921389661116)] * 2,
+    num_bins=2,
+)
 
 DocumentPair = Tuple[ColoredDocument, ColoredDocument]
 
@@ -102,6 +127,14 @@ def _largest_gap_from_full_palette_transport(codebook: ColorCodebook, pairs: Lis
     return max(gaps)
 
 
+def _single_colour_document(bin_index: int, codebook: ColorCodebook) -> ColoredDocument:
+    return ColoredDocument.from_color_sequence([bin_index], codebook.num_bins)
+
+
+def _lab_distance(first: LabColor, second: LabColor) -> float:
+    return math.dist(first.to_tuple(), second.to_tuple())
+
+
 def _cost_shape_passed_to(solver_spy: MagicMock) -> Tuple[int, ...]:
     return tuple(solver_spy.call_args.args[2].shape)
 
@@ -163,6 +196,13 @@ class TestWassersteinDistanceCalculator:
         distance = calculator.compute_distance(_document([1.0, 0.0, 0.0]), _document([0.0, 0.0, 1.0]))
 
         assert distance == pytest.approx(PERCEPTUALLY_DISTANT_DELTA_E, abs=1e-6)
+
+    def test_should_equal_the_exact_distance_when_sinkhorn_regularisation_is_zero(self) -> None:
+        calculator = WassersteinDistanceCalculator(codebook=_three_color_codebook(), sinkhorn_reg=0.0)
+
+        distance = calculator.compute_distance(_document([1.0, 0.0, 0.0]), _document([0.0, 1.0, 0.0]))
+
+        assert distance == pytest.approx(PERCEPTUALLY_CLOSE_DELTA_E, abs=EQUIVALENCE_TOLERANCE)
 
     def test_should_use_sinkhorn_when_sinkhorn_reg_is_set(self) -> None:
         calculator = WassersteinDistanceCalculator(codebook=_three_color_codebook(), sinkhorn_reg=1.0)
@@ -238,11 +278,19 @@ class TestWassersteinDistanceCalculator:
 
         assert distance == pytest.approx(_full_support_sinkhorn(codebook, source, target), abs=EQUIVALENCE_TOLERANCE)
 
-    def test_should_log_calculator_configuration_once_on_construction(self) -> None:
-        with patch.object(wasserstein_module, "logger") as mock_logger:
+    def test_should_log_the_calculator_configuration_once_when_constructed(self) -> None:
+        with patch.object(wasserstein_module, "logger") as mock_logger, correlation_id_scope(LOGGED_CORRELATION_ID):
             WassersteinDistanceCalculator(codebook=_three_color_codebook())
 
-        mock_logger.info.assert_called_once()
+        mock_logger.info.assert_called_once_with(
+            "Initialised perceptual Wasserstein distance calculator",
+            extra={
+                "correlation_id": LOGGED_CORRELATION_ID,
+                "codebook_size": 3,
+                "palette_coordinates_shape": (3, 3),
+                "transport_strategy": "exact",
+            },
+        )
 
     def test_should_log_palette_coordinates_shape_when_constructed(self) -> None:
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=EIGHT_COLOUR_GRID_BINS_PER_DIMENSION)
@@ -284,3 +332,48 @@ class TestUsedColourTransportBenchmark:
         )
 
         assert full_palette_seconds / used_colour_seconds >= MINIMUM_BENCHMARK_SPEEDUP
+
+
+class TestWassersteinDistanceProperties:
+    @given(colored_documents(SCATTERED_PALETTE_SIZE), colored_documents(SCATTERED_PALETTE_SIZE))
+    @example(
+        first=ColoredDocument(histogram=np.full(SCATTERED_PALETTE_SIZE, 1.0 / SCATTERED_PALETTE_SIZE)),
+        second=_sparse_document({0: 1.0}, SCATTERED_PALETTE_SIZE),
+    )
+    def test_should_measure_the_same_distance_when_the_documents_are_swapped(
+        self, first: ColoredDocument, second: ColoredDocument
+    ) -> None:
+        calculator = WassersteinDistanceCalculator(_scattered_palette(SCATTERED_PALETTE_SEED))
+
+        assert calculator.compute_distance(first, second) == pytest.approx(
+            calculator.compute_distance(second, first), abs=SWAPPED_TRANSPORT_PRECISION
+        )
+
+    @given(colored_documents(SCATTERED_PALETTE_SIZE))
+    @example(document=_sparse_document({0: 1.0}, SCATTERED_PALETTE_SIZE))
+    def test_should_return_exactly_zero_when_a_document_is_compared_with_an_equal_copy(
+        self, document: ColoredDocument
+    ) -> None:
+        calculator = WassersteinDistanceCalculator(_scattered_palette(SCATTERED_PALETTE_SEED))
+
+        assert calculator.compute_distance(document, ColoredDocument(histogram=document.histogram.copy())) == 0.0
+
+    @given(codebook_with_two_distinct_bins())
+    @example(case=(SHRUNK_NEAR_COINCIDENT_CODEBOOK, 0, 1))
+    @example(case=(DUPLICATED_COLOUR_CODEBOOK, 0, 1))
+    @example(case=(EXTREME_CORNER_CODEBOOK, 0, 1))
+    @example(case=(EXTREME_CORNER_CODEBOOK, 1, 2))
+    @example(case=(EXTREME_CORNER_CODEBOOK, 2, 2))
+    def test_should_equal_the_colour_difference_when_both_documents_hold_a_single_colour(
+        self, case: Tuple[ColorCodebook, int, int]
+    ) -> None:
+        codebook, source_bin, target_bin = case
+        calculator = WassersteinDistanceCalculator(codebook)
+
+        distance = calculator.compute_distance(
+            _single_colour_document(source_bin, codebook), _single_colour_document(target_bin, codebook)
+        )
+
+        assert distance == pytest.approx(
+            _lab_distance(codebook.colors[source_bin], codebook.colors[target_bin]), abs=EXPANDED_GROUND_COST_PRECISION
+        )
