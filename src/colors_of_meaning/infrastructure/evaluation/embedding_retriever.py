@@ -28,6 +28,8 @@ class EmbeddingRetriever(Retriever):
     def fit(self, samples: List[EvaluationSample]) -> None:
         import hnswlib  # type: ignore
 
+        if not samples:
+            raise ValueError("Embedding retrieval needs at least one training sample")
         self.training_samples = list(samples)
         texts = [sample.text for sample in self.training_samples]
 
@@ -64,5 +66,4 @@ class EmbeddingRetriever(Retriever):
         return [
             (self.training_samples[int(i)], float(distance))
             for i, distance in zip(indices[0], distances[0], strict=True)
-            if i >= 0
         ]

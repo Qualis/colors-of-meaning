@@ -25,6 +25,8 @@ class ColorHistogramClassifier(Classifier):
         ef_construction: int = 200,
         ef: int = 50,
     ) -> None:
+        if k < 1:
+            raise ValueError(f"k must be positive, got {k}")
         self.core = ColorHistogramRetrievalCore(
             embedding_adapter,
             encode_use_case,
@@ -55,6 +57,6 @@ class ColorHistogramClassifier(Classifier):
 
     def _majority_vote(self, labels: List[int]) -> int:
         if not labels:
-            return 0
+            raise ValueError("cannot take a majority vote over no neighbours")
         counter = Counter(labels)
         return counter.most_common(1)[0][0]

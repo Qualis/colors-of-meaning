@@ -1,13 +1,14 @@
 import numpy as np
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
+from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import SentenceEmbeddingAdapter
 from colors_of_meaning.infrastructure.evaluation.embedding_retriever import EmbeddingRetriever
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 
 
 def _adapter() -> Mock:
-    adapter = Mock()
+    adapter = create_autospec(SentenceEmbeddingAdapter, instance=True)
     adapter.encode_batch.return_value = [
         [0.1, 0.2, 0.3, 0.4],
         [0.5, 0.6, 0.7, 0.8],
@@ -108,16 +109,9 @@ class TestEmbeddingRetriever:
         with pytest.raises(RuntimeError, match="must be fitted before search"):
             retriever.search(_query(), k=3)
 
-    @patch("hnswlib.Index")
-    def test_should_filter_negative_indices_from_results(self, mock_index_class: Mock) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_index.knn_query.return_value = (np.array([[0, -1, 2]]), np.array([[0.1, 0.2, 0.3]]))
+    def test_should_reject_fitting_when_there_are_no_training_samples(self) -> None:
         adapter = _adapter()
-        retriever = EmbeddingRetriever(adapter)
-        retriever.fit(_train_samples())
-        adapter.encode_batch.return_value = [[0.1, 0.2, 0.3, 0.4]]
+        adapter.encode_batch.return_value = np.empty((0, 4), dtype=np.float32)
 
-        results = retriever.search(_query(), k=3)
-
-        assert [sample.text for sample, _ in results] == ["alpha", "gamma"]
+        with pytest.raises(ValueError, match="Embedding retrieval needs at least one training sample"):
+            EmbeddingRetriever(adapter).fit([])

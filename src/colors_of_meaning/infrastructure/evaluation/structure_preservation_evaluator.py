@@ -17,6 +17,10 @@ FloatArray = npt.NDArray[np.float64]
 PairwiseVectors = Tuple[FloatArray, FloatArray]
 
 
+def _is_constant(values: FloatArray) -> bool:
+    return bool(np.all(values == values[0]))
+
+
 class SpearmanStructurePreservationEvaluator(StructurePreservationEvaluator):
     def __init__(self, max_pairs: Optional[int] = None, seed: int = 42) -> None:
         self._max_pairs = max_pairs
@@ -27,7 +31,7 @@ class SpearmanStructurePreservationEvaluator(StructurePreservationEvaluator):
         similarities, distances = self._full_pairwise_vectors(embeddings, lab_colors)
         self._reject_insufficient_pairs(similarities)
         similarities, distances = self._subsample(similarities, distances)
-        correlation = float(spearmanr(similarities, distances).statistic)
+        correlation = self._rank_correlation(similarities, distances)
         self._log_evaluation(correlation, similarities.size)
         return correlation
 
@@ -63,6 +67,12 @@ class SpearmanStructurePreservationEvaluator(StructurePreservationEvaluator):
             np.asarray(similarities[selection], dtype=np.float64),
             np.asarray(distances[selection], dtype=np.float64),
         )
+
+    @staticmethod
+    def _rank_correlation(similarities: FloatArray, distances: FloatArray) -> float:
+        if _is_constant(similarities) or _is_constant(distances):
+            return float("nan")
+        return float(spearmanr(similarities, distances).statistic)
 
     @staticmethod
     def _reject_mismatched_lengths(embeddings: npt.NDArray, lab_colors: List[LabColor]) -> None:

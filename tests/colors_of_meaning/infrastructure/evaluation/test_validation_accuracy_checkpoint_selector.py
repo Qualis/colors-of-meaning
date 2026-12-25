@@ -1,7 +1,7 @@
 from collections import Counter
 from pathlib import Path
 from typing import List
-from unittest.mock import Mock
+from unittest.mock import Mock, create_autospec
 
 import numpy as np
 import pytest
@@ -11,7 +11,7 @@ from colors_of_meaning.application.use_case.encode_document_use_case import Enco
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.lab_color import LabColor
-from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
+from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
     DocumentCorpusDatasetAdapter,
@@ -27,7 +27,7 @@ from colors_of_meaning.infrastructure.ml.supervised_pytorch_color_mapper import 
 )
 
 SELECTOR_MODULE = "colors_of_meaning.infrastructure.evaluation.validation_accuracy_checkpoint_selector"
-DOCUMENTS_DIR = Path("documents")
+DOCUMENTS_DIR = Path(__file__).resolve().parents[4] / "documents"
 TIED_TRAIN_DOCUMENTS = 64
 TIED_LEADING_LABELS = 5
 DIFFERENTIAL_CAP = 60
@@ -145,6 +145,13 @@ class TestValidationAccuracyCheckpointSelector:
         blocked_accuracy = _selector(blocked_mapper)(blocked_mapper)[1]
 
         assert blocked_accuracy == whole_accuracy
+
+    def test_should_refuse_to_select_when_the_mapper_recorded_no_checkpoint(self) -> None:
+        mapper = create_autospec(ColorMapper, instance=True)
+        mapper.epoch_checkpoints.return_value = []
+
+        with pytest.raises(ValueError, match="no checkpoint to select from"):
+            _selector(mapper)(mapper)
 
 
 def _real_split(split: str, limit: int) -> tuple:

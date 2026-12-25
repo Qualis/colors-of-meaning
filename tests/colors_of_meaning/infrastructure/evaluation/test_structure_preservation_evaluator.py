@@ -1,3 +1,5 @@
+import math
+import warnings
 from typing import List
 
 import numpy as np
@@ -92,3 +94,46 @@ def test_should_subsample_pairs_deterministically_when_capped() -> None:
     second = evaluator.evaluate(embeddings, lab_colors)
 
     assert first == second and -1.0 <= first <= 1.0
+
+
+def _evaluate_with_every_warning_as_an_error(embeddings: npt.NDArray, lab_colors: List[LabColor]) -> float:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        return SpearmanStructurePreservationEvaluator().evaluate(embeddings, lab_colors)
+
+
+def test_should_return_nan_without_a_warning_when_every_colour_is_the_same() -> None:
+    embeddings = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=np.float64)
+    lab_colors = [LabColor(l=50.0, a=0.0, b=0.0)] * 3
+
+    correlation = _evaluate_with_every_warning_as_an_error(embeddings, lab_colors)
+
+    assert math.isnan(correlation)
+
+
+def test_should_return_nan_without_a_warning_when_every_embedding_points_the_same_way() -> None:
+    embeddings = np.array([[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]], dtype=np.float64)
+    lab_colors = [LabColor(l=10.0, a=0.0, b=0.0), LabColor(l=20.0, a=0.0, b=0.0), LabColor(l=40.0, a=0.0, b=0.0)]
+
+    correlation = _evaluate_with_every_warning_as_an_error(embeddings, lab_colors)
+
+    assert math.isnan(correlation)
+
+
+def test_should_rank_the_distances_when_they_differ_only_in_the_sixth_significant_digit() -> None:
+    embeddings = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.2]], dtype=np.float64)
+    lab_colors = [LabColor(l=50.0, a=0.0, b=0.0), LabColor(l=60.0, a=0.0, b=0.0), LabColor(l=55.0, a=8.660264, b=0.0)]
+
+    correlation = _evaluate_with_every_warning_as_an_error(embeddings, lab_colors)
+
+    assert correlation == pytest.approx(1.0, abs=1e-12)
+
+
+def test_should_stay_perfectly_inverse_when_a_capped_subsample_is_drawn_from_an_inverse_ranking() -> None:
+    angles = np.array([0.0, 0.1, 0.3, 0.7, 1.5, 3.1])
+    embeddings = np.column_stack([np.cos(angles), np.sin(angles)])
+    lab_colors = [LabColor(l=10.0 + 25.0 * float(angle), a=0.0, b=0.0) for angle in angles]
+
+    correlation = SpearmanStructurePreservationEvaluator(max_pairs=10, seed=3).evaluate(embeddings, lab_colors)
+
+    assert correlation == pytest.approx(-1.0, abs=1e-12)
