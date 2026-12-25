@@ -13,6 +13,9 @@ from colors_of_meaning.domain.model.rate_distortion_point import RateDistortionP
 from colors_of_meaning.shared.lab_utils import delta_e, rgb_to_lab
 
 MAXIMUM_PALETTE_SIZE = 12
+MINIMUM_PALETTE_WEIGHT = 1.0e-6
+MAXIMUM_PALETTE_WEIGHT = 1.0e6
+MAXIMUM_COLOR_LIST_LENGTH = 32
 MAXIMUM_SEQUENCE_LENGTH = 200
 MAXIMUM_SEQUENCE_BINS = 64
 MINIMUM_PALETTE_SEPARATION = 2.0
@@ -38,6 +41,13 @@ rate_distortion_points = st.builds(
 rate_distortion_point_lists = st.lists(rate_distortion_points, max_size=MAXIMUM_FRONTIER_SIZE)
 bin_masses = st.floats(min_value=0.0, max_value=1.0, allow_subnormal=False)
 palettes = st.lists(lab_colors, min_size=1, max_size=MAXIMUM_PALETTE_SIZE)
+palette_weights = st.floats(
+    min_value=MINIMUM_PALETTE_WEIGHT,
+    max_value=MAXIMUM_PALETTE_WEIGHT,
+    allow_subnormal=False,
+)
+weighted_palettes = st.lists(st.tuples(lab_colors, palette_weights), min_size=1, max_size=MAXIMUM_PALETTE_SIZE)
+lab_color_lists = st.lists(lab_colors, min_size=1, max_size=MAXIMUM_COLOR_LIST_LENGTH)
 embedding_values = st.floats(
     min_value=-EMBEDDING_MAGNITUDE,
     max_value=EMBEDDING_MAGNITUDE,

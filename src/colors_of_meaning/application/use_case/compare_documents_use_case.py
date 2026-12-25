@@ -33,15 +33,12 @@ class CompareDocumentsUseCase:
         corpus_docs: List[ColoredDocument],
         k: int = 5,
     ) -> List[Tuple[str, float]]:
-        distances = []
+        if k < 1:
+            raise ValueError(f"k must be at least 1, got {k}")
 
-        for doc in corpus_docs:
-            if doc.document_id == query_doc.document_id:
-                continue
-
-            distance = self.execute(query_doc, doc)
-            doc_id = doc.document_id or "unknown"
-            distances.append((doc_id, distance))
+        distances = [
+            (doc.document_id or "unknown", self.execute(query_doc, doc)) for doc in corpus_docs if doc is not query_doc
+        ]
 
         distances.sort(key=lambda x: x[1])
         return distances[:k]

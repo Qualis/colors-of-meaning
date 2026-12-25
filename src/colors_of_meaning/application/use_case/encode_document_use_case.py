@@ -10,6 +10,9 @@ class EncodeDocumentUseCase:
         self.quantized_mapper = quantized_mapper
 
     def execute(self, sentence_embeddings: npt.NDArray, document_id: str) -> ColoredDocument:
+        if len(sentence_embeddings) == 0:
+            raise ValueError(f"document {document_id!r} has no sentences")
+
         color_bins = self.quantized_mapper.embed_batch_to_bins(sentence_embeddings)
 
         return ColoredDocument.from_color_sequence(

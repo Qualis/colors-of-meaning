@@ -1,14 +1,28 @@
 import logging
+import math
+import sys
 from typing import List
 
 import numpy as np
 import pytest
+from hypothesis import example, given
 
 from colors_of_meaning.application.use_case.compress_document_use_case import (
     CompressDocumentUseCase,
 )
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.lab_color import LabColor
+from tests.colors_of_meaning.property_strategies import MAXIMUM_COLOR_LIST_LENGTH, codebooks, lab_color_lists
+
+UNIT_ROUNDOFF = sys.float_info.epsilon / 2
+LAB_BOX_DIAGONAL = math.dist((0.0, -128.0, -128.0), (100.0, 127.0, 127.0))
+ROUNDINGS_PER_NEAREST_DISTANCE = 16
+MEAN_DISTORTION_TOLERANCE = (
+    (MAXIMUM_COLOR_LIST_LENGTH + ROUNDINGS_PER_NEAREST_DISTANCE) * UNIT_ROUNDOFF * LAB_BOX_DIAGONAL
+)
+GREY_AND_RED_PALETTE = ColorCodebook(
+    colors=[LabColor(l=50.0, a=0.0, b=0.0), LabColor(l=50.0, a=40.0, b=0.0)], num_bins=2
+)
 
 
 def _sample_lab_colors(count: int, seed: int = 0) -> List[LabColor]:
@@ -25,6 +39,14 @@ def _sample_lab_colors(count: int, seed: int = 0) -> List[LabColor]:
 
 def _codebook_from_colors(colors: List[LabColor]) -> ColorCodebook:
     return ColorCodebook(colors=colors, num_bins=len(colors))
+
+
+def _brute_force_nearest_distance(codebook: ColorCodebook, color: LabColor) -> float:
+    return min(math.dist(color.to_tuple(), palette_color.to_tuple()) for palette_color in codebook.colors)
+
+
+def _mean_nearest_distance(codebook: ColorCodebook, colors: List[LabColor]) -> float:
+    return math.fsum(_brute_force_nearest_distance(codebook, color) for color in colors) / len(colors)
 
 
 class TestCompressDocumentUseCase:
@@ -67,6 +89,23 @@ class TestCompressDocumentUseCase:
 
         assert result.compressed_size_bits == 10 * 12
 
+    def test_should_report_the_mean_colour_difference_to_the_nearest_palette_colour_when_colours_are_off_grid(
+        self,
+    ) -> None:
+        off_grid = [LabColor(l=53.0, a=4.0, b=12.0), LabColor(l=50.0, a=43.0, b=4.0)]
+
+        result = CompressDocumentUseCase(GREY_AND_RED_PALETTE).execute(off_grid)
+
+        assert result.reconstruction_error == 9.0
+
+    def test_should_round_the_code_width_up_when_the_palette_size_is_not_a_power_of_two(self) -> None:
+        colors = _sample_lab_colors(count=10, seed=8)
+        use_case = CompressDocumentUseCase(ColorCodebook.create_uniform_grid(bins_per_dimension=10))
+
+        result = use_case.execute(colors)
+
+        assert result.compressed_size_bits == 100
+
     def test_should_disclose_shared_palette_overhead_bits(self) -> None:
         use_case = CompressDocumentUseCase(ColorCodebook.create_uniform_grid(bins_per_dimension=16))
 
@@ -94,3 +133,27 @@ class TestCompressDocumentUseCase:
             use_case.execute(colors)
 
         assert len(caplog.records) == 1
+
+
+class TestCompressDocumentProperties:
+    @given(codebooks, lab_color_lists)
+    @example(GREY_AND_RED_PALETTE, [LabColor(l=0.0, a=-128.0, b=-128.0)])
+    @example(_codebook_from_colors([LabColor(l=0.0, a=0.0, b=0.0)] * 3), [LabColor(l=100.0, a=127.0, b=127.0)])
+    def test_should_spend_the_rounded_up_code_width_on_every_colour_when_any_colours_are_compressed(
+        self, codebook: ColorCodebook, colors: List[LabColor]
+    ) -> None:
+        code_width = (codebook.num_bins - 1).bit_length()
+
+        assert CompressDocumentUseCase(codebook).execute(colors).compressed_size_bits == len(colors) * code_width
+
+    @given(codebooks, lab_color_lists)
+    @example(GREY_AND_RED_PALETTE, [LabColor(l=53.0, a=4.0, b=12.0), LabColor(l=50.0, a=43.0, b=4.0)])
+    @example(GREY_AND_RED_PALETTE, [LabColor(l=50.0, a=20.0, b=0.0)])
+    def test_should_report_the_mean_distance_to_the_brute_force_nearest_colour_when_any_colours_are_compressed(
+        self, codebook: ColorCodebook, colors: List[LabColor]
+    ) -> None:
+        expected = _mean_nearest_distance(codebook, colors)
+
+        result = CompressDocumentUseCase(codebook).execute(colors)
+
+        assert result.reconstruction_error == pytest.approx(expected, rel=0.0, abs=MEAN_DISTORTION_TOLERANCE)

@@ -1,4 +1,4 @@
-from unittest.mock import Mock
+from unittest.mock import Mock, create_autospec
 
 import numpy as np
 
@@ -6,15 +6,15 @@ from colors_of_meaning.application.use_case.rate_distortion_sweep_use_case impor
     RateDistortionSweepUseCase,
 )
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
-from colors_of_meaning.domain.service.compression_baseline import CompressedResult
+from colors_of_meaning.domain.service.compression_baseline import CompressedResult, CompressionBaseline
 
 
 def _embeddings(num_sentences: int = 10) -> np.ndarray:
-    return np.random.randn(num_sentences, 8).astype(np.float32)
+    return np.random.default_rng(0).standard_normal((num_sentences, 8)).astype(np.float32)
 
 
-def _baseline(compressed_size_bits: int, reconstruction_error: float) -> Mock:
-    baseline = Mock()
+def _baseline(compressed_size_bits: int, reconstruction_error: float) -> CompressionBaseline:
+    baseline = create_autospec(CompressionBaseline, instance=True)
     baseline.compress.return_value = CompressedResult(
         compressed_size_bits=compressed_size_bits,
         original_size_bits=1000,
@@ -43,6 +43,14 @@ class TestRateDistortionSweepUseCase:
         frontier = use_case.execute(_embeddings(10), budgets=[2], methods=["color_vq"])
 
         assert frontier.points[0].bits_per_token == 12.0
+
+    def test_should_keep_the_fraction_of_a_bit_when_bits_do_not_divide_evenly_over_sentences(self) -> None:
+        factory = Mock(return_value=_baseline(25, 3.5))
+        use_case = RateDistortionSweepUseCase(baseline_factory=factory)
+
+        frontier = use_case.execute(_embeddings(2), budgets=[2], methods=["gzip"])
+
+        assert frontier.points[0].bits_per_token == 12.5
 
     def test_should_carry_reconstruction_error_into_point(self) -> None:
         factory = Mock(return_value=_baseline(120, 3.5))

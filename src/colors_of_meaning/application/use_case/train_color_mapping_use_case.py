@@ -1,5 +1,6 @@
 import logging
-from typing import Any, Callable, Optional, Tuple
+import math
+from typing import Any, Callable, List, Optional, Tuple
 
 import numpy.typing as npt
 
@@ -66,11 +67,13 @@ class TrainColorMappingUseCase:
 
     def _select_best_checkpoint(self, evaluation_embeddings: npt.NDArray) -> Tuple[Any, float]:
         checkpoints = self.color_mapper.epoch_checkpoints()
+        if not checkpoints:
+            raise ValueError("Training recorded no checkpoint to score")
         scored = [
             (checkpoint, self._score_checkpoint(checkpoint, evaluation_embeddings, epoch))
             for epoch, checkpoint in enumerate(checkpoints)
         ]
-        best_checkpoint, best_correlation = min(scored, key=lambda candidate: candidate[1])
+        best_checkpoint, best_correlation = min(_finitely_scored(scored), key=lambda candidate: candidate[1])
         self._log_selection(best_correlation, len(checkpoints))
         return best_checkpoint, best_correlation
 
@@ -113,3 +116,10 @@ class TrainColorMappingUseCase:
                 "candidate_count": candidate_count,
             },
         )
+
+
+def _finitely_scored(scored: List[Tuple[Any, float]]) -> List[Tuple[Any, float]]:
+    finite = [candidate for candidate in scored if math.isfinite(candidate[1])]
+    if not finite:
+        raise ValueError(f"none of the {len(scored)} checkpoint scores is finite: {[score for _, score in scored]}")
+    return finite
