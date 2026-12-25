@@ -148,7 +148,7 @@ def create_query_controller(
 
 - Tests mirror the source tree exactly.
 - One logical assertion per test; related assertions on the same ML result are acceptable.
-- Names follow `test_should_<behaviour>_when_<condition>`.
+- Names start with `test_should_<behaviour>`, adding `_when_<condition>` where a condition distinguishes the case.
 - `assertpy`'s `assert_that` for entity and DTO tests; plain `assert` and `pytest.raises` are
   acceptable for ML and domain-specific tests.
 - Dependencies are mocked with `unittest.mock`; no network calls, no dataset downloads.

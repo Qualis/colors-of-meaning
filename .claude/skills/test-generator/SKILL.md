@@ -10,7 +10,7 @@ version: 1.0.0
 
 This skill generates tests following the project's mandatory testing standards:
 - **One assertion per test** (critical rule - violations will break the build)
-- **Descriptive test names** using `test_should_[expected]_when_[condition]` pattern
+- **Descriptive test names** that start with `test_should_`, adding `_when_[condition]` where a condition distinguishes the case
 - **Arrange-Act-Assert (AAA) structure** for clarity
 - **Proper mocking** to isolate behavior under test
 - **100% coverage** requirement
@@ -25,7 +25,7 @@ Use this skill when:
 
 ## Critical Rule: ONE ASSERTION PER TEST
 
-Each test function MUST contain exactly ONE assertion. If you need multiple assertions, create separate test functions.
+Each test function MUST contain one logical assertion. If you need unrelated assertions, create separate test functions. Write related checks on one result as one comparison, such as `assert neighbors == [("doc2", 0.1), ("doc3", 0.3)]`; for ML and numerical tests, two related checks on the same result (e.g., shape and value range) are acceptable. The gate fails any test with more than two checks (`test_should_keep_every_test_within_two_checks_when_counting_assertions`, counting each `assert`, `assert_that` chain, `assert_*` call (mock or `np.testing`) and `pytest.raises` once) and any assertion outside a test function (`test_should_assert_only_inside_test_functions_when_scanning_test_modules`), both in `tests/colors_of_meaning/test_architecture.py`.
 
 ### Wrong (Multiple Assertions)
 ```python
@@ -48,9 +48,10 @@ def test_should_set_user_email_when_user_is_created(self):
 
 ## Test Naming Convention
 
-Test names must be descriptive sentences following this pattern:
+Test names must start with `test_should_` and read as descriptive sentences, adding `_when_[condition]` where a condition distinguishes the case:
 
 ```
+test_should_[expected_behavior]
 test_should_[expected_behavior]_when_[condition]
 ```
 
@@ -60,11 +61,12 @@ test_should_[expected_behavior]_when_[condition]
 - `test_should_raise_validation_error_when_email_is_invalid()`
 - `test_should_call_repository_read_method_when_use_case_executes()`
 - `test_should_increment_counter_when_event_is_processed()`
+- `test_should_average_accuracy_across_seeds()` (no condition distinguishes the case)
 
 ### Naming Tips
-- Start with `test_should_`
+- Start with `test_should_`; the gate test `test_should_start_every_test_name_with_test_should_when_scanning_test_modules` fails any other name
 - Describe the expected outcome (what should happen)
-- End with `_when_` followed by the condition or trigger
+- Add `_when_` followed by the condition or trigger where a condition distinguishes the case
 - Be specific and descriptive
 - Use full words, not abbreviations
 
@@ -477,8 +479,8 @@ assert_that(str(excinfo.value)).contains("expected message")
 # Run all tests with coverage
 tox
 
-# Run specific tests during TDD iteration
-tox -- tests/specific_test.py
+# Run specific tests during TDD iteration (the coverage floor is off; plain tox is the completion gate)
+tox -- tests/path/test_x.py --cov-fail-under=0
 
 # View coverage report
 coverage report
@@ -488,8 +490,8 @@ coverage report
 
 Before completing test generation, verify:
 
-- [ ] Each test has exactly ONE assertion
-- [ ] Test names follow `test_should_X_when_Y` pattern
+- [ ] Each test has one logical assertion: at most two checks, related checks on one result written as one comparison, and no assertion outside the test function
+- [ ] Test names start with `test_should_`, adding `_when_Y` where a condition distinguishes the case
 - [ ] Tests use Arrange-Act-Assert structure
 - [ ] Appropriate use of mocks for dependencies
 - [ ] Tests are isolated and independent
@@ -500,8 +502,8 @@ Before completing test generation, verify:
 ## Common Mistakes to Avoid
 
 1. **Multiple assertions** - Split into separate tests
-2. **Using bare assert statements** - ALWAYS use `assert_that` from assertpy
-3. **Vague test names** - Use descriptive names with should/when
+2. **Using bare assert statements in base entity tests** - Use `assert_that` from assertpy there; plain `assert` and `pytest.raises` are acceptable for ML and domain-specific tests
+3. **Vague test names** - Use descriptive names that start with `test_should_`, with `_when_` where a condition distinguishes the case
 4. **Testing implementation details** - Test behavior, not internals
 5. **Not using mocks** - Mock external dependencies
 6. **Shared state between tests** - Each test should be independent

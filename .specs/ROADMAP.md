@@ -68,6 +68,21 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > an autospecced `Messages`. The service image is built natively for amd64 and arm64 and published
 > as a multi-arch manifest list from `main`.
 >
+> `047` gives the tests oracles that can fail. Colour conversion, ΔE, Jensen-Shannon and EMD are
+> pinned to reference values computed outside the code; Hypothesis property tests, under one
+> derandomised profile, state the invariants; and un-mocked tests run real hnswlib, matplotlib,
+> torch training and the palette-query API. The faults those tests exposed are fixed, among them
+> HNSW failing when k exceeds the training rows, a t-SNE segfault, NaN colours and checkpoints
+> accepted silently, `epochs=0`, and a 500 for non-finite palette input, which now gets 422. Each
+> of the 45 hand-written mutations that survived the suite at `main` now fails a test, or, for the
+> one in dead code, is gone with that code. Gate tests fail a name without `test_should_`, a test
+> with more than two checks, an assertion in a helper, a test whose only check is an
+> argument-less mock call, and any use of numpy's global RNG outside the determinism tests; the
+> import-cycle and layer guards can now fail, and no test reaches the network. An opt-in
+> `tox -e mutation` (mutmut) measures the numeric core: 84.4% of mutants detected at `main`, 96.9%
+> after (the one segfaulting mutant counted as detected in both), with every survivor classified. CLAUDE.md states the naming, ceiling, placement and
+> bare-call rules the gate enforces and a focused `tox` command that can pass.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 
@@ -78,7 +93,7 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 A task is complete only when:
 
 - [ ] `tox` is green — all gates pass (ruff check, ruff format, bandit, semgrep, xenon, radon, mypy, pip-audit).
-- [ ] Coverage remains **100%**; new tests are meaningful, **one logical assertion each**, named `test_should_..._when_...`.
+- [ ] Coverage remains **100%**; new tests are meaningful, **one logical assertion each**, named `test_should_...`, adding `_when_...` where a condition distinguishes the case.
 - [ ] **No comments**; code is self-documenting.
 - [ ] Layer boundaries respected — domain stays pure (no `sklearn`/`torch`/`ot` imports in `domain/`); new adapters live in `infrastructure/` behind a `domain/service` port and are wired with Lagom.
 - [ ] Any new endpoint returns a **Pydantic DTO**, never a dict.

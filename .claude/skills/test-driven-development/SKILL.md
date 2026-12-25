@@ -115,7 +115,7 @@ Vague name, tests mock not code
 **MANDATORY. Never skip.**
 
 ```bash
-npm test path/to/test.test.ts
+tox -- tests/path/test_x.py --cov-fail-under=0
 ```
 
 Confirm:
@@ -170,7 +170,7 @@ Don't add features, refactor other code, or "improve" beyond the test.
 **MANDATORY.**
 
 ```bash
-npm test path/to/test.test.ts
+tox -- tests/path/test_x.py --cov-fail-under=0
 ```
 
 Confirm:

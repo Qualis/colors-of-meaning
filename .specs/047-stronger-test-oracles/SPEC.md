@@ -845,20 +845,492 @@ the two-check ceiling (Decision 9) and rescaling overflowing weights (Decision 7
 
 ## Verification of the implementation
 
-To be filled in during implementation, on the development VM with the CI toolchain (tox 4.71.1,
-tox-uv 1.40.1, uv 0.14.0), recording:
+The implementation was verified on the development VM (aarch64, 8 CPUs) on 2026-12-24 and
+2026-12-25, with the tox environment from `uv.lock` and the CI toolchain (tox 4.71.1, tox-uv
+1.40.1, uv 0.14.0). Commit 2 was written by hand. Commits 3-11 were built in three parallel lanes
+from commit 2 (3, 4 and 9; 5-8; 10 and 11). One agent implemented each commit test first. A second
+reviewed it adversarially, re-running every oracle against the parent or under its mutation in a
+private copy. A third applied the confirmed findings. The commits were then stacked in plan order
+with `git apply --3way`. Two files needed a hand merge: the `lab_utils` import of
+`property_strategies.py` (commit 8), and the import blocks and appended classes of
+`test_pipeline_integration.py` (commit 9). Commits 12 and 13 were built the same way on the stack.
 
-- the gate at every commit, in a clean worktree without `artifacts/` and `documents/`, as in CI;
-- each of the 45 mutations in [Evidence](#evidence-the-45-surviving-mutations), applied alone,
-  failing at least one test;
-- `tox -e mutation`: the score at HEAD (1,200 of 1,421, 84.4%) and after, by module, with every
-  remaining survivor classified;
-- each architecture guard failing on its injected violation;
-- each gate test failing on a planted violation, and the naming gate's companion failing on an
-  empty scan;
-- the network guard failing a test that opens a non-loopback socket;
-- coverage at 100% with `-m "not hypothesis"`;
-- the Hypothesis header naming the profile, in tox and in the builder image;
-- the wall time of the suite and of the property tests against `main`;
-- `bin/generate` reproducing `reports/` without change, apart from the known matplotlib version
-  stamp and the timing column.
+- **Gate after every commit.** Each commit, and `main` for comparison, was checked out into a
+  clean worktree without `artifacts/` and `documents/`, as in CI, and passed the full `tox` gate
+  with every static gate green and coverage at 100.00%, 4 skipped each:
+
+  | Commit | Passed | | Commit | Passed |
+  |---|---|---|---|---|
+  | `main` | 2,571 | | 8 | 2,784 |
+  | 1 | 2,571 | | 9 | 2,974 |
+  | 2 | 2,580 | | 10 | 2,996 |
+  | 3 | 2,625 | | 11 | 3,026 |
+  | 4 | 2,661 | | 12 | 3,034 |
+  | 5 | 2,687 | | 13 | 3,082 |
+  | 6 | 2,717 | | 14 | 3,082 |
+  | 7 | 2,750 | | | |
+
+  These are the commits as they stand, gated again after the whole-branch review's fixes went
+  into commits 2, 6, 7, 8 and 10 (the Review bullet below).
+- **Coverage without the properties.** On the final code, in a copy without `artifacts/` and
+  `documents/`, `-m "not hypothesis" --random-order` with branch coverage gives 3,047 passed,
+  4 skipped and 35 deselected, at 100.00% (8,230 statements, 1,260 branches). `-m ""` gives 3,082
+  passed and 4 skipped. Earlier, commit 12 in a CI-like copy (2,996 passed, 4 skipped) and the
+  stacked commit 11 with the local corpus present (2,992 passed; 3,026 with the properties) also
+  reached 100% without the properties. Both runs predate the dead-store deletion commit 5 gained
+  while stacking, and commit 11's also predates commit 5's `threadpoolctl` declaration.
+- **The 45 surviving mutations.** At `main` each survived the whole suite
+  ([Evidence](#evidence-the-45-surviving-mutations)). On the final code each fails at least one
+  test. Row 15 is killed by deletion: `compute_autocorrelation` and `compute_variance` are gone from
+  `src` and `tests`. The other 44 rows make 55 mutants, counting the separate parts of rows 10, 17
+  and 22 and row 10's three other single bounds. Each was applied alone, by exact-text
+  replacement, to one of four private copies of every tracked file. The unmutated copies passed
+  3,078 with 4 skipped; these runs came before the branch review below, whose test changes touch
+  none of the tests recorded as killing a row. Each mutant ran the whole suite with `-m ""` and `-W error`, without `-x`
+  and with bytecode writing off. Every copy matched the worktree's `src` before and after every
+  mutant. Failing tests per row:
+  - 1: 14; 2: 7; 3: 9; 4: 10; 5: 5; 6: 2; 7: 4; 8: 6; 9: 7.
+  - 10: 3. Dropping its three bounds one at a time fails 1 test each; dropping L ≤ 100, a ≤ 127
+    or b ≥ −128 instead fails 2 each.
+  - 11: 5; 12: 3; 13: 1; 14: 1; 16: 5.
+  - 17: 16. The weights alone fail 14 and the bins alone 11.
+  - 18: 5; 19: 3; 20: 2; 21: 1.
+  - 22: 4, and 4 each for the a/b swap, the weight and the k alone.
+  - 23: 1; 24: 6; 25: 2; 26-28: 1 each; 29: 2; 30: 2; 31: 3; 32: 3; 33-38: 1 each; 39: 2;
+    40: 2; 41-45: 1 each.
+
+  Three rows were adapted to code changed since 9d5f9c9. Row 17's weights part replaces
+  `weight / weight_scale` with `1.0`, because the overflow rescale was added. Row 24's pair half
+  doubles the non-NaN branch of `return 0.0 if math.isnan(distance) else distance`. Row 30 becomes
+  `neighbor_indices[:1]`, because the `idx >= 0` filter is gone. Every other row's edit is the
+  9d5f9c9 text; only line numbers moved. Row 38 is the only row whose sole killer is a property
+  test (P12's column duplication), which runs derandomised and catches the fault on any
+  non-trivial draw. Rows 30-33 each fail an un-mocked real-hnswlib test, and row 22 fails the
+  un-mocked palette-query tests as well as the controller's call check.
+- **`tox -e mutation`.** mutmut 3.10.0. Commit 12's run and the final column's full run used the
+  committed `[tool.mutmut]`, 3 children, `OMP_NUM_THREADS=1` and `ulimit -c 0`; the final
+  column's two incremental passes used 4 children. The `main` column is the trial's run
+  ([Evidence](#evidence-mutmut-at-head)), on 3 children with core dumps on and no thread setting,
+  under a configuration without the two architecture `--ignore` entries. Each cell is mutants /
+  killed / survived, then the score, killed ÷ mutants:
+
+  | Module | `main` (9d5f9c9) | Commit 12 | Final |
+  |---|---|---|---|
+  | `shared/lab_utils` | 332 / 262 / 70, 78.9% | 301 / 293 / 8, 97.3% | 301 / 300 / 1, 99.7% |
+  | `domain/model/lab_color` | 73 / 66 / 7, 90.4% | 73 / 73 / 0, 100% | 73 / 73 / 0, 100% |
+  | `domain/model/color_codebook` | 106 / 97 / 9, 91.5% | 106 / 97 / 9, 91.5% | 106 / 101 / 5, 95.3% |
+  | `domain/model/colored_document` | 83 / 60 / 23, 72.3% | 56 / 48 / 8, 85.7% | 56 / 53 / 3, 94.6% |
+  | `domain/service/data_payload` | 96 / 93 / 3, 96.9% | 96 / 93 / 3, 96.9% | 96 / 96 / 0, 100% |
+  | `domain/service/cell_geometry` | 63 / 53 / 10, 84.1% | 63 / 53 / 10, 84.1% | 63 / 62 / 1, 98.4% |
+  | `infrastructure/ml/wasserstein_distance_calculator` | 83 / 70 / 13, 84.3% | 83 / 73 / 9 + 1 segfault, 88.0% | 83 / 79 / 3 + 1 segfault, 95.2% |
+  | `infrastructure/ml/jensen_shannon_distance_calculator` | 229 / 199 / 30, 86.9% | 235 / 209 / 26, 88.9% | 235 / 216 / 19, 91.9% |
+  | `infrastructure/ml/cosine_histogram_distance_calculator` | 18 / 15 / 3, 83.3% | 18 / 15 / 3, 83.3% | 18 / 18 / 0, 100% |
+  | `infrastructure/ml/pq_compression_baseline` | 117 / 98 / 19, 83.8% | 117 / 108 / 9, 92.3% | 117 / 113 / 4, 96.6% |
+  | `infrastructure/ml/color_vq_compression_baseline` | 8 / 7 / 1, 87.5% | 8 / 7 / 1, 87.5% | 7 / 7 / 0, 100% |
+  | `infrastructure/evaluation/sklearn_metrics_calculator` | 145 / 122 / 23, 84.1% | 145 / 126 / 19, 86.9% | 145 / 142 / 3, 97.9% |
+  | `application/use_case/query_by_palette_use_case` | 37 / 28 / 9, 75.7% | 65 / 59 / 6, 90.8% | 65 / 61 / 4, 93.8% |
+  | `application/use_case/compress_document_use_case` | 31 / 30 / 1, 96.8% | 31 / 31 / 0, 100% | 31 / 31 / 0, 100% |
+  | **Total** | **1,421 / 1,200 / 221, 84.4%** | **1,397 / 1,285 / 111 + 1 segfault, 92.0%** | **1,396 / 1,352 / 43 + 1 segfault, 96.8%** |
+
+  - **The segfault.** `_used_colours_and_mass` mutant 2 (`np.flatnonzero(None)`) crashes inside
+    POT. mutmut 3.10 reports it as `segfault`, apart from `killed`. The `main` column, from the
+    trial, counted it as killed. Counted as detected, commit 12 scores 92.1% and the final code
+    96.9%. There were no timeouts and no suspicious or untested mutants.
+  - **Mutant counts follow `src`.** The dead code went (lab_utils 332 → 301, colored_document
+    83 → 56). The Jensen-Shannon NaN fix added mutants (229 → 235). The finite-weight check and the
+    overflow rescale took query_by_palette from 37 to 65, so its scores are not like for like.
+    Commit 5 deleted colour-VQ's unread `self.codebook` store (8 → 7).
+  - **How each column was measured.** Commit 12's column is the first full `tox -e mutation` run
+    (429 s; an unchanged re-run takes 37 s). It ran before commit 5 gained the store's deletion
+    while stacking, so its colour-VQ row and totals include the store. Commit 13 changes no
+    colour-VQ test, so on commit 12 as committed that row would read 7 / 7 / 0. The final column
+    is a full run after the kills (387 s), then two incremental `mutmut run` passes after the
+    review fixes (776 and 318 mutants re-tested), then a run of the colour-VQ module alone on the
+    final tree (7 mutants, 7 killed). It is not one uninterrupted run. The PQ mutant whose fate
+    depended on the unseeded draw (`_holdout_squared_error` 31) is killed.
+  - **Every survivor is classified.** Leaving the 43 survivors out, 1,353 of 1,353 mutants are
+    detected (1,352 killed, plus the segfault), against 1,200 of 1,348 (89.0%) at `main`.
+    Equivalence is judged over the inputs the type annotations admit, which mypy strict checks
+    at every `src` caller: histograms are `NDArray[np.float64]` and Lab coordinates `float`.
+    - **Equivalent (40).**
+      - `lab_utils._lab_f_inv` 5 (`t > δ` → `>=`): at t = δ both branches give the same double,
+        0.008856451679035631.
+      - `ColorCodebook._nearest_palette_indices` 11 and 13 (argmin dtype): `argmin` returns
+        `intp`, which is int64 on every 64-bit target.
+      - `ColorCodebook.quantize_batch` 7 and 9 (query dtype): Python floats default to float64.
+        Only Decimal or long-double coordinates, outside the annotation, would differ.
+      - `ColorCodebook.quantize_batch` 11 (`reshape(-2, 3)`): numpy 2.4.6 treats any negative size
+        as the inferred dimension, without a warning.
+      - `ColoredDocument.from_color_sequence` 4 and 6 (`np.zeros` dtype): float64 is the default.
+      - `ColoredDocument.from_color_sequence` 13 (`+= 2.0`): doubling every count and the total is
+        exact, and the normalisation cancels it bit for bit.
+      - `cell_geometry._edges` 6 (one extra edge): the tilers never read it.
+      - Wasserstein `_used_colours_and_mass` 4 and `_ground_cost_between` 3 and 5 (dtype): the
+        values are float64 already.
+      - Jensen-Shannon, 15 dtype mutants: `_support_sizes` 2 and 4,
+        `_squared_distance_contribution` 25 and 27, `_add_reference_only_contribution` 18, 20 and
+        21, `_query_support_contribution` 12 and 14, `compute_distance_matrix` 5, 7, 17 and 19,
+        and `gather_smoothed` 3 and 5. Float64 in gives float64 out. A float32 histogram, which
+        `ColoredDocument` accepts at runtime outside its annotation, moves `gather_smoothed`'s
+        distances by at most 5.5 × 10⁻⁸.
+      - Jensen-Shannon `compute_distance_matrix` 25 and 27 (chunk step and stop): rows are
+        independent, so only time and memory change.
+      - Jensen-Shannon `_build_expander` 9 and 11 (shape dropped): every valid histogram has a
+        non-zero bin, so the inferred shape is the same.
+      - PQ `_fit_kmeans` 13 (`n_init=1` dropped): from scikit-learn 1.4, `"auto"` means 1 for
+        k-means++, and the centres are bit-identical.
+      - Metrics `_single_query_ndcg` 4 (relevance 2.0): NDCG is unchanged when every relevance
+        scales alike.
+      - Metrics `calculate_classification_metrics` 14 and 16 (`zero_division`): in scikit-learn
+        1.9.1, labels inferred from the data never give a zero denominator. This was checked
+        exhaustively for lengths 1-5 over 3 classes.
+      - Palette query `_accumulate_weights` 3 and 5 and `_palette_to_document` 31 and 33 (dtype):
+        `np.zeros` and `np.ones` default to float64.
+    - **Numerically negligible (3).** All three are PQ k-means tuning.
+      - `_fit_kmeans` 14 (the batch-size default of 1,024) and 20 (batch 257): identical up to
+        256 training rows, which covers every unit test and
+        `reports/documents_rate_distortion.md`. At the 800 rows of `reports/rate_distortion.md`,
+        14 changes the distortion by 3.5 × 10⁻⁴ to 6.6 × 10⁻³ relative and 20 by at most
+        1.5 × 10⁻³. The seed-to-seed spread there is 1.6 × 10⁻³ to 7.4 × 10⁻³.
+      - `_fit_kmeans` 15 (`n_init=2`): at most 5.8 × 10⁻³ relative at 160 rows and 1.7 × 10⁻³
+        at 800, inside the seed-to-seed spread of up to 2.4 × 10⁻².
+    - **Logging (0).**
+  - **The trial's classes were wrong in places** ([Evidence](#evidence-mutmut-at-head)):
+    - Six of the eight `lab_utils` boundary and clamp survivors it called equivalent are real.
+      The two sRGB segments differ by about 7 × 10⁻⁷ relative at the 0.04045 and 0.0031308
+      thresholds, which IEC 61966-2-1 makes inclusive. The a\*/b\* clamps are reachable with
+      channel values above 255, which `rgb_to_lab`'s signature accepts. All six are killed.
+    - `_lab_f`'s `>=` mutant differs by 1 ULP at the knot. A portable test kills it:
+      `_lab_f((6/29)**3) == 6/29` exactly, because the original takes the linear branch there. On
+      a platform whose `pow` returned exactly 6/29, the mutant would survive and the test would
+      still pass.
+    - `from_color_sequence`'s `-= 1.0` is not equivalent: empty bins become −0.0. It is killed.
+    - Dropping `method="sinkhorn_log"` is not negligible. At regularisation 0.1 the standard
+      kernel underflows, and the distance becomes 0.0 or an error. It is killed.
+    - Cosine's `hist * sum` is not negligible: it overflows once smoothing reaches about 10⁷⁷. It
+      is killed.
+    - The Jensen-Shannon background-term mutants are not negligible, because smoothing is a
+      constructor argument. At smoothing 0.5/16 they exceed the batch-against-pairs bound 98 to
+      228 times. They are killed.
+    - `zero_division` is equivalent in scikit-learn 1.9.1, not a real gap.
+    - The nine `zip(strict=True)` survivors are each killed by one mismatched-length test: six in
+      the metrics calculator, and three in Jensen-Shannon through its private
+      `_smoothed_support_values`.
+  - **The environment.** The stats, clean, forced-fail and mutant phases all ran. A planted
+    failing test stops the stats run with exit 1, before the clean run the PLAN names. A test that
+    fails only outside the stats run stops the clean run, also with exit 1. In `build/mutants`,
+    `test_architecture.py` fails both layer allowlists on the trampoline import, so its `--ignore`
+    is needed. `tox -l` lists only `default`. After a run, `git ls-files --others
+    --exclude-standard` is empty. ruff, ruff format and xenon pass with `build/mutants` present,
+    and a planted grade-B module there fails xenon without the new exclude and passes with it.
+- **Architecture guards.** The guard and gate injections ran in fresh private copies, 111 runs in
+  all. Unchanged, the two architecture files pass 54 tests (46 at `main`). Each violation below
+  fails its guard. The old rules passed the cycles, the first two infrastructure imports, fastapi
+  in `lab_color.py`, torch in a use case directly or through `shared`, argon2 in the root package
+  and the `visualize_lossless` case.
+  - **Cycles.** 2- and 3-module cycles, top-level or only in function bodies, in domain and in
+    infrastructure, each fail the cycle test. A self-import passes, because pytest-archon drops
+    self-imports, as the criterion says.
+  - **Infrastructure → interface.** These fail: `gzip_compression_baseline.py` importing
+    `interface.cli.entry_point`, an in-memory persistence function importing a DTO, and
+    `infrastructure/__init__.py` importing the interface package. A dataset module importing
+    `interface.cli.train`, which the removed half of the dataset rule guarded, fails three tests.
+  - **Domain allowlist.** These fail: fastapi in `lab_color.py`, matplotlib through a new domain
+    helper, fastapi through a shared helper, torch under `if TYPE_CHECKING`, and the bare
+    application package.
+  - **Application allowlist.** torch fails in `evaluate_use_case.py`, and when reached through a
+    domain or a shared module.
+  - **The four removed rules.** Each violation they guarded fails an allowlist when re-injected:
+    yaml in the grounding report, ot in the narrative arc, scipy in the interpretability
+    evaluator, and anthropic in domain and in application.
+  - **Parent packages.** pytest-archon's graph has no edge to the parent packages Python runs
+    implicitly, so torch imported by `colors_of_meaning/__init__.py` or `shared/__init__.py` at
+    first passed both allowlists. `_reachable` now adds each module's parent package, and both
+    injections fail. A permanent test over a synthetic import map fails if that modelling goes.
+  - **Argon2.** argon2 fails behind a shared helper, as a from-import in the interface, and in the
+    root `__init__.py`.
+  - **CLIs.** The rule finds the 23 CLIs by their `run_cli` guard. `visualize_lossless.py`
+    dropping its use case fails it; it is one of the 8 the old list missed. A planted CLI with a
+    `run_cli` guard and no use case fails 3 tests. Read transitively, the rule could not fail for
+    nine CLIs, `train` and `eval` among them, that reach a use case through infrastructure. It now
+    checks direct imports, and `train.py` with both use-case imports replaced fails it.
+- **Gate tests.** Each gate fails on its planted violations, and a clean planted module passes:
+  - **Naming.** A top-level `test_foo`, a `test_foo` method in a Test class, and
+    `async def test_foo`.
+  - **Placement.** `assert` in a module helper, `assert_that` in a Test-class helper, `assert True`
+    in a conftest fixture, a mock `assert_called_once_with` in a non-test helper module,
+    `np.testing.assert_allclose` in a helper, and an `assert_that` chain returned or assigned.
+  - **Ceiling.** Three checks mixing `assert`, `assert_that`, mock `assert_*` and a
+    `pytest.raises` block; three `raises` blocks; and two asserts with the call form
+    `pytest.raises(E, f)`, alone or assigned. Two checks pass, and an assertpy `.raises()` chain
+    counts once.
+  - **Bare calls.** A test whose only check is `assert_called_once()`, `assert m.called`,
+    `m.called is True`, `m.called == True` or `assert_that(m.called).is_true()`. `assert not
+    m.called` and a call checked with an argument pass.
+  - **Seeded randomness.** These fail: `np.random.rand`, `from numpy.random import normal`,
+    `standard_normal`, `sample`, `exponential`, `dirichlet`, `get_state` and `RandomState(0)`. So
+    do an aliased `numpy.random` module, `from numpy import random`, an unseeded `default_rng()`,
+    a draw in a conftest helper, and a draw in a `test_determinism.py` outside `shared/`. These
+    pass: `default_rng(0)`, `rng.normal`, `random.Random(0).shuffle` and a `Generator` annotation.
+  - **Companions.** Pointed at an empty directory, the five gates pass vacuously and both
+    companions fail. The naming scan no longer finds the naming gate itself, and the RNG scan
+    without its exemption no longer finds the determinism tests' two draws.
+  - **Detectors.** Blinding any detector, raising the ceiling to 3, loosening the prefix to
+    `test_`, or skipping Test classes or non-test modules each fails a permanent planted-suite
+    test.
+  - **The suite.** On the final code the scans read 191 files, 160 test modules and 2,722 test
+    functions, exactly pytest's collection (2,676 at commit 12). At commit 12 they agreed with the
+    rules checker used while rewriting: 0 problems, down from 201 at commit 2 (80 global draws, 44
+    over the ceiling, 40 bare calls, 31 hidden assertions, 6 names).
+- **Scan time.** From cold caches the five scans take 0.45 s without coverage and 0.90-0.94 s
+  under coverage. Inside the full `--cov --random-order` run, the seven gate and companion tests
+  take 1.13 s together. No test asserts the two-second budget. A 2.0 s assertion failed at 2.07 s
+  before parses and walks were cached. The existing uuid AST scan takes about three times as long
+  on `ubuntu-latest` as on the VM (0.63 s against 0.20 s), so PR CI may take about 3 s; that is
+  not measured.
+- **Network guard.** With `SCIKIT_LEARN_DATA` pointed at an empty directory, the three 20
+  Newsgroups tests failed before their patch, with `RuntimeError: tests must not reach the
+  network: (<address>, 443)`. With `fetch_20newsgroups` patched they pass. Six tests in
+  `test_suite_configuration.py` pin the guard: a public address, `connect_ex` to one and a host
+  name are refused, the refused socket is closed, and loopback and `localhost` connect.
+- **Hypothesis header.** In tox, from commit 2's gate on, the header reads
+  `hypothesis profile 'colors_of_meaning' -> database=None, deadline=None, print_blob=True,
+  derandomize=True, suppress_health_check=(HealthCheck.too_slow,)`. In the builder image, CI's `./bin/test` (ansible-lint, shellcheck, then `tox`) on the final tree printed the same header and passed, 3,082 passed and 4 skipped in 71.2 s. That run used the image already on the development VM's Docker daemon, the arm64 `colors-of-meaning-builder:latest` built on 2026-12-15, without pulling; CI's PR gate runs `tox` on amd64 `ubuntu-latest`.
+- **Wall time.** Measured on the quiet VM, with `bin/generate` paused, each in a clean worktree,
+  the pytest phase of `tox` took 34.0 s, 33.7 s and 34.3 s at `main` (three runs), 32.5 s at
+  commit 2, 50.3 s at commit 8 (before the whole-branch review's fixes) and 56.9 s on the final
+  code. The suite grows by about 23 s, inside the 30-second budget, and the whole gate from
+  75.9 s to 100.7 s. Without coverage, the 35 property tests take 9.9 s together and the other
+  tests 24.8 s. The slowest single test is the lossless codec's Unicode round-trip property
+  (2.6 s under load); the two `benchmark` timing tests, kept in the gate, take about 1.9 s each.
+- **Regeneration.** `./bin/generate` ran every stage but the opt-in book, in a worktree of commit 13 before the whole-branch review (whose only `src` change is a guard no `bin/generate` caller reaches), with the local `artifacts/` and `documents/` copied in, over about three and a half hours. Every committed report and figure came out byte-identical except the known churn: `reports/eval_results.md` differs only in its seconds column, and seven PNGs are pixel-identical but stamped matplotlib 3.11.2 instead of 3.11.1. One more line differs, and not because of this spec: `reports/documents_rate_distortion.md` records scikit-learn 1.9.1, the version `main`'s lock already pins, where the committed copy says 1.9.0. The git-ignored lossless pages of all 133 books, their gallery's pixels and the *A Christmas Carol* round trip also matched. Earlier, commit 8 re-rendered the three committed documents
+  figures (t-SNE, signatures and the A4 gallery) with the fixed renderer, and each was
+  pixel-identical to `reports/figures`.
+- **Tests that can fail.** Every new oracle failed at its parent, or under a mutation, before it
+  was relied on.
+  - **Commits 3-7.** Commit 3's reference values and properties kill rows 1-14 and 16 and planted
+    mutants, and its fault tests fail at the parent. Commit 4's 7 checkpoint tests, 9 palette
+    rows and the compare, encode and audit tests fail at the parent, and 18 extra mutants are
+    killed. Commit 5 kills rows 24-26 and 38-43 and 14 extra probes. Commit 6's 13 fault tests
+    fail at the parent, its oracles kill rows 27-37 and 44, and its weak-check rewrites kill 23
+    probe mutations. Commit 7's validation tests fail at the parent, and it kills row 23.
+  - **Commits 8-11.** Commit 8's 20 new checks fail at the parent, and all 35 of its hand
+    mutations are killed. 98 of commit 9's 144 non-finite rows and all 24 of its DTO cases fail
+    at the parent. Commit 10's oracles fail under all 56 CLI-source mutations, 46 of which the old
+    test files passed, and under all 25 second-round mutations and port probes. Commit 11's
+    oracles fail under 26 mutations, 18 of which the old checks passed.
+  - **Exhaustive checks.** P1 holds for all 16,777,216 sRGB colours. Over all 256 greys the
+    largest chroma is 1.795 × 10⁻⁵, and L\* rises strictly, by at least 0.274.
+  - **Regression rows.** The rows below are correct at `main` and kept beside a fault they
+    resemble. The criterion asks the PLAN to name each regression row; these are not in it, so
+    they are named here. Each was shown failing under a mutation instead, except P9's two
+    tolerance-edge palettes, which fail under a tighter tolerance (errors of 2.97 × 10⁻⁹ and
+    3.81 × 10⁻⁶).
+    - Commit 4: the bit-for-bit property for finite weights that do not overflow, the zero and
+      negative uniform-fallback rows, and the skip-the-query row.
+    - Commit 5: P10's zero for an equal copy, the scipy bit-equality property, and P9's two
+      tolerance-edge palettes.
+    - Commit 6: the tie rule, under which a tied vote goes to the label met first.
+    - Commit 8: the 12-class t-SNE, t-SNE on histograms 10⁻⁶ apart, a valid signature PNG, P14,
+      the 600 kB book, and the trailing page-white limitation. The book is the only test that
+      catches a 16-bit payload length field.
+    - Commit 9: the 46 quoted-value rows, the 2 overflow rows and the 6 default-handler rows.
+    - Commit 10: the oracles for the 10 CLI mutations the old test files already caught.
+    - Commit 13: macro F1 is exactly 0 when no prediction is correct.
+- **Statements above that the implementation corrects.**
+  - **Clusters.** The count is of exactly equal rows of the L2-normalised float32 embeddings. Scaled
+    copies coincide only for power-of-two factors: a factor of 3, 5, 7 or 10 leaves rows about one
+    ULP apart, so they count as distinct, and k-means can still warn about too few distinct
+    clusters. The regression fixture uses factors 2, 4, 0.5 and 8. Committed runs are not
+    affected: sentence-transformers embeddings are already unit-norm, and every committed run
+    has thousands of distinct rows against at most 16 clusters.
+  - **Jensen-Shannon.** On the pinned one-ULP pair the batched path returns 5.27 × 10⁻⁹, not 0,
+    while the pair path now returns 0.0. So the Overview's "where the batched path returns 0" and
+    the fault fix's "That is the batched path's answer (it clips at 0)" hold only within the
+    divergence's rounding. P10's "the batched matrix equals the pairwise distances" is tested on
+    squared distances within 2 × 64 ε (2.8 × 10⁻¹⁴). The measured worst case is 2.5 ε.
+  - **P11.** MRR is asserted equal to an independently computed mean of first-hit reciprocal
+    ranks, at abs 10⁻¹², which implies the [0, 1] bound. NDCG@k keeps the bound, with a 10⁻¹³
+    rounding margin.
+  - **P15.** As written, P15 is false. The decoder trims trailing cells that match the page
+    background, so a score ending in page white (255, 255, 255) loses those cells: palette
+    [white] with sequence [0] decodes to []. The derandomised 100 examples never draw it. P15 now
+    covers scores that do not end in page white; 4,000 random examples with white and near-white
+    palettes also held. A parametrised test pins the limitation, and README.MD and `docs/cli.md`
+    state it.
+  - **Dead code.** The list gains `ColorVqCompressionBaseline`'s `self.codebook = codebook`, a
+    store nothing reads; commit 5 deletes it (Decision 13). The colour retrieval core loses two
+    guards the fault fixes do not name: `if not candidate_indices: return []` in `rank`, and
+    `if effective_candidates <= 0: return []`. Both became unreachable once `fit([])` raises.
+    Calling the core's `rank` before `fit` now raises `AttributeError` instead of returning [],
+    and no public path does that.
+  - **Reference values.** The ΔE tests use abs 10⁻¹², not 10⁻³, and the full literal
+    √600 = 24.49489742783178. The 10-decimal 24.4948974278 is 3.2 × 10⁻¹¹ off.
+  - **Palette weights.** The accumulation runs under `np.errstate(over="ignore",
+    invalid="ignore")`, not `over` alone. Opposite-sign overflowing weights make numpy's pairwise
+    total inf + −inf = NaN, which warns as invalid. The NaN total is rescaled like an overflow and
+    falls back to the uniform histogram, and a test pins it.
+  - **Outside `src/`.** The `testing` extra also declares `threadpoolctl`, already locked as a
+    scikit-learn dependency; the lock gains only the requirement line. The PQ property tests run
+    k-means on one OpenMP thread: 0.91 s and 0.45 s, against 8.3 s and 3.7 s with eight threads on
+    the loaded VM. `[testenv:mutation]` also passes `OMP_NUM_THREADS`, which tox 4 does not pass by
+    default.
+  - **API.** The 422 guarantee covers `l`, `a`, `b`, `weight` and `k`. A non-finite number in an
+    unknown field is ignored, as at `main`.
+  - **mutmut at HEAD.** The [Evidence](#evidence-mutmut-at-head) run did not use the configuration
+    this spec commits: the two architecture `--ignore` entries came later, with commit 13. In the
+    trial's mutants copy the architecture tests passed (46 tests), because `main`'s rules did not
+    reject the trampoline import. That run also had core dumps on and no `OMP_NUM_THREADS`.
+- **Deviations from the PLAN.**
+  - Commit 3 rewrote the dataset-port tests, which task 12 gives to commit 11, because the lanes
+    gave every domain test to commit 3. Commit 11 carries the identical file and deletes the
+    unused `mock_dataset_repository` fixture.
+  - `test_pipeline_integration.py` no longer "uses no mocks". `TestRealHnswlib` doubles the
+    `ColorMapper` port with `create_autospec`, while hnswlib, POT, the codebook, the EMD calculator
+    and the encode use case are real.
+  - The un-mocked API criterion is met in two places. `TestRealPaletteQuery` mounts the production
+    controller factory on a plain `FastAPI()`, over the real use cases and EMD. The 422 table,
+    `TestNonFiniteRequestConformance`, runs `create_app()` with only the codebook and corpus
+    loaders patched.
+  - `epochs=0`, NaN cells and mismatched labels are rejected in the three mapper test files, with
+    real torch, and not repeated in `TestRealTraining`.
+  - The seeded-randomness gate is an allowlist of seeded constructors (`default_rng`, `Generator`,
+    `SeedSequence`, the bit generators), not task 14's 11-name denylist. It therefore also flags
+    a seeded legacy `RandomState(0)`. The ceiling counts the call form of `pytest.raises`, and
+    placement also counts assertions in `return` and assignment statements. Both gates count any
+    call whose name starts with `assert_`, such as `np.testing.assert_allclose`, where the
+    criteria name mock `assert_*` calls. Test-named functions
+    count as tests only in `test_*.py` modules. None of this adds a flag on the suite.
+  - The planted-violation checks and the empty-directory companion are permanent `tmp_path`
+    tests, not only scratch plants.
+  - Two real-Agg checks read matplotlib's artists rather than pixels: the 3×3 confusion matrix,
+    and the bars at bins {6, 7}. Autoscaling draws bars at bins {0, 1} and {6, 7} alike, apart
+    from the tick labels.
+  - Concrete use cases whose calls the CLI tests assert are patched with `autospec=True`, which
+    extends Decision 11 beyond ports.
+- **Found while implementing.**
+  - **The API at `main`.** Every bare non-finite token answered 500, except an `Infinity` or
+    `1e400` weight without a corpus, which answered 503. Quoted `"inf"` and `"Infinity"` weights
+    answered 500 with a corpus and 503 without. Of the 46 rows that already answered 422, 40 now
+    report `finite_number` instead of a bound error, and the 6 quoted-k rows are byte-identical.
+    The OpenAPI document is byte-identical in both corpus modes. All 144 422 bodies validate
+    against the live `HTTPValidationError` schema and carry no non-finite token. Six finite
+    invalid requests answer byte for byte as FastAPI's default handler.
+  - **The t-SNE crash.** At `main`, a subprocess rendering identical histograms, or histograms
+    10⁻³⁰ apart, exits 139. With the guard it prints `ValueError`.
+  - **The corpus path.** Run from another directory, `main`'s differential tests skipped their 3
+    corpus cases although the corpus was present.
+  - **Stale bytecode.** A mutant of the same size, restored within the same second, could reuse a
+    stale `.pyc` and give a false result. Every hand-run mutation disables bytecode writing.
+  - **Hypothesis's cache.** Hypothesis 6.177 recreates `.hypothesis/constants/` on every run,
+    even with `database=None`. The directory is git-ignored and in `norecursedirs`.
+  - **The vote tie rule.** The colour and HNSW tie tests asserted `in [0, 1]`, which cannot fail.
+    They now pin "the label met first" (`[1, 0]` → 1), the rule the committed tables document.
+- **Review.**
+  - **Commits 3-11.** The adversarial reviews raised 54 findings: 2 blocking, 15 important and 37
+    minor. 47 were applied (some as a record only), through 54 changes, and 7 were rejected or
+    deferred with reasons. The blocking two
+    were port doubles left unspecced in commit 10's shared CLI helpers, and commit 11's dataset
+    file conflicting with commit 3's. Important findings included:
+    - P3's subnormal tolerance and P9's single-colour tolerance never exercised, now pinned by
+      `@example`;
+    - `ColoredDocument`'s equality tests letting through a hash that splits −0.0 from 0.0 and an
+      equality within `allclose`;
+    - an overflow rescale by the wrong magnitude, which a mixed-magnitudes row now kills;
+    - MRR checked only against its constructor-enforced bound;
+    - the structured mapper's best-epoch restore untested;
+    - a NaN-only loss check that let ±∞ through;
+    - the 422 body left unpinned.
+  - **Commit 12.** The review raised 8 findings: 3 important and 5 minor. All were applied except
+    one part, flagging a plain `import numpy.random`, which would flag seeded use. The important
+    three:
+    - the transitive CLI rule could not fail for nine CLIs;
+    - the RNG denylist missed `standard_normal`, `sample`, `dirichlet`, `get_state` and others;
+    - nothing proved the scans walked Test classes, which hold 96% of the tests.
+  - **Commit 13.** The review raised 9 findings: 2 important and 7 minor. The important two were
+    the three Jensen-Shannon `zip(strict=True)` survivors left alive, and new tests leaning on
+    `ColoredDocument`'s unintended ±1.1 × 10⁻⁵ band. All were applied except two `src` options
+    left to the owner. Deleting the dead store was done in commit 5 while stacking. `rtol=0` is a
+    follow-up.
+  - **Commit 14.** The review raised 8 findings: 2 important and 6 minor. All were applied. One
+    applied finding reverted an edit to `test-generator/SKILL.md:108` that went beyond Decision
+    10's approval; that line is a follow-up below.
+  - **The whole branch.** A final review read the combined diff from `main` along five lines:
+    the source changes, portability to CI's amd64 runner, test soundness, how the stacked lanes
+    fit together, and the documentation. Each line had an adversarial verifier. It raised 15
+    findings, all minor; 14 were confirmed and 1 refuted. The fixes went into the commits they
+    belong to:
+    - commit 2 drops the `embedding_arrays` strategy, which no test used;
+    - commit 6's mocked HNSW fixtures now tell a majority vote from a nearest-neighbour vote
+      (both the 1-NN and the first-label mutants now fail them), and a test pins a finite
+      Spearman score for distances that differ only in the sixth significant digit, which an
+      `allclose` constant check survived;
+    - commit 7's two best-epoch tests script the epoch losses around the real training, where
+      the position of the lowest loss used to come from the dropout stream (7 and 2 of 40
+      other streams put it on the first or last epoch), and the torch-RNG fixture is defined once in
+      `tests/colors_of_meaning/conftest.py` instead of four times;
+    - commit 8 rejects `samples_per_class` below 1 with its own message, where the empty
+      selection blamed the labels and a negative value silently trimmed each class;
+    - commit 10 splits an encode test that checked loading under a name about saving.
+
+    Each fix was shown failing under its mutation. The rest are recorded here: the Clusters
+    correction above, the ROADMAP's mutation-score convention, this review's bookkeeping, and
+    the follow-ups below. The refuted finding was that commits 4 and 11 pin some use-case
+    behaviour in two files; it is redundancy, not a defect.
+- **Follow-ups for the owner** (out of scope, not fixed):
+  - `SentenceEmbeddingAdapter._split_into_sentences` ends with a dead `[s for s in result if s]`
+    filter, so `test_should_filter_empty_sentences` cannot fail. Delete both together.
+  - `SynestheticConfig.from_yaml` does not coerce types: PyYAML reads `1e-6` (no dot) as a string.
+    The committed configs write `1.0e-8`, so no committed run is affected.
+  - `EncodeDocumentUseCase.execute_per_embedding` still sends an empty batch to the mapper; the
+    no-sentences check covers `execute` only.
+  - On the validation-error path, a `text/plain` body with invalid UTF-8, or a lone surrogate such
+    as `"\ud800"` in a string field, still answers an undeclared 500, as at `main`. The new
+    handler is the natural place for the fix.
+  - `ColoredDocument` calls `np.isclose(sum, 1.0, atol=1e-6)` and keeps numpy's default
+    `rtol=1e-5`, so it accepts sums within about ±1.1 × 10⁻⁵. Two boundary tests now pin that
+    band. Either it is the contract, or `rtol=0` becomes a fault fix and those tests are
+    re-derived around 10⁻⁶.
+  - `pyproject.toml` gives scikit-learn no lower bound, although the equivalence of PQ's
+    `_fit_kmeans` mutant 13 needs 1.4 or later; only `uv.lock` (1.9.1) guarantees it.
+  - `test_should_use_application_use_case_in_controller` is still transitive. Both controllers
+    import their use case directly, so it could check direct imports, as the CLI rule now does.
+  - The allowlists make several kept rules redundant: domain-layer independence, the
+    structure-metric, sklearn, hnswlib and ot domain rules, domain configuration isolation, and the
+    evaluate-grounding boundaries. They could be pruned.
+  - The gates do not see dynamic imports, a rebound `r = np.random`, `getattr(np.random, ...)`,
+    `default_rng(None)`, the standard library's `random`,
+    `assert_that(m.called).is_equal_to(True)`, checks of `call_count` alone, or a call-form
+    `pytest.raises` nested in another expression.
+  - Changing the palette's `imshow` interpolation from `nearest` to `bilinear` still survives.
+  - The fixtures, `TestTrainEncodePipeline` and `TestRateDistortionSweepPipeline` in
+    `test_pipeline_integration.py` train mappers outside `fork_rng`. The mapper constructors also
+    seed numpy's global RNG, which `fork_rng` does not isolate.
+  - mypy does not check `tests/`. Run on them, it flags `_normalised` in `property_strategies.py`
+    (no-any-return), `colors = []` in `test_color_codebook.py`, and two `.tolist()` returns in
+    `test_query_by_palette_use_case.py`.
+  - `test_should_create_openapi_json_file` writes `build/openapi.json` into the working
+    directory.
+  - `.claude/` guidance that Decision 10 does not cover, left as written (lines on the final
+    code):
+    - CLAUDE.md does not state the seeded-randomness gate
+      (`test_should_draw_only_from_seeded_generators_when_scanning_test_modules`). Its natural
+      place is "Mocking and Test Isolation".
+    - `test-generator/SKILL.md:108` still says bare `assert` statements are FORBIDDEN, the same
+      contradiction of CLAUDE.md's plain-assert allowance that Decision 10 fixed at its Common
+      Mistakes item. Its :314-315 shows `mock_repository.read.assert_called_once()` as "Verify
+      call with any arguments", which the bare-call gate rejects as a test's only check, and :89
+      says "(ONE assertion only)".
+    - `plan/SKILL.md:87` asks for "One assertion per test, using assertpy (`assert_that`)",
+      without the ML plain-assert allowance.
+    - `test-driven-development/SKILL.md:304` and :320 still show `$ npm test` transcripts.
+    - `test-generator/references/test-examples-from-codebase.md:194-199` labels a test CORRECT
+      whose only check is `mock_repository.create.assert_called_once()`, which the bare-call gate
+      rejects.
+    - No guidance states the property-test rules this spec adopts: settings come only from the
+      `tests/conftest.py` profile, with no per-test `@settings` (Decision 1), strategies live in
+      `tests/colors_of_meaning/property_strategies.py`, and the suite reaches 100% coverage with
+      the properties deselected (Decision 15). CLAUDE.md's Testing Requirements is their natural
+      place.
+  - The structured mapper's cluster count treats non-power-of-two scaled copies as distinct
+    (see Clusters above). Counting directions within a tolerance would close it.

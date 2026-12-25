@@ -85,7 +85,7 @@ Follow inside-out order: domain → application → infrastructure → interface
 
 ## Testing Strategy
 - One assertion per test, using assertpy (`assert_that`)
-- Test names follow `test_should_<behaviour>_when_<condition>` pattern
+- Test names start with `test_should_<behaviour>`, adding `_when_<condition>` where a condition distinguishes the case
 - Unit tests per layer with mocked dependencies
 - Architectural tests to validate layer boundaries (pytest-archon)
 - API contract tests (OpenAPI snapshot) for any route change

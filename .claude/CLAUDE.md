@@ -41,12 +41,14 @@ These rules are **MANDATORY** and violations will break the project:
 - Each test function SHOULD contain one logical assertion
 - Do NOT use pytest subtests or unrelated multiple assertions
 - Split tests with multiple unrelated assertions into separate test functions
-- For ML/numerical tests, related assertions on the same result (e.g., checking shape and value ranges) are acceptable in a single test
+- For ML/numerical tests, related assertions on the same result (e.g., checking shape and value ranges) are acceptable in a single test, up to two; write more related checks on one result as one comparison
+- The gate enforces a ceiling and a placement rule, in `tests/colors_of_meaning/test_architecture.py`: `test_should_keep_every_test_within_two_checks_when_counting_assertions` fails any test with more than two checks (each `assert`, each `assert_that` chain, each `assert_*` call (mock or `np.testing`) and each `pytest.raises` counts once), and `test_should_assert_only_inside_test_functions_when_scanning_test_modules` fails any assertion outside a test function, so checks cannot hide in helpers. The ceiling counts checks, not meaning: two unrelated checks pass it and still break this rule
+- A bare mock call is not a check of behaviour: `test_should_check_more_than_bare_mock_calls_when_scanning_test_functions`, in the same file, fails any test whose only checks are argument-less `assert_called_once()` or `assert_called()` calls, or assertions that a mock's `.called` is true. Check the arguments with `assert_called_once_with`, or better, the observable result
 - Use `assertpy` (`assert_that`) for base entity tests; plain `assert` and `pytest.raises` are acceptable for ML and domain-specific tests
 - **Example:**
   ```python
   # WRONG - Multiple unrelated assertions
-  def test_user_creation(self):
+  def test_should_create_user(self):
       user = create_user()
       assert_that(user.name).is_equal_to("John")
       assert_that(user.email).is_equal_to("john@example.com")
@@ -60,11 +62,16 @@ These rules are **MANDATORY** and violations will break the project:
       user = create_user()
       assert_that(user.email).is_equal_to("john@example.com")
 
-  # ALSO CORRECT - Related assertions on same ML result
+  # ALSO CORRECT - Related assertions on same ML result (two checks, the ceiling)
   def test_should_produce_valid_lab_output(self):
       output = network.forward(input_tensor)
       assert output.shape == (2, 3)
       assert torch.all(output[:, 0] >= 0) and torch.all(output[:, 0] <= 100)
+
+  # ALSO CORRECT - Related checks on one result written as one comparison
+  def test_should_return_the_k_nearest_in_order_of_distance_when_finding_neighbors(self):
+      neighbors = use_case.find_nearest_neighbors(query_doc, [doc1, doc2, doc3], k=2)
+      assert neighbors == [("doc2", 0.1), ("doc3", 0.3)]
   ```
 
 ### 3. LAYER BOUNDARY VIOLATIONS FORBIDDEN
@@ -293,8 +300,9 @@ def create_query_controller(query_use_case: QueryByPaletteUseCase) -> APIRouter:
 
 ### Test Naming Convention
 
-Test names MUST be phrased as descriptive sentences using the pattern:
+Test names MUST start with `test_should_` and read as a descriptive sentence, adding `_when_<condition>` where a condition distinguishes the case:
 ```
+test_should_[expected_behavior]
 test_should_[expected_behavior]_when_[condition]
 ```
 
@@ -303,6 +311,9 @@ test_should_[expected_behavior]_when_[condition]
 - `test_should_create_user_when_valid_data_is_provided()`
 - `test_should_raise_validation_error_when_email_is_invalid()`
 - `test_should_increment_counter_when_event_is_processed()`
+- `test_should_average_accuracy_across_seeds()` (no condition distinguishes the case)
+
+The gate enforces the prefix: `test_should_start_every_test_name_with_test_should_when_scanning_test_modules` in `tests/colors_of_meaning/test_architecture.py` fails any test function whose name does not start with `test_should_`. Whether a condition distinguishes the case is a judgement, so `_when_` is not checked.
 
 ### Test Structure
 
@@ -503,10 +514,11 @@ Both are committed. There is no `setup.cfg`, `setup.py`, or `requirements.lock`.
 - `torch` resolves from an explicit PyTorch CPU index via `[tool.uv.sources]`; do NOT add
   `nvidia-*` or `triton` pins to make the lock portable.
 - `tox` requires **tox 4** with the `tox-uv` plugin. Every environment installs from `uv.lock` —
-  `build`/`publish` via `only_groups` against `[dependency-groups]`, the rest via `extras`. Only
-  `clean` opts out (`runner = uv-venv-runner`), because it installs nothing at all. Never add a
-  bare `deps` to a lock-runner env: it is silently ignored. The `--python 3.11` above is what
-  makes a local gate run match CI.
+  `build`/`publish` via `only_groups` against `[dependency-groups]`, the rest via `extras`. The
+  opt-in `mutation` environment adds its `mutation` group to the `testing` extra with
+  `dependency_groups`. Only `clean` opts out (`runner = uv-venv-runner`), because it installs
+  nothing at all. Never add a bare `deps` to a lock-runner env: it is silently ignored. The
+  `--python 3.11` above is what makes a local gate run match CI.
 
 ### Module Structure
 
@@ -569,8 +581,8 @@ This creates a false sense of completion. Tests may pass locally but fail in CI/
 # ✅ CORRECT - Full verification with all quality gates
 tox
 
-# ✅ CORRECT - Quick iteration during TDD (runs specific test with all quality gates)
-tox -- tests/specific_test.py
+# ✅ CORRECT - Quick iteration during TDD (runs specific tests with every quality gate; the coverage floor is off, because a partial run cannot reach 100%)
+tox -- tests/path/test_x.py --cov-fail-under=0
 
 # ❌ WRONG - Bypasses quality gates
 pytest tests/specific_test.py
@@ -585,7 +597,7 @@ tox -e format
 ./bin/run-local -c
 ```
 
-**Rule of thumb:** Always use `tox` (or `tox --` for specific tests), NEVER `pytest` directly.
+**Rule of thumb:** Always use `tox` (or `tox -- tests/path/test_x.py --cov-fail-under=0` for specific tests), NEVER `pytest` directly. Plain `tox` remains the completion gate: only a full run checks 100% coverage.
 
 ## When Uncertain
 
@@ -605,25 +617,25 @@ tox -e format
 ## Common Pitfalls to Avoid
 
 1. **Importing infrastructure in domain** - Domain must be pure
-2. **Multiple unrelated assertions in one test** - Split into separate tests (related assertions on same ML result are acceptable)
+2. **Multiple unrelated assertions in one test** - Split into separate tests (related assertions on same ML result are acceptable, up to two checks; write more as one comparison, and keep every assertion inside the test function)
 3. **Returning plain dicts from endpoints** - MUST use Pydantic DTOs
 4. **Adding comments** - Make code self-documenting instead
 5. **Direct instantiation** - Use dependency injection
 6. **Missing `__init__.py`** - Add to all packages
-7. **Wrong test names** - Follow sentence pattern
+7. **Wrong test names** - Start with `test_should_` and read as a sentence, adding `_when_<condition>` where a condition distinguishes the case
 8. **Skipping API contract tests** - every route's declared responses must match the OpenAPI snapshot
 9. **Missing observability** - Add logging with correlation-id
-10. **Using pytest instead of tox for final verification** - Bypasses 8 quality gates (ruff check, ruff format, bandit, semgrep, mypy, xenon, radon, pip-audit)
+10. **Using pytest instead of tox for final verification** - Bypasses 8 quality gates (ruff check, ruff format, bandit, semgrep, mypy, xenon, radon, pip-audit); a focused `tox -- tests/path/test_x.py --cov-fail-under=0` run skips the coverage floor, so finish with plain `tox`
 11. **Creating new files unnecessarily** - Prefer editing existing
 12. **Network calls in unit tests** - Use synthetic data and mocks instead
 
 ## Success Criteria
 
 Work is complete when:
-- [ ] All tests pass with 100% coverage (`tox`)
+- [ ] All tests pass with 100% coverage (plain `tox`, not a focused run)
 - [ ] All static analysis passes (ruff check, ruff format, bandit, xenon, mypy, semgrep, pip-audit)
-- [ ] Each test has one logical assertion (related assertions on same result are acceptable)
-- [ ] Test names follow sentence pattern
+- [ ] Each test has one logical assertion (related assertions on same result are acceptable, up to two checks), and no assertion sits outside a test function
+- [ ] Test names start with `test_should_` and read as a sentence, with `_when_<condition>` where a condition distinguishes the case
 - [ ] No comments exist in code
 - [ ] Layer boundaries are respected
 - [ ] Dependency injection is used throughout
