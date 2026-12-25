@@ -1,9 +1,16 @@
 import os
+import subprocess
+import sys
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Iterator, List, Tuple
 from unittest.mock import Mock, patch, MagicMock
 
+import matplotlib.pyplot as plt
 import numpy as np
+import numpy.typing as npt
 import pytest
+from matplotlib.image import imread
 
 from PIL import Image
 
@@ -31,8 +38,99 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
     RATE_DISTORTION_FIGURE_SIZE,
     MatplotlibFigureRenderer,
 )
+from colors_of_meaning.shared.lab_utils import rgb_to_lab
 
 MODULE = "colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer"
+GREY_RGB = (128, 128, 128)
+OPAQUE_GREY_RGBA = [128, 128, 128, 255]
+TRANSPARENT_RGBA = [0, 0, 0, 0]
+PURE_RED = rgb_to_lab(255.0, 0.0, 0.0)
+NON_SQUARE_PALETTE_SIZE = 10
+PALETTE_GRID_SIZE = 4
+PADDING_CELLS = [(2, 2), (2, 3), (3, 0), (3, 1), (3, 2), (3, 3)]
+WHITE_PIXEL = (1.0, 1.0, 1.0)
+SPLIT_HISTOGRAM = np.array([0.5, 0.3, 0.2])
+MIRRORED_HISTOGRAM = np.array([0.2, 0.3, 0.5])
+TSNE_CRASH_PROBE = """
+import sys
+
+import numpy as np
+
+from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import MatplotlibFigureRenderer
+
+spread = float(sys.argv[2])
+documents = [ColoredDocument(histogram=np.array([spread * index, 1.0 - spread * index])) for index in range(3)]
+try:
+    MatplotlibFigureRenderer().render_tsne_projection(documents, [0, 1, 0], ["A", "B"], sys.argv[1])
+except ValueError as error:
+    print(type(error).__name__)
+"""
+WITHOUT_CORE_DUMPS = 'ulimit -c 0; "$0" -c "$1" "$2" "$3"; exit $?'
+
+
+@contextmanager
+def _closing_every_figure() -> Iterator[None]:
+    try:
+        yield
+    finally:
+        plt.close("all")
+
+
+@contextmanager
+def _drawn_axes() -> Iterator[List[Any]]:
+    drawn: List[Any] = []
+    real_subplots = plt.subplots
+
+    def subplots_keeping_axes(*args: Any, **kwargs: Any) -> Tuple[Any, Any]:
+        figure, axes = real_subplots(*args, **kwargs)
+        drawn.append(axes)
+        return figure, axes
+
+    with _closing_every_figure(), patch(f"{MODULE}.plt.subplots", side_effect=subplots_keeping_axes):
+        yield drawn
+
+
+def _histogram_documents(rows: List[List[float]]) -> List[ColoredDocument]:
+    return [ColoredDocument(histogram=np.array(row, dtype=np.float64)) for row in rows]
+
+
+def _documents_spread_apart(spread: float, count: int = 3) -> List[ColoredDocument]:
+    return _histogram_documents([[spread * index, 1.0 - spread * index] for index in range(count)])
+
+
+def _one_hot_documents(count: int) -> List[ColoredDocument]:
+    return [ColoredDocument(histogram=row) for row in np.eye(count)]
+
+
+def _red_cell_bounds(image: npt.NDArray[np.float32]) -> Tuple[int, int, float]:
+    red = (image[..., 0] == 1.0) & (image[..., 1] == 0.0) & (image[..., 2] == 0.0)
+    rows, columns = np.nonzero(red)
+    return int(rows.min()), int(columns.min()), (int(columns.max()) - int(columns.min()) + 1) / PALETTE_GRID_SIZE
+
+
+def _padding_cell_pixels(image: npt.NDArray[np.float32]) -> List[Tuple[float, ...]]:
+    top, left, cell = _red_cell_bounds(image)
+    centres = [(int(top + (row + 0.5) * cell), int(left + (column + 0.5) * cell)) for row, column in PADDING_CELLS]
+    return [tuple(float(channel) for channel in image[row, column, :3]) for row, column in centres]
+
+
+def _colormap_named(name: str) -> str:
+    return f"colormap {name}"
+
+
+def _environment_without_warning_filters() -> dict:
+    return {name: value for name, value in os.environ.items() if name != "PYTHONWARNINGS"}
+
+
+def _run_tsne_crash_probe(output_path: str, spread: float) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-c", WITHOUT_CORE_DUMPS, sys.executable, TSNE_CRASH_PROBE, output_path, repr(spread)],
+        env=_environment_without_warning_filters(),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
 
 
 class TestMatplotlibFigureRendererInterface:
@@ -45,25 +143,28 @@ class TestMatplotlibFigureRendererInterface:
 class TestRenderCodebookPalette:
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.lab_to_rgb")
-    def test_should_create_figure_for_codebook(
+    def test_should_show_opaque_colour_cells_and_transparent_padding_when_the_palette_is_not_square(
         self,
         mock_lab_to_rgb: Mock,
         mock_plt: Mock,
         tmp_path: Path,
     ) -> None:
-        mock_lab_to_rgb.return_value = (128, 128, 128)
+        mock_lab_to_rgb.return_value = GREY_RGB
         mock_fig = Mock()
         mock_ax = Mock()
         mock_plt.subplots.return_value = (mock_fig, mock_ax)
 
-        colors = [LabColor(l=50.0, a=0.0, b=0.0) for _ in range(4)]
-        codebook = ColorCodebook(colors=colors, num_bins=4)
+        colors = [LabColor(l=50.0, a=0.0, b=0.0) for _ in range(3)]
+        codebook = ColorCodebook(colors=colors, num_bins=3)
 
         renderer = MatplotlibFigureRenderer()
         output_path = str(tmp_path / "palette.png")
         renderer.render_codebook_palette(codebook, output_path)
 
-        mock_ax.imshow.assert_called_once()
+        assert mock_ax.imshow.call_args.args[0].tolist() == [
+            [OPAQUE_GREY_RGBA, OPAQUE_GREY_RGBA],
+            [OPAQUE_GREY_RGBA, TRANSPARENT_RGBA],
+        ]
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.lab_to_rgb")
@@ -156,7 +257,7 @@ class TestRenderCodebookPalette:
 
 class TestRenderDocumentHistograms:
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
-    def test_should_create_subplots_for_document_histograms(
+    def test_should_lay_out_one_row_of_two_plots_when_two_classes_each_contribute_one_document(
         self,
         mock_plt: Mock,
         tmp_path: Path,
@@ -177,10 +278,10 @@ class TestRenderDocumentHistograms:
         output_path = str(tmp_path / "histograms.png")
         renderer.render_document_histograms(documents, labels, label_names, output_path, samples_per_class=1)
 
-        mock_plt.subplots.assert_called_once()
+        mock_plt.subplots.assert_called_once_with(1, 2, figsize=(14, 4))
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
-    def test_should_handle_single_document_histogram(
+    def test_should_title_the_only_axis_when_a_single_document_is_selected(
         self,
         mock_plt: Mock,
         tmp_path: Path,
@@ -198,7 +299,7 @@ class TestRenderDocumentHistograms:
         output_path = str(tmp_path / "histograms.png")
         renderer.render_document_histograms(documents, labels, label_names, output_path, samples_per_class=1)
 
-        mock_fig.suptitle.assert_called_once()
+        mock_single_ax.set_title.assert_called_once_with("Class A (doc 0)")
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
     def test_should_hide_unused_axes_in_grid(
@@ -297,10 +398,9 @@ class TestRenderTsneProjection:
         mock_tsne.fit_transform.return_value = np.array([[1.0, 2.0], [3.0, 4.0]])
         mock_tsne_class.return_value = mock_tsne
 
-        histogram = np.array([0.5, 0.3, 0.2])
         documents = [
-            ColoredDocument(histogram=histogram),
-            ColoredDocument(histogram=histogram),
+            ColoredDocument(histogram=SPLIT_HISTOGRAM),
+            ColoredDocument(histogram=MIRRORED_HISTOGRAM),
         ]
         labels = [0, 1]
         label_names = ["Class A", "Class B"]
@@ -314,7 +414,7 @@ class TestRenderTsneProjection:
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.matplotlib.colormaps")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.TSNE")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
-    def test_should_create_scatter_plot_for_each_class(
+    def test_should_scatter_each_class_at_its_own_projected_points(
         self,
         mock_plt: Mock,
         mock_tsne_class: Mock,
@@ -332,10 +432,9 @@ class TestRenderTsneProjection:
         mock_tsne.fit_transform.return_value = np.array([[1.0, 2.0], [3.0, 4.0]])
         mock_tsne_class.return_value = mock_tsne
 
-        histogram = np.array([0.5, 0.3, 0.2])
         documents = [
-            ColoredDocument(histogram=histogram),
-            ColoredDocument(histogram=histogram),
+            ColoredDocument(histogram=SPLIT_HISTOGRAM),
+            ColoredDocument(histogram=MIRRORED_HISTOGRAM),
         ]
         labels = [0, 1]
         label_names = ["Class A", "Class B"]
@@ -344,7 +443,10 @@ class TestRenderTsneProjection:
         output_path = str(tmp_path / "projection.png")
         renderer.render_tsne_projection(documents, labels, label_names, output_path)
 
-        assert mock_ax.scatter.call_count == 2
+        assert [
+            (call.args[0].tolist(), call.args[1].tolist(), call.kwargs["label"])
+            for call in mock_ax.scatter.call_args_list
+        ] == [([1.0], [2.0], "Class A"), ([3.0], [4.0], "Class B")]
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.matplotlib.colormaps")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.TSNE")
@@ -367,10 +469,9 @@ class TestRenderTsneProjection:
         mock_tsne.fit_transform.return_value = np.array([[1.0, 2.0], [3.0, 4.0]])
         mock_tsne_class.return_value = mock_tsne
 
-        histogram = np.array([0.5, 0.3, 0.2])
         documents = [
-            ColoredDocument(histogram=histogram),
-            ColoredDocument(histogram=histogram),
+            ColoredDocument(histogram=SPLIT_HISTOGRAM),
+            ColoredDocument(histogram=MIRRORED_HISTOGRAM),
         ]
         labels = [0, 1]
         label_names = ["Class A", "Class B"]
@@ -402,10 +503,9 @@ class TestRenderTsneProjection:
         mock_tsne.fit_transform.return_value = np.array([[1.0, 2.0], [3.0, 4.0]])
         mock_tsne_class.return_value = mock_tsne
 
-        histogram = np.array([0.5, 0.3, 0.2])
         documents = [
-            ColoredDocument(histogram=histogram),
-            ColoredDocument(histogram=histogram),
+            ColoredDocument(histogram=SPLIT_HISTOGRAM),
+            ColoredDocument(histogram=MIRRORED_HISTOGRAM),
         ]
         labels = [0, 1]
         label_names = ["Class A", "Class B"]
@@ -421,7 +521,7 @@ class TestRenderConfusionMatrix:
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.matplotlib.colormaps")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.confusion_matrix")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
-    def test_should_compute_confusion_matrix(
+    def test_should_count_every_named_class_when_computing_the_confusion_matrix(
         self,
         mock_plt: Mock,
         mock_cm_fn: Mock,
@@ -441,12 +541,12 @@ class TestRenderConfusionMatrix:
         output_path = str(tmp_path / "confusion.png")
         renderer.render_confusion_matrix([0, 0, 1, 1], [0, 1, 0, 1], ["A", "B"], output_path)
 
-        mock_cm_fn.assert_called_once_with([0, 0, 1, 1], [0, 1, 0, 1])
+        mock_cm_fn.assert_called_once_with([0, 0, 1, 1], [0, 1, 0, 1], labels=range(2))
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.matplotlib.colormaps")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.confusion_matrix")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
-    def test_should_display_confusion_matrix_as_heatmap(
+    def test_should_display_the_computed_matrix_as_a_blues_heatmap(
         self,
         mock_plt: Mock,
         mock_cm_fn: Mock,
@@ -459,6 +559,7 @@ class TestRenderConfusionMatrix:
         mock_plt.subplots.return_value = (mock_fig, mock_ax)
         mock_plt.setp = Mock()
 
+        mock_colormaps.__getitem__.side_effect = _colormap_named
         cm_array = np.array([[10, 2], [3, 15]])
         mock_cm_fn.return_value = cm_array
 
@@ -466,12 +567,12 @@ class TestRenderConfusionMatrix:
         output_path = str(tmp_path / "confusion.png")
         renderer.render_confusion_matrix([0, 0, 1, 1], [0, 1, 0, 1], ["A", "B"], output_path)
 
-        mock_ax.imshow.assert_called_once()
+        mock_ax.imshow.assert_called_once_with(cm_array, interpolation="nearest", cmap="colormap Blues")
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.matplotlib.colormaps")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.confusion_matrix")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
-    def test_should_annotate_confusion_matrix_cells(
+    def test_should_annotate_each_cell_with_its_count_in_a_contrasting_colour(
         self,
         mock_plt: Mock,
         mock_cm_fn: Mock,
@@ -491,7 +592,12 @@ class TestRenderConfusionMatrix:
         output_path = str(tmp_path / "confusion.png")
         renderer.render_confusion_matrix([0, 0, 1, 1], [0, 1, 0, 1], ["A", "B"], output_path)
 
-        assert mock_ax.text.call_count == 4
+        assert [(call.args, call.kwargs["color"]) for call in mock_ax.text.call_args_list] == [
+            ((0, 0, "10"), "white"),
+            ((1, 0, "2"), "black"),
+            ((0, 1, "3"), "black"),
+            ((1, 1, "15"), "white"),
+        ]
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.matplotlib.colormaps")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.confusion_matrix")
@@ -547,25 +653,25 @@ class TestRenderCorpusSignatures:
         renderer = MatplotlibFigureRenderer()
         renderer.render_corpus_signatures(documents, labels, label_names, codebook, str(tmp_path / "sig.png"))
 
-        mock_plt.subplots.assert_called_once()
+        mock_plt.subplots.assert_called_once_with(2, 1, figsize=(12, 3.0))
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.lab_to_rgb")
-    def test_should_draw_color_bars_for_each_corpus(
+    def test_should_draw_one_bar_per_colour_share_for_each_corpus(
         self,
         mock_lab_to_rgb: Mock,
         mock_plt: Mock,
         tmp_path: Path,
     ) -> None:
         mock_lab_to_rgb.return_value = (128, 128, 128)
-        mock_ax = Mock()
-        mock_plt.subplots.return_value = (Mock(), np.array([mock_ax, Mock()]))
+        axes = np.array([Mock(), Mock()])
+        mock_plt.subplots.return_value = (Mock(), axes)
         documents, labels, label_names, codebook = self._make_inputs()
 
         renderer = MatplotlibFigureRenderer()
         renderer.render_corpus_signatures(documents, labels, label_names, codebook, str(tmp_path / "sig.png"))
 
-        assert mock_ax.barh.call_count == 4
+        assert [[call.args[1] for call in axis.barh.call_args_list] for axis in axes] == [[0.4, 0.3, 0.2, 0.1]] * 2
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.lab_to_rgb")
@@ -635,7 +741,7 @@ class TestRenderCorpusSignatures:
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.lab_to_rgb")
-    def test_should_limit_bars_to_top_colors(
+    def test_should_draw_only_the_largest_shares_when_top_colors_is_smaller_than_the_codebook(
         self,
         mock_lab_to_rgb: Mock,
         mock_plt: Mock,
@@ -650,7 +756,7 @@ class TestRenderCorpusSignatures:
         renderer = MatplotlibFigureRenderer()
         renderer.render_corpus_signatures(documents, [0], ["A"], codebook, str(tmp_path / "sig.png"), top_colors=2)
 
-        assert mock_ax.barh.call_count == 2
+        assert [call.args[1] for call in mock_ax.barh.call_args_list] == [0.4, 0.3]
 
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.plt")
     @patch("colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer.lab_to_rgb")
@@ -813,14 +919,20 @@ class TestRenderNarrativeArc:
 
     @patch(f"{MODULE}.plt")
     @patch(f"{MODULE}.lab_to_rgb")
-    def test_should_draw_one_swatch_per_beat(self, mock_lab_to_rgb: Mock, mock_plt: Mock, tmp_path: Path) -> None:
+    def test_should_draw_one_unit_swatch_per_beat_from_left_to_right(
+        self, mock_lab_to_rgb: Mock, mock_plt: Mock, tmp_path: Path
+    ) -> None:
         mock_lab_to_rgb.return_value = (128, 128, 128)
         axes = np.array([Mock() for _ in range(5)])
         mock_plt.subplots.return_value = (Mock(), axes)
 
         MatplotlibFigureRenderer().render_narrative_arc(_narrative_arc(beats=3), str(tmp_path / "arc.png"))
 
-        assert axes[4].barh.call_count == 3
+        assert [(call.args, call.kwargs["left"]) for call in axes[4].barh.call_args_list] == [
+            ((0, 1.0), 0),
+            ((0, 1.0), 1),
+            ((0, 1.0), 2),
+        ]
 
     @patch(f"{MODULE}.plt")
     @patch(f"{MODULE}.lab_to_rgb")
@@ -1066,3 +1178,171 @@ class TestRenderObjectiveComparison:
             renderer.render_objective_comparison(_objective_comparison(), str(tmp_path / "controls.png"))
 
         assert len([call for call in axis.axhline.call_args_list if "label" in call.kwargs]) == 1
+
+
+class TestRealAggRendering:
+    def test_should_draw_zero_rows_and_columns_for_a_named_class_when_it_is_absent_from_the_sample(
+        self, tmp_path: Path
+    ) -> None:
+        with _drawn_axes() as drawn:
+            MatplotlibFigureRenderer().render_confusion_matrix(
+                [0, 2, 2], [0, 2, 0], ["A", "B", "C"], str(tmp_path / "confusion.png")
+            )
+
+        assert drawn[0].images[0].get_array().tolist() == [[1, 0, 0], [0, 0, 0], [1, 0, 1]]
+
+    def test_should_write_a_readable_confusion_matrix_png_when_a_named_class_is_absent(self, tmp_path: Path) -> None:
+        output_path = str(tmp_path / "confusion.png")
+
+        with _closing_every_figure():
+            MatplotlibFigureRenderer().render_confusion_matrix([0, 2, 2], [0, 2, 0], ["A", "B", "C"], output_path)
+
+        assert imread(output_path).size > 0
+
+    @pytest.mark.parametrize(
+        ("y_true", "y_pred"),
+        [([0, 2], [0, 1]), ([0, 1], [0, 2]), ([-1, 1], [0, 1])],
+        ids=["true-label-too-large", "predicted-label-too-large", "negative-true-label"],
+    )
+    def test_should_raise_when_a_confusion_matrix_label_lies_outside_the_label_names(
+        self, y_true: List[int], y_pred: List[int], tmp_path: Path
+    ) -> None:
+        with _closing_every_figure(), pytest.raises(ValueError, match=r"outside \[0, 2\)"):
+            MatplotlibFigureRenderer().render_confusion_matrix(y_true, y_pred, ["A", "B"], str(tmp_path / "cm.png"))
+
+    @pytest.mark.parametrize(
+        ("y_true", "y_pred"),
+        [([], []), ([], [0]), ([0], [])],
+        ids=["both-empty", "true-labels-empty", "predictions-empty"],
+    )
+    def test_should_raise_when_the_confusion_matrix_has_no_predictions(
+        self, y_true: List[int], y_pred: List[int], tmp_path: Path
+    ) -> None:
+        with _closing_every_figure(), pytest.raises(ValueError, match="at least one prediction"):
+            MatplotlibFigureRenderer().render_confusion_matrix(y_true, y_pred, ["A", "B"], str(tmp_path / "cm.png"))
+
+    @pytest.mark.parametrize("document_count", [0, 1])
+    def test_should_raise_when_tsne_receives_fewer_than_two_documents(
+        self, document_count: int, tmp_path: Path
+    ) -> None:
+        documents = _one_hot_documents(2)[:document_count]
+
+        with _closing_every_figure(), pytest.raises(ValueError, match="at least two documents"):
+            MatplotlibFigureRenderer().render_tsne_projection(
+                documents, [0] * document_count, ["A"], str(tmp_path / "tsne.png")
+            )
+
+    def test_should_raise_when_a_tsne_label_lies_outside_the_label_names(self, tmp_path: Path) -> None:
+        with _closing_every_figure(), pytest.raises(ValueError, match=r"outside \[0, 2\)"):
+            MatplotlibFigureRenderer().render_tsne_projection(
+                _one_hot_documents(2), [0, 2], ["A", "B"], str(tmp_path / "tsne.png")
+            )
+
+    @pytest.mark.parametrize("spread", [0.0, 1e-50, 1e-30])
+    def test_should_raise_instead_of_projecting_when_histograms_are_identical_or_nearly_so(
+        self, spread: float, tmp_path: Path
+    ) -> None:
+        with _closing_every_figure(), pytest.raises(ValueError, match="identical or nearly so"):
+            MatplotlibFigureRenderer().render_tsne_projection(
+                _documents_spread_apart(spread), [0, 1, 0], ["A", "B"], str(tmp_path / "tsne.png")
+            )
+
+    @pytest.mark.parametrize("spread", [0.0, 1e-30])
+    def test_should_exit_with_the_value_error_not_a_segmentation_fault_when_histograms_are_identical_or_nearly_so(
+        self, spread: float, tmp_path: Path
+    ) -> None:
+        completed = _run_tsne_crash_probe(str(tmp_path / "tsne.png"), spread)
+
+        assert (completed.returncode, completed.stdout) == (0, "ValueError\n")
+
+    def test_should_render_a_tsne_projection_when_histograms_differ_by_a_millionth(self, tmp_path: Path) -> None:
+        output_path = str(tmp_path / "tsne.png")
+
+        with _closing_every_figure():
+            MatplotlibFigureRenderer().render_tsne_projection(
+                _documents_spread_apart(1e-6), [0, 1, 1], ["A", "B"], output_path
+            )
+
+        assert imread(output_path).size > 0
+
+    def test_should_write_a_tsne_png_when_there_are_more_than_ten_classes(self, tmp_path: Path) -> None:
+        output_path = str(tmp_path / "tsne.png")
+        class_names = [f"class {index}" for index in range(12)]
+
+        with _closing_every_figure():
+            MatplotlibFigureRenderer().render_tsne_projection(
+                _one_hot_documents(12), list(range(12)), class_names, output_path
+            )
+
+        assert imread(output_path).size > 0
+
+    def test_should_draw_each_histogram_bar_at_its_colour_bin(self, tmp_path: Path) -> None:
+        document = ColoredDocument(histogram=np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.75, 0.25]))
+
+        with _drawn_axes() as drawn:
+            MatplotlibFigureRenderer().render_document_histograms(
+                [document], [0], ["A"], str(tmp_path / "histograms.png"), samples_per_class=1
+            )
+
+        assert [bar.get_x() + bar.get_width() / 2 for bar in drawn[0].patches] == [6.0, 7.0]
+
+    @pytest.mark.parametrize("samples_per_class", [0, -1])
+    def test_should_raise_when_fewer_than_one_sample_per_class_is_asked_for(
+        self, tmp_path: Path, samples_per_class: int
+    ) -> None:
+        with (
+            _closing_every_figure(),
+            pytest.raises(ValueError, match=f"samples_per_class of at least 1, got {samples_per_class}"),
+        ):
+            MatplotlibFigureRenderer().render_document_histograms(
+                _one_hot_documents(2), [0, 1], ["A", "B"], str(tmp_path / "histograms.png"), samples_per_class
+            )
+
+    def test_should_raise_when_no_document_carries_one_of_the_label_names(self, tmp_path: Path) -> None:
+        with _closing_every_figure(), pytest.raises(ValueError, match="no document is labelled"):
+            MatplotlibFigureRenderer().render_document_histograms(
+                _one_hot_documents(2), [5, 6], ["A"], str(tmp_path / "histograms.png")
+            )
+
+    def test_should_show_the_white_figure_background_in_the_padding_cells_when_the_palette_is_not_square(
+        self, tmp_path: Path
+    ) -> None:
+        output_path = str(tmp_path / "palette.png")
+        codebook = ColorCodebook(colors=[PURE_RED] * NON_SQUARE_PALETTE_SIZE, num_bins=NON_SQUARE_PALETTE_SIZE)
+
+        with _closing_every_figure():
+            MatplotlibFigureRenderer().render_codebook_palette(codebook, output_path)
+
+        assert _padding_cell_pixels(imread(output_path)) == [WHITE_PIXEL] * len(PADDING_CELLS)
+
+    def test_should_raise_when_corpus_signatures_have_no_label_names(self, tmp_path: Path) -> None:
+        codebook = ColorCodebook.create_uniform_grid(2)
+
+        with _closing_every_figure(), pytest.raises(ValueError, match="at least one label name"):
+            MatplotlibFigureRenderer().render_corpus_signatures(
+                _one_hot_documents(8), [0] * 8, [], codebook, str(tmp_path / "signatures.png")
+            )
+
+    @pytest.mark.parametrize("mismatched_bins", [2, 9, 16], ids=["shorter", "one-longer", "longer"])
+    def test_should_raise_when_a_histogram_length_differs_from_the_codebook_after_one_that_matches(
+        self, mismatched_bins: int, tmp_path: Path
+    ) -> None:
+        documents = [ColoredDocument(histogram=np.eye(8)[0]), ColoredDocument(histogram=np.eye(mismatched_bins)[0])]
+
+        with (
+            _closing_every_figure(),
+            pytest.raises(ValueError, match=f"a histogram of {mismatched_bins} bins where the codebook has 8"),
+        ):
+            MatplotlibFigureRenderer().render_corpus_signatures(
+                documents, [0, 0], ["A"], ColorCodebook.create_uniform_grid(2), str(tmp_path / "signatures.png")
+            )
+
+    def test_should_write_a_signature_png_when_every_histogram_matches_the_codebook(self, tmp_path: Path) -> None:
+        output_path = str(tmp_path / "signatures.png")
+
+        with _closing_every_figure():
+            MatplotlibFigureRenderer().render_corpus_signatures(
+                _one_hot_documents(8), [0, 1] * 4, ["A", "B"], ColorCodebook.create_uniform_grid(2), output_path
+            )
+
+        assert imread(output_path).size > 0

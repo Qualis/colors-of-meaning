@@ -1,19 +1,34 @@
+import tempfile
 from pathlib import Path
+from typing import List
 
 import numpy as np
 import pytest
+from hypothesis import example, given
 from PIL import Image
 
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.service.cell_geometry import cell_center, tile_grid
 from colors_of_meaning.infrastructure.visualization.pillow_document_image_renderer import (
     BACKGROUND_RGB,
     PillowDocumentImageRenderer,
 )
-from colors_of_meaning.shared.lab_utils import lab_to_rgb
+from colors_of_meaning.shared.lab_utils import lab_to_rgb, rgb_to_lab
+from tests.colors_of_meaning.property_strategies import (
+    Score,
+    separated_in_gamut_scores_ending_off_the_page_white,
+)
 
 COARSE_SAFE_BINS = [1, 2, 3, 4, 5, 6, 7]
+SCORE_DPI = 72
+PAGE_WHITE = rgb_to_lab(255.0, 255.0, 255.0)
+NEAR_WHITE = rgb_to_lab(254.0, 255.0, 255.0)
+BLACK = rgb_to_lab(0.0, 0.0, 0.0)
+RED = rgb_to_lab(255.0, 0.0, 0.0)
+GREEN = rgb_to_lab(0.0, 255.0, 0.0)
+BLUE = rgb_to_lab(0.0, 0.0, 255.0)
 
 
 @pytest.fixture
@@ -34,6 +49,16 @@ def full_codebook() -> ColorCodebook:
 def _coarse_document(codebook: ColorCodebook, length: int) -> ColoredDocument:
     sequence = [COARSE_SAFE_BINS[index % len(COARSE_SAFE_BINS)] for index in range(length)]
     return ColoredDocument.from_color_sequence(sequence, num_bins=codebook.num_bins, document_id="doc")
+
+
+def _decoded_score(palette: List[LabColor], sequence: List[int]) -> List[int]:
+    renderer = PillowDocumentImageRenderer()
+    codebook = ColorCodebook(colors=palette, num_bins=len(palette))
+    document = ColoredDocument.from_color_sequence(sequence, num_bins=len(palette))
+    with tempfile.TemporaryDirectory() as directory:
+        output_path = str(Path(directory) / "score.png")
+        renderer.render_document_image(document, codebook, "score", output_path, SCORE_DPI)
+        return renderer.decode_document_image(output_path, codebook)
 
 
 class TestRenderScore:
@@ -85,6 +110,30 @@ class TestRenderScore:
         recovered = renderer.decode_document_image(output_path, coarse_codebook)
 
         assert recovered == []
+
+
+class TestScoreRoundTripProperties:
+    @given(separated_in_gamut_scores_ending_off_the_page_white)
+    @example(score=([RED, PAGE_WHITE, BLUE], [2, 1, 0, 1, 1, 0]))
+    @example(score=([PAGE_WHITE, BLACK], [0, 0, 1]))
+    @example(score=([NEAR_WHITE], [0]))
+    @example(score=([RED, GREEN, BLUE, BLACK], [3, 2, 1, 0]))
+    def test_should_recover_the_colour_sequence_exactly_when_the_palette_is_separated_in_gamut_and_ends_off_white(
+        self, score: Score
+    ) -> None:
+        palette, sequence = score
+
+        assert _decoded_score(palette, sequence) == sequence
+
+    @pytest.mark.parametrize(
+        ("palette", "sequence", "decoded"),
+        [([PAGE_WHITE, RED], [1, 0, 1, 0, 0], [1, 0, 1]), ([PAGE_WHITE], [0], [])],
+        ids=["after-content", "shrunk-counterexample"],
+    )
+    def test_should_drop_trailing_page_white_cells_when_decoding_a_score_because_they_match_the_blank_page(
+        self, palette: List[LabColor], sequence: List[int], decoded: List[int]
+    ) -> None:
+        assert _decoded_score(palette, sequence) == decoded
 
 
 class TestRenderSignature:

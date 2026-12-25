@@ -1,9 +1,11 @@
 import random
+import tempfile
 from pathlib import Path
 from typing import List
 
 import numpy as np
 import pytest
+from hypothesis import example, given
 from PIL import Image
 
 from colors_of_meaning.domain.service.cell_geometry import a4_canvas_pixels, cell_center, tile_grid
@@ -12,10 +14,41 @@ from colors_of_meaning.infrastructure.visualization.pillow_data_image_codec impo
     DATA_PALETTE,
     PillowDataImageCodec,
 )
+from tests.colors_of_meaning.property_strategies import texts_with_line_breaks
 
 BOOK_PATH = Path(__file__).resolve().parents[4] / "documents" / "austen" / "pride_and_prejudice.txt"
 MULTI_PAGE_TEXT = "".join(f"entry {index}: the quick brown fox jumps over {index} lazy dogs.\n" for index in range(80))
 MULTI_PAGE_CELL_SIZE = 35
+PROPERTY_DPI = 72
+BOOK_DPI = 300
+BOOK_SEED = 47
+BOOK_TARGET_BYTES = 600_000
+BOOK_LINE_WORDS = 12
+BOOK_VOCABULARY = (
+    "It is a truth universally acknowledged that a single man in possession of a good fortune".split()
+    + "café naïve façade déjà Ελλάδα λόγος Москва слово 北京 東京 文字 שָׁלוֹם مرحبا नमस्ते 🌈 🎨 🔬 Ω≈ç√∫ — …".split()
+)
+
+
+def _round_trip_in_a_fresh_directory(text: str) -> str:
+    codec = PillowDataImageCodec()
+    with tempfile.TemporaryDirectory() as directory:
+        return codec.decode(codec.encode(text, str(Path(directory) / "page.png"), PROPERTY_DPI))
+
+
+def _book_line(chooser: random.Random) -> str:
+    words = [BOOK_VOCABULARY[int(chooser.random() * len(BOOK_VOCABULARY))] for _ in range(BOOK_LINE_WORDS)]
+    return " ".join(words) + "\r\n"
+
+
+def _synthetic_book() -> str:
+    chooser = random.Random(BOOK_SEED)
+    lines: List[str] = []
+    size = 0
+    while size < BOOK_TARGET_BYTES:
+        lines.append(_book_line(chooser))
+        size += len(lines[-1].encode("utf-8"))
+    return "".join(lines)
 
 
 @pytest.fixture
@@ -71,6 +104,25 @@ class TestRoundTrip:
         text = "non-divisible cell sizes must still round-trip exactly across the whole grid"
 
         assert _round_trip(PillowDataImageCodec(cell_size=7), text, tmp_path, dpi=96) == text
+
+
+class TestLosslessRoundTripProperties:
+    @given(texts_with_line_breaks)
+    @example(text="")
+    @example(text="\r\n")
+    @example(text="\r\r\n\n\r")
+    @example(text="first line\r\nsecond line\r\n")
+    @example(text="\x00\ufeff\U0010ffff")
+    @example(text="héllo — café — 北京 — 🌈🎨🔬 — Ω≈ç√∫\r\n")
+    def test_should_recover_any_unicode_text_byte_for_byte_including_carriage_returns(self, text: str) -> None:
+        assert _round_trip_in_a_fresh_directory(text).encode("utf-8") == text.encode("utf-8")
+
+
+class TestDataPalette:
+    def test_should_give_each_of_the_256_palette_indices_its_own_colour(self) -> None:
+        entries = {tuple(DATA_PALETTE[offset : offset + 3]) for offset in range(0, len(DATA_PALETTE), 3)}
+
+        assert (len(DATA_PALETTE), len(entries)) == (768, 256)
 
 
 class TestA4Fidelity:
@@ -135,6 +187,14 @@ class TestWholeBook:
         paths = codec.encode(raw.decode("utf-8"), str(tmp_path / "book.png"), dpi=300)
 
         assert codec.decode(paths).encode("utf-8") == raw
+
+    def test_should_round_trip_a_deterministic_book_length_text_byte_for_byte(
+        self, codec: PillowDataImageCodec, tmp_path: Path
+    ) -> None:
+        book = _synthetic_book()
+        paths = codec.encode(book, str(tmp_path / "book.png"), dpi=BOOK_DPI)
+
+        assert codec.decode(paths).encode("utf-8") == book.encode("utf-8")
 
     def test_should_preserve_carriage_returns_across_the_round_trip(
         self, codec: PillowDataImageCodec, tmp_path: Path

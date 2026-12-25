@@ -1,6 +1,6 @@
 import math
 import os
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -42,6 +42,61 @@ COMPARISON_PANEL_HEIGHT_INCHES = 6.4
 COMPARISON_CAPTION_OFFSET = -0.02
 COMPARISON_CAPTION_FONT_SIZE = 11
 COMPARISON_TITLE_FONT_SIZE = 15
+OPAQUE_ALPHA = 255
+TSNE_MINIMUM_DOCUMENTS = 2
+TSNE_MINIMUM_HISTOGRAM_SPREAD = 1e-12
+
+
+def _require_labels_within(labels: Sequence[int], label_names: List[str], caller: str) -> None:
+    outside = sorted({int(label) for label in labels if not 0 <= label < len(label_names)})
+    if outside:
+        raise ValueError(f"{caller} got labels {outside} outside [0, {len(label_names)}) for the label names given")
+
+
+def _require_tsne_documents(histograms: npt.NDArray[np.float64]) -> None:
+    if len(histograms) < TSNE_MINIMUM_DOCUMENTS:
+        raise ValueError(f"render_tsne_projection needs at least two documents, got {len(histograms)}")
+
+
+def _require_distinct_histograms(histograms: npt.NDArray[np.float64]) -> None:
+    largest_spread = float(np.ptp(histograms, axis=0).max())
+    if largest_spread < TSNE_MINIMUM_HISTOGRAM_SPREAD:
+        raise ValueError(
+            f"render_tsne_projection needs histograms that differ, but they are identical or nearly so: "
+            f"the largest per-bin spread {largest_spread:.3g} is below {TSNE_MINIMUM_HISTOGRAM_SPREAD:g}"
+        )
+
+
+def _require_predictions(y_true: List[int], y_pred: List[int]) -> None:
+    if len(y_true) == 0 or len(y_pred) == 0:
+        raise ValueError("render_confusion_matrix needs at least one prediction")
+
+
+def _require_codebook_sized_histograms(documents: List[ColoredDocument], codebook: ColorCodebook) -> None:
+    for document in documents:
+        if document.num_bins != codebook.num_bins:
+            raise ValueError(
+                f"render_corpus_signatures got a histogram of {document.num_bins} bins "
+                f"where the codebook has {codebook.num_bins}"
+            )
+
+
+def _require_label_names(label_names: List[str]) -> None:
+    if not label_names:
+        raise ValueError("render_corpus_signatures needs at least one label name")
+
+
+def _require_positive_samples_per_class(samples_per_class: int) -> None:
+    if samples_per_class < 1:
+        raise ValueError(f"render_document_histograms needs samples_per_class of at least 1, got {samples_per_class}")
+
+
+def _require_selection(selected_indices: List[int], label_names: List[str]) -> None:
+    if not selected_indices:
+        raise ValueError(
+            f"render_document_histograms has nothing to draw: no document is labelled "
+            f"within [0, {len(label_names)}), the range of the label names given"
+        )
 
 
 def _entry_at(entries: Optional[List[str]], position: int) -> Optional[str]:
@@ -61,13 +116,12 @@ def _load_tile_image(sheet_path: str, max_tile_pixels: Optional[int]) -> npt.NDA
 class MatplotlibFigureRenderer(FigureRenderer):
     def render_codebook_palette(self, codebook: ColorCodebook, output_path: str) -> None:
         grid_size = int(math.ceil(math.sqrt(codebook.num_bins)))
-        image = np.zeros((grid_size, grid_size, 3), dtype=np.uint8)
+        image = np.zeros((grid_size, grid_size, 4), dtype=np.uint8)
 
         for i in range(codebook.num_bins):
             row = i // grid_size
             col = i % grid_size
-            rgb = lab_to_rgb(codebook.colors[i])
-            image[row, col] = rgb
+            image[row, col] = (*lab_to_rgb(codebook.colors[i]), OPAQUE_ALPHA)
 
         fig, ax = plt.subplots(figsize=(10, 10))
         ax.imshow(image, interpolation="nearest")
@@ -84,7 +138,9 @@ class MatplotlibFigureRenderer(FigureRenderer):
         output_path: str,
         samples_per_class: int = 2,
     ) -> None:
+        _require_positive_samples_per_class(samples_per_class)
         selected_indices = self._select_samples_per_class(labels, len(label_names), samples_per_class)
+        _require_selection(selected_indices, label_names)
 
         num_plots = len(selected_indices)
         cols = min(num_plots, 2)
@@ -106,7 +162,7 @@ class MatplotlibFigureRenderer(FigureRenderer):
             nonzero_bins = np.where(nonzero_mask)[0]
             nonzero_values = document.histogram[nonzero_mask]
 
-            ax.bar(range(len(nonzero_bins)), nonzero_values, width=1.0)
+            ax.bar(nonzero_bins, nonzero_values, width=1.0)
             ax.set_title(f"{label_names[label]} (doc {doc_idx})")
             ax.set_xlabel("Color bin")
             ax.set_ylabel("Frequency")
@@ -128,6 +184,9 @@ class MatplotlibFigureRenderer(FigureRenderer):
         output_path: str,
     ) -> None:
         histograms = np.array([doc.histogram for doc in documents])
+        _require_tsne_documents(histograms)
+        _require_labels_within(labels, label_names, "render_tsne_projection")
+        _require_distinct_histograms(histograms)
 
         perplexity = min(30, len(documents) - 1)
         tsne = TSNE(n_components=2, perplexity=perplexity, random_state=42)
@@ -165,7 +224,9 @@ class MatplotlibFigureRenderer(FigureRenderer):
         label_names: List[str],
         output_path: str,
     ) -> None:
-        cm = confusion_matrix(y_true, y_pred)
+        _require_predictions(y_true, y_pred)
+        _require_labels_within([*y_true, *y_pred], label_names, "render_confusion_matrix")
+        cm = confusion_matrix(y_true, y_pred, labels=range(len(label_names)))
 
         fig, ax = plt.subplots(figsize=(8, 8))
         im = ax.imshow(cm, interpolation="nearest", cmap=matplotlib.colormaps["Blues"])
@@ -207,6 +268,8 @@ class MatplotlibFigureRenderer(FigureRenderer):
         output_path: str,
         top_colors: int = 24,
     ) -> None:
+        _require_label_names(label_names)
+        _require_codebook_sized_histograms(documents, codebook)
         fig, axes = plt.subplots(len(label_names), 1, figsize=(12, 1.5 * len(label_names)))
         axes = np.atleast_1d(axes)
 
