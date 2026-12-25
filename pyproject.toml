@@ -44,6 +44,7 @@ testing = [
     "assertpy",
     "bandit",
     "httpx",
+    "hypothesis>=6.177",
     "mypy",
     "pip-audit",
     "pytest",
@@ -112,7 +113,7 @@ explicit = true
 
 [tool.pytest.ini_options]
 addopts = ["--verbose", "-m", "not benchmark"]
-norecursedirs = [".tox", ".vagrant", "build", "dist"]
+norecursedirs = [".tox", ".vagrant", ".hypothesis", "build", "dist"]
 testpaths = ["tests"]
 filterwarnings = [
     'ignore:Deprecated call to \`pkg_resources.declare_namespace:DeprecationWarning',
