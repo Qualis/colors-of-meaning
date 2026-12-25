@@ -1,9 +1,10 @@
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import numpy as np
 import pytest
 
+from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
 from colors_of_meaning.interface.cli.visualize_corpus import (
     VisualizeCorpusArgs,
     main,
@@ -165,47 +166,51 @@ class TestEncodeCorpora:
 
 
 class TestVisualizeCorpusMain:
-    @patch(f"{MODULE}.VisualizeDocumentsUseCase")
+    @patch(f"{MODULE}.VisualizeDocumentsUseCase", autospec=True)
     @patch(f"{MODULE}.MatplotlibFigureRenderer")
     @patch(f"{MODULE}._encode_corpora")
     @patch(f"{MODULE}.SynestheticConfig")
     @patch("builtins.print")
-    def test_should_render_corpus_signatures(
+    def test_should_render_the_corpus_signatures_into_the_output_dir_when_documents_are_encoded(
         self,
-        mock_print: Mock,
-        mock_config_class: Mock,
+        _mock_print: Mock,
+        _mock_config_class: Mock,
         mock_encode_corpora: Mock,
         mock_renderer_class: Mock,
         mock_use_case_class: Mock,
     ) -> None:
-        mock_encode_corpora.return_value = ([Mock()], [0], ["A"], Mock())
-        mock_use_case = Mock()
-        mock_use_case_class.return_value = mock_use_case
+        mock_renderer_class.return_value = create_autospec(FigureRenderer, instance=True)
+        documents, labels, label_names, codebook = [Mock()], [0], ["A"], Mock()
+        mock_encode_corpora.return_value = (documents, labels, label_names, codebook)
 
-        main(VisualizeCorpusArgs())
+        main(VisualizeCorpusArgs(output_dir="out", top_colors=7))
 
-        mock_use_case.execute_corpus_signatures.assert_called_once()
+        mock_use_case_class.return_value.execute_corpus_signatures.assert_called_once_with(
+            documents, labels, label_names, codebook, "out/corpus_color_signatures.png", 7
+        )
 
-    @patch(f"{MODULE}.VisualizeDocumentsUseCase")
+    @patch(f"{MODULE}.VisualizeDocumentsUseCase", autospec=True)
     @patch(f"{MODULE}.MatplotlibFigureRenderer")
     @patch(f"{MODULE}._encode_corpora")
     @patch(f"{MODULE}.SynestheticConfig")
     @patch("builtins.print")
-    def test_should_render_tsne_projection_when_multiple_documents(
+    def test_should_project_the_documents_into_the_output_dir_when_multiple_documents_are_encoded(
         self,
-        mock_print: Mock,
-        mock_config_class: Mock,
+        _mock_print: Mock,
+        _mock_config_class: Mock,
         mock_encode_corpora: Mock,
         mock_renderer_class: Mock,
         mock_use_case_class: Mock,
     ) -> None:
-        mock_encode_corpora.return_value = ([Mock(), Mock()], [0, 1], ["A", "B"], Mock())
-        mock_use_case = Mock()
-        mock_use_case_class.return_value = mock_use_case
+        mock_renderer_class.return_value = create_autospec(FigureRenderer, instance=True)
+        documents, labels, label_names = [Mock(), Mock()], [0, 1], ["A", "B"]
+        mock_encode_corpora.return_value = (documents, labels, label_names, Mock())
 
-        main(VisualizeCorpusArgs())
+        main(VisualizeCorpusArgs(output_dir="out"))
 
-        mock_use_case.execute_projection.assert_called_once()
+        mock_use_case_class.return_value.execute_projection.assert_called_once_with(
+            documents, labels, label_names, "out/corpus_color_tsne.png"
+        )
 
     @patch(f"{MODULE}.VisualizeDocumentsUseCase")
     @patch(f"{MODULE}.MatplotlibFigureRenderer")

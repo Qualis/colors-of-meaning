@@ -1,7 +1,13 @@
+from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch, mock_open
+from types import SimpleNamespace
+from typing import Tuple
+from unittest.mock import Mock, call, create_autospec, patch, mock_open
 import numpy as np
 
+from colors_of_meaning.application.use_case.encode_document_use_case import EncodeDocumentUseCase
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
+from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import SentenceEmbeddingAdapter
 from colors_of_meaning.interface.cli.encode import (
     main,
     EncodeArgs,
@@ -12,6 +18,36 @@ from colors_of_meaning.interface.cli.encode import (
     _save_documents,
 )
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+
+MODULE = "colors_of_meaning.interface.cli.encode"
+FIRST_EMBEDDINGS = np.array([[1.0, 2.0]])
+SECOND_EMBEDDINGS = np.array([[3.0, 4.0], [5.0, 6.0]])
+
+
+def _encoding_doubles() -> Tuple[Mock, Mock]:
+    adapter = create_autospec(SentenceEmbeddingAdapter, instance=True)
+    adapter.encode_document_sentences.side_effect = [FIRST_EMBEDDINGS, SECOND_EMBEDDINGS]
+    use_case = create_autospec(EncodeDocumentUseCase, instance=True)
+    use_case.execute.side_effect = [
+        ColoredDocument.from_color_sequence([0], num_bins=2, document_id="first"),
+        ColoredDocument.from_color_sequence([1], num_bins=2, document_id="second"),
+    ]
+    return adapter, use_case
+
+
+def _run_main(args: EncodeArgs) -> SimpleNamespace:
+    with ExitStack() as stack:
+        patched = SimpleNamespace(
+            config_class=stack.enter_context(patch(f"{MODULE}.SynestheticConfig")),
+            load_documents=stack.enter_context(patch(f"{MODULE}._load_documents", return_value=["doc1", "doc2"])),
+            create_use_case=stack.enter_context(patch(f"{MODULE}._create_use_case")),
+            adapter_class=stack.enter_context(patch(f"{MODULE}.SentenceEmbeddingAdapter")),
+            encode_documents=stack.enter_context(patch(f"{MODULE}._encode_documents")),
+            save_documents=stack.enter_context(patch(f"{MODULE}._save_documents")),
+        )
+        stack.enter_context(patch("builtins.print"))
+        main(args)
+    return patched
 
 
 class TestEncodeCLI:
@@ -40,43 +76,68 @@ class TestEncodeCLI:
         mock_mapper.load_weights.assert_called_once_with("model.pth")
         assert result == mock_mapper
 
-    @patch("colors_of_meaning.interface.cli.encode._setup_color_mapper")
-    @patch("colors_of_meaning.interface.cli.encode.load_codebook")
-    @patch("colors_of_meaning.interface.cli.encode.QuantizedColorMapper")
-    @patch("colors_of_meaning.interface.cli.encode.EncodeDocumentUseCase")
-    def test_should_create_use_case(
+    @patch(f"{MODULE}._setup_color_mapper")
+    @patch(f"{MODULE}.load_codebook")
+    @patch(f"{MODULE}.QuantizedColorMapper")
+    @patch(f"{MODULE}.EncodeDocumentUseCase")
+    def test_should_load_the_mapper_weights_and_the_named_codebook_when_creating_use_case(
+        self,
+        _mock_use_case_class: Mock,
+        _mock_quantized_mapper_class: Mock,
+        mock_load_codebook: Mock,
+        mock_setup_mapper: Mock,
+    ) -> None:
+        mock_config = Mock()
+        mock_setup_mapper.return_value = create_autospec(ColorMapper, instance=True)
+
+        _create_use_case(mock_config, "model.pth", "codebook")
+
+        mock_setup_mapper.assert_called_once_with(mock_config, "model.pth")
+        mock_load_codebook.assert_called_once_with("codebook")
+
+    @patch(f"{MODULE}._setup_color_mapper")
+    @patch(f"{MODULE}.load_codebook")
+    @patch(f"{MODULE}.QuantizedColorMapper")
+    @patch(f"{MODULE}.EncodeDocumentUseCase")
+    def test_should_encode_through_the_mapper_quantized_to_the_loaded_codebook_when_creating_use_case(
         self,
         mock_use_case_class: Mock,
         mock_quantized_mapper_class: Mock,
         mock_load_codebook: Mock,
         mock_setup_mapper: Mock,
     ) -> None:
-        mock_config = Mock()
-        mock_mapper = Mock()
-        mock_codebook = Mock()
-        mock_setup_mapper.return_value = mock_mapper
-        mock_load_codebook.return_value = mock_codebook
+        mock_setup_mapper.return_value = create_autospec(ColorMapper, instance=True)
 
-        _create_use_case(mock_config, "model.pth", "codebook")
+        _create_use_case(Mock(), "model.pth", "codebook")
 
-        mock_setup_mapper.assert_called_once()
-        mock_load_codebook.assert_called_once()
+        mock_quantized_mapper_class.assert_called_once_with(
+            mock_setup_mapper.return_value, mock_load_codebook.return_value
+        )
+        mock_use_case_class.assert_called_once_with(mock_quantized_mapper_class.return_value)
 
-    def test_should_encode_documents(self) -> None:
-        mock_adapter = Mock()
-        mock_adapter.encode_document_sentences.return_value = np.array([[1.0, 2.0]])
+    def test_should_return_one_colored_document_per_text_when_encoding(self) -> None:
+        adapter, use_case = _encoding_doubles()
 
-        mock_use_case = Mock()
-        mock_doc = ColoredDocument(histogram=np.array([0.5, 0.5], dtype=np.float64))
-        mock_use_case.execute.return_value = mock_doc
+        result = _encode_documents(["doc1", "doc2"], adapter, use_case, "test")
 
-        documents = ["doc1", "doc2"]
+        assert [document.document_id for document in result] == ["first", "second"]
 
-        result = _encode_documents(documents, mock_adapter, mock_use_case, "test")
+    def test_should_embed_the_sentences_of_each_text_when_encoding(self) -> None:
+        adapter, use_case = _encoding_doubles()
 
-        assert len(result) == 2
-        assert mock_adapter.encode_document_sentences.call_count == 2
-        assert mock_use_case.execute.call_count == 2
+        _encode_documents(["doc1", "doc2"], adapter, use_case, "test")
+
+        assert adapter.encode_document_sentences.call_args_list == [call("doc1"), call("doc2")]
+
+    def test_should_name_each_document_by_split_and_position_when_encoding(self) -> None:
+        adapter, use_case = _encoding_doubles()
+
+        _encode_documents(["doc1", "doc2"], adapter, use_case, "train")
+
+        assert use_case.execute.call_args_list == [
+            call(FIRST_EMBEDDINGS, document_id="train_0"),
+            call(SECOND_EMBEDDINGS, document_id="train_1"),
+        ]
 
     def test_should_print_progress_every_100_documents(self) -> None:
         mock_adapter = Mock()
@@ -93,48 +154,37 @@ class TestEncodeCLI:
         assert len(result) == 100
 
     @patch("builtins.open", new_callable=mock_open)
-    @patch("colors_of_meaning.interface.cli.encode.pickle")
-    def test_should_save_documents(self, mock_pickle: Mock, mock_file: Mock, tmp_path: Path) -> None:
+    @patch(f"{MODULE}.pickle")
+    def test_should_pickle_the_documents_into_the_output_file_when_saving(
+        self, mock_pickle: Mock, mock_file: Mock, tmp_path: Path
+    ) -> None:
         docs = [ColoredDocument(histogram=np.array([0.5, 0.5], dtype=np.float64))]
         output_path = tmp_path / "output.pkl"
 
         _save_documents(docs, str(output_path))
 
-        mock_pickle.dump.assert_called_once()
+        mock_file.assert_called_once_with(str(output_path), "wb")
+        mock_pickle.dump.assert_called_once_with(docs, mock_file.return_value)
 
-    @patch("colors_of_meaning.interface.cli.encode.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.encode._load_documents")
-    @patch("colors_of_meaning.interface.cli.encode._create_use_case")
-    @patch("colors_of_meaning.interface.cli.encode.SentenceEmbeddingAdapter")
-    @patch("colors_of_meaning.interface.cli.encode._encode_documents")
-    @patch("colors_of_meaning.interface.cli.encode._save_documents")
-    @patch("builtins.print")
-    def test_should_execute_encode_workflow(
-        self,
-        mock_print: Mock,
-        mock_save: Mock,
-        mock_encode: Mock,
-        mock_adapter_class: Mock,
-        mock_create_use_case: Mock,
-        mock_load_docs: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
-    ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
+    def test_should_encode_the_loaded_documents_with_the_created_use_case_when_running(self) -> None:
+        patched = _run_main(EncodeArgs(split="validation", model_path="model.pth", codebook_name="codebook_64"))
 
-        mock_load_docs.return_value = ["doc1", "doc2"]
-        mock_encode.return_value = []
-
-        args = EncodeArgs(
-            config=str(tmp_path / "config.yaml"),
-            dataset_path=str(tmp_path / "data.txt"),
-            output_path=str(tmp_path / "output.pkl"),
+        patched.create_use_case.assert_called_once_with(
+            patched.config_class.from_yaml.return_value, "model.pth", "codebook_64"
+        )
+        patched.encode_documents.assert_called_once_with(
+            patched.load_documents.return_value,
+            patched.adapter_class.return_value,
+            patched.create_use_case.return_value,
+            "validation",
         )
 
-        main(args)
+    def test_should_load_the_documents_from_the_dataset_path_when_running(self) -> None:
+        patched = _run_main(EncodeArgs(dataset_path="data.txt"))
 
-        mock_load_docs.assert_called_once()
-        mock_create_use_case.assert_called_once()
-        mock_encode.assert_called_once()
-        mock_save.assert_called_once()
+        patched.load_documents.assert_called_once_with("data.txt")
+
+    def test_should_save_what_it_encoded_to_the_output_path_when_running(self) -> None:
+        patched = _run_main(EncodeArgs(output_path="out.pkl"))
+
+        patched.save_documents.assert_called_once_with(patched.encode_documents.return_value, "out.pkl")

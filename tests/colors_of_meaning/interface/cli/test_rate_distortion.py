@@ -1,10 +1,13 @@
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, create_autospec
 
 import numpy as np
 import pytest
 
 from colors_of_meaning.application.use_case.evaluate_use_case import EvaluateUseCase
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
+from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.rate_distortion_point import (
     RateDistortionFrontier,
@@ -202,16 +205,22 @@ class TestSourceFlags:
 class TestRateDistortionCli:
     def _setup(self, mocker, tmp_path, frontier, **overrides) -> SimpleNamespace:
         mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = Mock()
-        dataset = mocker.patch(f"{MODULE}.AGNewsDatasetAdapter")
+        dataset = mocker.patch(
+            f"{MODULE}.AGNewsDatasetAdapter", return_value=create_autospec(DatasetRepository, instance=True)
+        )
         dataset.return_value.get_samples.return_value = [Mock(text="a"), Mock(text="b")]
-        documents = mocker.patch(f"{MODULE}.DocumentCorpusDatasetAdapter")
+        documents = mocker.patch(
+            f"{MODULE}.DocumentCorpusDatasetAdapter", return_value=create_autospec(DatasetRepository, instance=True)
+        )
         documents.return_value.get_samples.return_value = [Mock(text="a"), Mock(text="b")]
         embedding = mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
         embedding.return_value.encode_batch.return_value = np.zeros((2, 8), dtype=np.float32)
-        mocker.patch(f"{MODULE}.create_color_mapper")
+        mocker.patch(f"{MODULE}.create_color_mapper", return_value=create_autospec(ColorMapper, instance=True))
         use_case = mocker.patch(f"{MODULE}.RateDistortionSweepUseCase")
         use_case.return_value.execute.return_value = frontier
-        renderer = mocker.patch(f"{MODULE}.MatplotlibFigureRenderer")
+        renderer = mocker.patch(
+            f"{MODULE}.MatplotlibFigureRenderer", return_value=create_autospec(FigureRenderer, instance=True)
+        )
         mocker.patch("builtins.print")
         args = RateDistortionArgs(
             output_path=str(tmp_path / "rate_distortion.md"),
@@ -497,14 +506,21 @@ class TestSweepAxisValidation:
 
 
 class TestSweepFanOut:
-    def test_should_run_one_sweep_per_distance_and_seed(self, mocker, tmp_path) -> None:
+    def test_should_run_one_sweep_per_distance_and_seed_when_both_axes_are_swept(self, mocker, tmp_path) -> None:
+        mocker.patch(f"{MODULE}._build_evaluate_factory", side_effect=lambda *factory_arguments: factory_arguments[-1])
         context = TestRateDistortionCli()._setup(
             mocker, tmp_path, _frontier(), distance=["jensen_shannon", "wasserstein"], seeds=[1, 2], with_accuracy=True
         )
 
         main(context.args)
 
-        assert context.use_case.return_value.execute.call_count == 4
+        sweeps = zip(context.use_case.call_args_list, context.use_case.return_value.execute.call_args_list, strict=True)
+        assert [(built.kwargs["evaluate_use_case_factory"], ran.kwargs["seed"]) for built, ran in sweeps] == [
+            ("jensen_shannon", 1),
+            ("jensen_shannon", 2),
+            ("wasserstein", 1),
+            ("wasserstein", 2),
+        ]
 
     def test_should_pass_each_seed_through_to_the_sweep(self, mocker, tmp_path) -> None:
         context = TestRateDistortionCli()._setup(

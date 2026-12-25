@@ -1,10 +1,11 @@
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import numpy as np
 
 from colors_of_meaning.interface.cli.compress import main, CompressArgs
-from colors_of_meaning.domain.service.compression_baseline import CompressedResult
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
+from colors_of_meaning.domain.service.compression_baseline import CompressedResult, CompressionBaseline
 
 
 def _patched_config() -> Mock:
@@ -33,7 +34,7 @@ class TestCompressCLI:
         mock_config_class.from_yaml.return_value = _patched_config()
         codebook = Mock()
         mock_load_codebook.return_value = codebook
-        mock_np.load.return_value = np.random.randn(5, 8).astype(np.float32)
+        mock_np.load.return_value = np.random.default_rng(0).standard_normal((5, 8)).astype(np.float32)
         mock_color_vq_class.return_value.compress.return_value = CompressedResult(
             compressed_size_bits=100,
             original_size_bits=1000,
@@ -63,7 +64,7 @@ class TestCompressCLI:
     ) -> None:
         mock_config_class.from_yaml.return_value = _patched_config()
         mock_load_codebook.return_value = Mock()
-        embeddings = np.random.randn(5, 8).astype(np.float32)
+        embeddings = np.random.default_rng(0).standard_normal((5, 8)).astype(np.float32)
         mock_np.load.return_value = embeddings
         mock_color_vq_class.return_value.compress.return_value = CompressedResult(
             compressed_size_bits=100,
@@ -100,7 +101,7 @@ class TestCompressCLI:
     ) -> None:
         mock_config_class.from_yaml.return_value = _patched_config()
         mock_load_codebook.return_value = Mock()
-        mock_np.load.return_value = np.random.randn(10, 8).astype(np.float32)
+        mock_np.load.return_value = np.random.default_rng(0).standard_normal((10, 8)).astype(np.float32)
         mock_comparison_class.return_value.execute.return_value = [
             {
                 "method": "color_vq",
@@ -126,7 +127,7 @@ class TestCompressCLI:
     @patch("colors_of_meaning.interface.cli.compress.load_codebook")
     @patch("colors_of_meaning.interface.cli.compress.SynestheticConfig")
     @patch("builtins.print")
-    def test_should_handle_none_reconstruction_error_in_comparison(
+    def test_should_print_the_distortion_as_not_available_when_a_baseline_reports_none(
         self,
         mock_print: Mock,
         mock_config_class: Mock,
@@ -141,7 +142,11 @@ class TestCompressCLI:
     ) -> None:
         mock_config_class.from_yaml.return_value = _patched_config()
         mock_load_codebook.return_value = Mock()
-        mock_np.load.return_value = np.random.randn(10, 8).astype(np.float32)
+        mock_np.load.return_value = np.random.default_rng(0).standard_normal((10, 8)).astype(np.float32)
+        mock_mapper_class.return_value = create_autospec(ColorMapper, instance=True)
+        mock_gzip_class.return_value = create_autospec(CompressionBaseline, instance=True)
+        mock_pq_class.return_value = create_autospec(CompressionBaseline, instance=True)
+        mock_color_vq_class.return_value = create_autospec(CompressionBaseline, instance=True)
         mock_comparison_class.return_value.execute.return_value = [
             {
                 "method": "gzip",
@@ -155,4 +160,4 @@ class TestCompressCLI:
 
         main(CompressArgs(compare_baselines=True, embeddings_path=str(tmp_path / "embeddings.npy")))
 
-        assert mock_print.call_count > 0
+        mock_print.assert_any_call("gzip                      embedding      2.00x       50.00           N/A   MSE")

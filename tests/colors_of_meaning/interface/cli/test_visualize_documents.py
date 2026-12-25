@@ -1,9 +1,10 @@
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
 import numpy as np
 import pytest
 
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.interface.cli.visualize_documents import (
     BookColour,
     VisualizeDocumentsArgs,
@@ -174,7 +175,9 @@ class TestEncodeBook:
 class TestEncodeBooks:
     @patch(f"{MODULE}._encode_book")
     @patch(f"{MODULE}.discover_author_works")
-    def test_should_skip_paths_that_are_not_files(self, discover: Mock, encode_book: Mock, tmp_path: Path) -> None:
+    def test_should_encode_only_the_regular_files_when_a_discovered_path_is_a_directory(
+        self, discover: Mock, encode_book: Mock, tmp_path: Path
+    ) -> None:
         real_file = tmp_path / "austen" / "emma.txt"
         real_file.parent.mkdir(parents=True)
         real_file.write_text("body", encoding="utf-8")
@@ -182,10 +185,11 @@ class TestEncodeBooks:
         directory.mkdir(parents=True)
         discover.return_value = [real_file, directory]
         encode_book.return_value = _book("austen", "emma")
+        args, image_use_case, embedding_adapter = VisualizeDocumentsArgs(output_dir="out"), Mock(), Mock()
 
-        _encode_books(VisualizeDocumentsArgs(), Mock(), Mock())
+        _encode_books(args, image_use_case, embedding_adapter)
 
-        encode_book.assert_called_once()
+        encode_book.assert_called_once_with(real_file, args, image_use_case, embedding_adapter)
 
     @patch(f"{MODULE}._encode_book")
     @patch(f"{MODULE}.discover_author_works")
@@ -267,18 +271,23 @@ class TestVisualizeDocumentsMain:
         mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = _config()
         mocker.patch(f"{MODULE}._build_encoder", return_value=(Mock(), Mock()))
         mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
-        mocker.patch(f"{MODULE}._build_document_corpus")
+        mocker.patch(f"{MODULE}._build_document_corpus", return_value=create_autospec(DatasetRepository, instance=True))
         mocker.patch(f"{MODULE}.EncodeDocumentToImageUseCase")
         return mocker.patch(f"{MODULE}._render_figures")
 
-    def test_should_render_figures_when_documents_and_books_exist(self, mocker) -> None:
+    def test_should_render_the_encoded_paragraphs_and_books_when_both_exist(self, mocker) -> None:
         render_figures = self._patch_main(mocker)
-        mocker.patch(f"{MODULE}._encode_paragraph_documents", return_value=([Mock()], [0], ["austen"]))
-        mocker.patch(f"{MODULE}._encode_books", return_value=[_book("austen", "emma")])
+        codebook = Mock()
+        mocker.patch(f"{MODULE}._build_encoder", return_value=(Mock(), codebook))
+        documents, labels, label_names = [Mock()], [0], ["austen"]
+        mocker.patch(f"{MODULE}._encode_paragraph_documents", return_value=(documents, labels, label_names))
+        books = [_book("austen", "emma")]
+        mocker.patch(f"{MODULE}._encode_books", return_value=books)
+        args = VisualizeDocumentsArgs()
 
-        main(VisualizeDocumentsArgs())
+        main(args)
 
-        render_figures.assert_called_once()
+        render_figures.assert_called_once_with(args, documents, labels, label_names, books, codebook)
 
     def test_should_raise_when_no_paragraphs_are_encoded(self, mocker) -> None:
         self._patch_main(mocker)

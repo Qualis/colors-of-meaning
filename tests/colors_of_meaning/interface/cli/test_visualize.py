@@ -1,8 +1,54 @@
-from unittest.mock import Mock, patch
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import Mock, call, create_autospec, patch
 
 import pytest
 
+from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
+from colors_of_meaning.domain.repository.color_codebook_repository import ColorCodebookRepository
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.domain.service.classifier import Classifier
+from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
 from colors_of_meaning.interface.cli.visualize import VisualizeArgs, main
+
+VISUALIZE = "colors_of_meaning.interface.cli.visualize"
+LABEL_NAMES = ["World", "Sports"]
+SAMPLES_BY_SPLIT = {
+    "train": [
+        EvaluationSample(text="match report", label=1, split="train"),
+        EvaluationSample(text="summit talks", label=0, split="train"),
+    ],
+    "test": [
+        EvaluationSample(text="election night", label=0, split="test"),
+        EvaluationSample(text="final score", label=1, split="test"),
+    ],
+}
+
+
+def _dataset() -> Mock:
+    dataset = create_autospec(DatasetRepository, instance=True)
+    dataset.get_samples.side_effect = lambda split, max_samples=None, seed=None: SAMPLES_BY_SPLIT[split]
+    dataset.get_label_names.return_value = LABEL_NAMES
+    return dataset
+
+
+def _run_document_visualization(args: VisualizeArgs) -> SimpleNamespace:
+    with ExitStack() as stack:
+        patched = SimpleNamespace(
+            config_class=stack.enter_context(patch(f"{VISUALIZE}.SynestheticConfig")),
+            dataset_class=stack.enter_context(patch(f"{VISUALIZE}.AGNewsDatasetAdapter")),
+            encode_samples=stack.enter_context(patch(f"{VISUALIZE}._encode_samples")),
+            create_classifier=stack.enter_context(patch(f"{VISUALIZE}._create_classifier")),
+            renderer_class=stack.enter_context(patch(f"{VISUALIZE}.MatplotlibFigureRenderer")),
+            use_case_class=stack.enter_context(patch(f"{VISUALIZE}.VisualizeDocumentsUseCase", autospec=True)),
+        )
+        stack.enter_context(patch("builtins.print"))
+        patched.dataset_class.return_value = _dataset()
+        patched.renderer_class.return_value = create_autospec(FigureRenderer, instance=True)
+        patched.create_classifier.return_value = create_autospec(Classifier, instance=True)
+        patched.create_classifier.return_value.predict.return_value = [1, 1]
+        main(args)
+    return patched
 
 
 class TestVisualizeArgs:
@@ -33,24 +79,24 @@ class TestVisualizeArgs:
 
 
 class TestVisualizeCLICodebook:
-    @patch("colors_of_meaning.interface.cli.visualize.MatplotlibFigureRenderer")
-    @patch("colors_of_meaning.interface.cli.visualize.FileColorCodebookRepository")
-    @patch("colors_of_meaning.interface.cli.visualize.VisualizeCodebookUseCase")
+    @patch(f"{VISUALIZE}.MatplotlibFigureRenderer")
+    @patch(f"{VISUALIZE}.FileColorCodebookRepository")
+    @patch(f"{VISUALIZE}.VisualizeCodebookUseCase", autospec=True)
     @patch("builtins.print")
-    def test_should_execute_codebook_visualization(
+    def test_should_render_the_stored_codebook_into_the_output_dir_when_type_is_codebook(
         self,
-        mock_print: Mock,
+        _mock_print: Mock,
         mock_use_case_class: Mock,
         mock_repo_class: Mock,
         mock_renderer_class: Mock,
     ) -> None:
-        mock_use_case = Mock()
-        mock_use_case_class.return_value = mock_use_case
+        mock_repo_class.return_value = create_autospec(ColorCodebookRepository, instance=True)
+        mock_renderer_class.return_value = create_autospec(FigureRenderer, instance=True)
 
-        args = VisualizeArgs(visualization_type="codebook", codebook_name="codebook_4096")
-        main(args)
+        main(VisualizeArgs(visualization_type="codebook", output_dir="out"))
 
-        mock_use_case.execute.assert_called_once()
+        mock_use_case_class.assert_called_once_with(mock_repo_class.return_value, mock_renderer_class.return_value)
+        mock_use_case_class.return_value.execute.assert_called_once_with("codebook_4096", "out/codebook_palette.png")
 
     @patch("colors_of_meaning.interface.cli.visualize.MatplotlibFigureRenderer")
     @patch("colors_of_meaning.interface.cli.visualize.FileColorCodebookRepository")
@@ -73,37 +119,21 @@ class TestVisualizeCLICodebook:
 
 
 class TestVisualizeCLIHistograms:
-    @patch("colors_of_meaning.interface.cli.visualize._encode_samples")
-    @patch("colors_of_meaning.interface.cli.visualize.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.visualize.AGNewsDatasetAdapter")
-    @patch("colors_of_meaning.interface.cli.visualize.MatplotlibFigureRenderer")
-    @patch("colors_of_meaning.interface.cli.visualize.VisualizeDocumentsUseCase")
-    @patch("builtins.print")
-    def test_should_execute_histograms_visualization(
-        self,
-        mock_print: Mock,
-        mock_use_case_class: Mock,
-        mock_renderer_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        mock_encode_samples: Mock,
-    ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
-        mock_dataset = Mock()
-        mock_sample = Mock()
-        mock_sample.label = 0
-        mock_dataset.get_samples.return_value = [mock_sample]
-        mock_dataset.get_label_names.return_value = ["Class A"]
-        mock_dataset_class.return_value = mock_dataset
-        mock_encode_samples.return_value = [Mock()]
-        mock_use_case = Mock()
-        mock_use_case_class.return_value = mock_use_case
+    def test_should_encode_the_test_split_with_the_named_model_and_codebook_when_type_is_histograms(self) -> None:
+        patched = _run_document_visualization(
+            VisualizeArgs(visualization_type="histograms", model_path="model.pth", codebook_name="codebook_64")
+        )
 
-        args = VisualizeArgs(visualization_type="histograms")
-        main(args)
+        patched.encode_samples.assert_called_once_with(
+            SAMPLES_BY_SPLIT["test"], patched.config_class.from_yaml.return_value, "model.pth", "codebook_64"
+        )
 
-        mock_use_case.execute_histograms.assert_called_once()
+    def test_should_render_the_encoded_documents_under_their_labels_when_type_is_histograms(self) -> None:
+        patched = _run_document_visualization(VisualizeArgs(visualization_type="histograms", output_dir="out"))
+
+        patched.use_case_class.return_value.execute_histograms.assert_called_once_with(
+            patched.encode_samples.return_value, [0, 1], LABEL_NAMES, "out/document_histograms.png"
+        )
 
     @patch("colors_of_meaning.interface.cli.visualize._encode_samples")
     @patch("colors_of_meaning.interface.cli.visualize.SynestheticConfig")
@@ -139,107 +169,33 @@ class TestVisualizeCLIHistograms:
 
 
 class TestVisualizeCLIProjection:
-    @patch("colors_of_meaning.interface.cli.visualize._encode_samples")
-    @patch("colors_of_meaning.interface.cli.visualize.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.visualize.AGNewsDatasetAdapter")
-    @patch("colors_of_meaning.interface.cli.visualize.MatplotlibFigureRenderer")
-    @patch("colors_of_meaning.interface.cli.visualize.VisualizeDocumentsUseCase")
-    @patch("builtins.print")
-    def test_should_execute_projection_visualization(
-        self,
-        mock_print: Mock,
-        mock_use_case_class: Mock,
-        mock_renderer_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        mock_encode_samples: Mock,
-    ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
-        mock_dataset = Mock()
-        mock_sample = Mock()
-        mock_sample.label = 0
-        mock_dataset.get_samples.return_value = [mock_sample]
-        mock_dataset.get_label_names.return_value = ["Class A"]
-        mock_dataset_class.return_value = mock_dataset
-        mock_encode_samples.return_value = [Mock()]
-        mock_use_case = Mock()
-        mock_use_case_class.return_value = mock_use_case
+    def test_should_project_the_encoded_documents_under_their_labels_when_type_is_projection(self) -> None:
+        patched = _run_document_visualization(VisualizeArgs(visualization_type="projection", output_dir="out"))
 
-        args = VisualizeArgs(visualization_type="projection")
-        main(args)
-
-        mock_use_case.execute_projection.assert_called_once()
+        patched.use_case_class.return_value.execute_projection.assert_called_once_with(
+            patched.encode_samples.return_value, [0, 1], LABEL_NAMES, "out/tsne_projection.png"
+        )
 
 
 class TestVisualizeCLIConfusionMatrix:
-    @patch("colors_of_meaning.interface.cli.visualize._create_classifier")
-    @patch("colors_of_meaning.interface.cli.visualize.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.visualize.AGNewsDatasetAdapter")
-    @patch("colors_of_meaning.interface.cli.visualize.MatplotlibFigureRenderer")
-    @patch("colors_of_meaning.interface.cli.visualize.VisualizeDocumentsUseCase")
-    @patch("builtins.print")
-    def test_should_execute_confusion_matrix_visualization(
+    def test_should_render_the_test_labels_against_the_predictions_when_type_is_confusion_matrix(self) -> None:
+        patched = _run_document_visualization(
+            VisualizeArgs(visualization_type="confusion_matrix", method="hnsw", output_dir="out")
+        )
+
+        patched.use_case_class.return_value.execute_confusion_matrix.assert_called_once_with(
+            [0, 1], [1, 1], LABEL_NAMES, "out/confusion_matrix_hnsw.png"
+        )
+
+    def test_should_fit_on_the_train_split_before_predicting_the_test_split_when_type_is_confusion_matrix(
         self,
-        mock_print: Mock,
-        mock_use_case_class: Mock,
-        mock_renderer_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        mock_create_classifier: Mock,
     ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
-        mock_dataset = Mock()
-        mock_sample = Mock()
-        mock_sample.label = 0
-        mock_dataset.get_samples.return_value = [mock_sample]
-        mock_dataset.get_label_names.return_value = ["Class A"]
-        mock_dataset_class.return_value = mock_dataset
-        mock_classifier = Mock()
-        mock_classifier.predict.return_value = [0]
-        mock_create_classifier.return_value = mock_classifier
-        mock_use_case = Mock()
-        mock_use_case_class.return_value = mock_use_case
+        patched = _run_document_visualization(VisualizeArgs(visualization_type="confusion_matrix"))
 
-        args = VisualizeArgs(visualization_type="confusion_matrix")
-        main(args)
-
-        mock_use_case.execute_confusion_matrix.assert_called_once()
-
-    @patch("colors_of_meaning.interface.cli.visualize._create_classifier")
-    @patch("colors_of_meaning.interface.cli.visualize.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.visualize.AGNewsDatasetAdapter")
-    @patch("colors_of_meaning.interface.cli.visualize.MatplotlibFigureRenderer")
-    @patch("colors_of_meaning.interface.cli.visualize.VisualizeDocumentsUseCase")
-    @patch("builtins.print")
-    def test_should_fit_classifier_before_prediction(
-        self,
-        mock_print: Mock,
-        mock_use_case_class: Mock,
-        mock_renderer_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        mock_create_classifier: Mock,
-    ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
-        mock_dataset = Mock()
-        mock_sample = Mock()
-        mock_sample.label = 0
-        mock_dataset.get_samples.return_value = [mock_sample]
-        mock_dataset.get_label_names.return_value = ["Class A"]
-        mock_dataset_class.return_value = mock_dataset
-        mock_classifier = Mock()
-        mock_classifier.predict.return_value = [0]
-        mock_create_classifier.return_value = mock_classifier
-        mock_use_case = Mock()
-        mock_use_case_class.return_value = mock_use_case
-
-        args = VisualizeArgs(visualization_type="confusion_matrix")
-        main(args)
-
-        mock_classifier.fit.assert_called_once()
+        assert patched.create_classifier.return_value.mock_calls == [
+            call.fit(SAMPLES_BY_SPLIT["train"]),
+            call.predict(SAMPLES_BY_SPLIT["test"]),
+        ]
 
 
 class TestVisualizeCLIUnknownType:
