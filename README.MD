@@ -490,6 +490,7 @@ the lock.
 | `./bin/run-local -c` | Run the API locally |
 | `./bin/smoke-service <image>` | Start a service image and check it is live, non-root, echoes and logs a request's correlation ID, and stops cleanly |
 | `./bin/generate` | Regenerate every artifact under `reports/` |
+| `tox -e cli -- <command> [flags]` | Run any CLI command but `generate` through the `colors-of-meaning-cli` dispatcher; `<command>` is its tox environment name, and `tox -e cli -- --help` lists them. Under tox, `generate` runs with `tox -e generate`, the only environment that passes its API key ([details](docs/cli.md#cli)) |
 
 Every science and visualization command is in [`docs/cli.md`](docs/cli.md). Shell scripts are
 checked with `shellcheck -x ./*.sh bin/*` and playbooks with
