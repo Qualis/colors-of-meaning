@@ -11,23 +11,16 @@ from colors_of_meaning.application.use_case.encode_document_use_case import (
 from colors_of_meaning.application.use_case.evaluate_grounding_use_case import (
     EvaluateGroundingUseCase,
 )
-from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.grounding_report import GroundingReport
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
-from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -70,7 +63,7 @@ class GroundingArgs:
     codebook_name: str = "codebook_4096"
     mapper: Literal["structured", "plain"] = "plain"
     threshold: float = 25.0
-    metric: Literal["jensen_shannon", "exact"] = "exact"
+    distance: DistanceMetric = "wasserstein"
     output_path: str = "reports/grounding_audit.md"
 
 
@@ -86,18 +79,10 @@ def _build_mapper(args: GroundingArgs, config: SynestheticConfig) -> ColorMapper
     return mapper
 
 
-def _create_distance_calculator(metric: str, codebook: ColorCodebook, config: SynestheticConfig) -> DistanceCalculator:
-    if metric == "jensen_shannon":
-        return JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
-    if metric == "exact":
-        return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg)
-    raise ValueError(f"Unknown metric: {metric}")
-
-
 def _build_pipeline(args: GroundingArgs, config: SynestheticConfig) -> GroundingPipeline:
     codebook = load_codebook(args.codebook_name)
     encode = EncodeDocumentUseCase(QuantizedColorMapper(_build_mapper(args, config), codebook))
-    use_case = EvaluateGroundingUseCase(_create_distance_calculator(args.metric, codebook, config))
+    use_case = EvaluateGroundingUseCase(create_distance_calculator(args.distance, codebook, config.distance))
     return GroundingPipeline(embedder=SentenceEmbeddingAdapter(), encode=encode, use_case=use_case)
 
 
@@ -139,7 +124,7 @@ def _reproduce_command(args: GroundingArgs) -> str:
     return (
         f"tox -e grounding -- --sample {args.sample} --config {args.config} "
         f"--model-path {args.model_path} --codebook-name {args.codebook_name} "
-        f"--mapper {args.mapper} --metric {args.metric} --threshold {args.threshold}"
+        f"--mapper {args.mapper} --distance {args.distance} --threshold {args.threshold}"
     )
 
 
@@ -154,7 +139,7 @@ def _report_lines(args: GroundingArgs, sample: RagSample, audited: List[AuditedA
         "Each candidate answer is encoded to a colour distribution over the 4,096-colour codebook and",
         "measured against the uniform **mixture** of the retrieved passages' colour distributions (never a",
         "chroma-cancelling mean of Lab colours). The grounding divergence is the perceptual distance between",
-        f"the answer's colour mass and the retrieved evidence ({args.metric}); answers above the threshold",
+        f"the answer's colour mass and the retrieved evidence ({args.distance}); answers above the threshold",
         f"({args.threshold:g}) are flagged as off-context.",
         "",
         "**This is a distributional off-context signal, not a factuality or citation checker.** A large",
@@ -204,7 +189,7 @@ def _log_startup(args: GroundingArgs, config: SynestheticConfig, sample: RagSamp
             "sample": args.sample,
             "passages": len(sample.passages),
             "answers": len(sample.answers),
-            "metric": args.metric,
+            "distance": args.distance,
             "threshold": args.threshold,
             "seed": config.training.seed,
         },

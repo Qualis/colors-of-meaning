@@ -468,7 +468,7 @@ stage_compass() {
     --model-path "${STRUCTURED_MODEL}" \
     --codebook-name "${AGNEWS_CODEBOOK}" \
     --mapper structured \
-    --metric exact \
+    --distance wasserstein \
     --min-beat-chars 200 \
     --drift-threshold 48.2
 }
@@ -480,7 +480,7 @@ stage_grounding() {
     --model-path "${AGNEWS_MODEL}" \
     --codebook-name "${AGNEWS_CODEBOOK}" \
     --mapper plain \
-    --metric exact \
+    --distance wasserstein \
     --threshold 25.0
 }
 

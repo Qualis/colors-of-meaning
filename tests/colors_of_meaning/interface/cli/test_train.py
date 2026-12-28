@@ -163,7 +163,7 @@ class TestValidationSelection:
         assert result is mock_build.return_value
 
     @patch("colors_of_meaning.interface.cli.train.ValidationAccuracyCheckpointSelector")
-    @patch("colors_of_meaning.interface.cli.train.JensenShannonDistanceCalculator")
+    @patch("colors_of_meaning.interface.cli.train.create_distance_calculator")
     @patch("colors_of_meaning.interface.cli.train.EncodeDocumentUseCase")
     @patch("colors_of_meaning.interface.cli.train.QuantizedColorMapper")
     @patch("colors_of_meaning.interface.cli.train.ColorCodebook")
@@ -185,13 +185,40 @@ class TestValidationSelection:
         config = Mock()
         config.training.batch_size = 8
         config.codebook.bins_per_dimension = 2
-        config.distance.smoothing_epsilon = 1e-8
 
         result = _build_validation_selector(
             TrainArgs(source="documents"), config, Mock(), np.zeros((4, 2)), np.array([0, 0, 1, 1])
         )
 
         assert result is mock_selector.return_value
+
+    def test_should_score_checkpoints_with_the_configured_distance_over_the_configured_uniform_grid(self) -> None:
+        config = Mock()
+        config.training.batch_size = 8
+        config.codebook.bins_per_dimension = 2
+        config.distance.metric = "cosine"
+        with ExitStack() as stack:
+            stack.enter_context(patch("builtins.print"))
+            stack.enter_context(patch(f"{TRAIN}.SentenceEmbeddingAdapter"))
+            stack.enter_context(patch(f"{TRAIN}.ValidationAccuracyCheckpointSelector"))
+            corpus = stack.enter_context(patch(f"{TRAIN}._build_document_corpus"))
+            distance_factory = stack.enter_context(patch(f"{TRAIN}.create_distance_calculator"))
+            corpus.return_value.get_samples.return_value = [Mock(text="a", label=0), Mock(text="b", label=1)]
+
+            _build_validation_selector(
+                TrainArgs(source="documents"), config, Mock(), np.zeros((4, 2)), np.array([0, 0, 1, 1])
+            )
+
+        metric, codebook, distance_config = distance_factory.call_args.args
+        assert (metric, codebook.num_bins, distance_config) == ("cosine", 8, config.distance)
+
+    def test_should_refuse_validation_selection_on_a_learned_codebook_before_loading_any_data(self) -> None:
+        args = TrainArgs(select_on="validation", source="documents", mapper_type="supervised", codebook_mode="learned")
+        with patch(f"{TRAIN}._load_training_data") as load_training_data:
+            with pytest.raises(ValueError, match="cannot be combined with --codebook-mode learned"):
+                main(args)
+
+        assert load_training_data.call_count == 0
 
     @patch("builtins.print")
     def test_should_print_validation_accuracy_when_selecting_on_validation(self, mock_print: Mock) -> None:

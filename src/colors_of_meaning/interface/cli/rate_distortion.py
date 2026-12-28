@@ -24,7 +24,6 @@ from colors_of_meaning.domain.model.rate_distortion_point import (
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
 from colors_of_meaning.domain.service.compression_baseline import CompressionBaseline
-from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
     AGNewsDatasetAdapter,
 )
@@ -50,22 +49,17 @@ from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_colo
 from colors_of_meaning.infrastructure.ml.color_vq_compression_baseline import (
     ColorVqCompressionBaseline,
 )
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.ml.gzip_compression_baseline import (
     GzipCompressionBaseline,
-)
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
 )
 from colors_of_meaning.infrastructure.ml.pq_compression_baseline import (
     PQCompressionBaseline,
 )
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -76,8 +70,7 @@ GZIP = "gzip"
 PQ = "pq"
 DEFAULT_BUDGETS = [2, 4, 8, 16]
 DEFAULT_METHODS = [COLOR_VQ, GZIP, PQ]
-RateDistortionDistance = Literal["wasserstein", "jensen_shannon"]
-DEFAULT_DISTANCES: List[RateDistortionDistance] = ["wasserstein"]
+DEFAULT_DISTANCES: List[DistanceMetric] = ["wasserstein"]
 NO_INVERSION_SUMMARY = (
     "No distance inverts: accuracy is highest at the widest budget, so the earlier inversion was a metric artifact."
 )
@@ -122,7 +115,7 @@ class RateDistortionArgs:
     methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
     model_path: str = "artifacts/models/projector.pth"
     mapper_type: str = "unconstrained"
-    distance: List[RateDistortionDistance] = field(default_factory=lambda: list(DEFAULT_DISTANCES))
+    distance: List[DistanceMetric] = field(default_factory=lambda: list(DEFAULT_DISTANCES))
     seeds: Optional[List[int]] = None
     k_neighbors: int = 5
     with_accuracy: bool = False
@@ -153,16 +146,6 @@ def _build_dataset_repository(args: RateDistortionArgs) -> DatasetRepository:
     return _setup_dataset(args.dataset)
 
 
-def _create_distance_calculator(
-    distance: str, codebook: ColorCodebook, config: SynestheticConfig
-) -> DistanceCalculator:
-    if distance == "wasserstein":
-        return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg)
-    if distance == "jensen_shannon":
-        return JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
-    raise ValueError(f"Unknown distance: {distance}")
-
-
 def _pq_subquantizers(budget: int) -> int:
     return max(1, int(round(math.log2(budget))))
 
@@ -191,14 +174,14 @@ def _build_evaluate_factory(
     dataset_repository: DatasetRepository,
     embedding_adapter: SentenceEmbeddingAdapter,
     color_mapper: ColorMapper,
-    distance: str,
+    distance: DistanceMetric,
 ) -> EvaluateUseCaseFactory:
     def build(method: str, budget: int) -> Optional[EvaluateUseCase]:
         if method != COLOR_VQ:
             return None
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=budget)
         encode_use_case = EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook))
-        distance_calculator = _create_distance_calculator(distance, codebook, config)
+        distance_calculator = create_distance_calculator(distance, codebook, config.distance)
         classifier = ColorHistogramClassifier(
             embedding_adapter, encode_use_case, distance_calculator, k=args.k_neighbors
         )
@@ -273,14 +256,16 @@ def _reject_empty_sweep_axes(args: RateDistortionArgs) -> None:
     _reject_unusable_budgets(args.budgets)
 
 
-def _sweep_grid(args: RateDistortionArgs, config: SynestheticConfig) -> List[Tuple[str, int]]:
+def _sweep_grid(args: RateDistortionArgs, config: SynestheticConfig) -> List[Tuple[DistanceMetric, int]]:
     seeds = _resolved_seeds(args, config)
     if not args.with_accuracy:
         return [(args.distance[0], seeds[0])]
     return [(distance, seed) for distance in args.distance for seed in seeds]
 
 
-def _run_sweep(inputs: SweepInputs, distance: str, seed: int, methods: Sequence[str]) -> RateDistortionFrontier:
+def _run_sweep(
+    inputs: SweepInputs, distance: DistanceMetric, seed: int, methods: Sequence[str]
+) -> RateDistortionFrontier:
     args = inputs.args
     baseline_factory = _build_baseline_factory(inputs.color_mapper, seed, args.budgets[0])
     evaluate_factory = _build_evaluate_factory(

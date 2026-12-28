@@ -4,20 +4,18 @@ from types import SimpleNamespace
 from unittest.mock import Mock, create_autospec, patch
 
 import pytest
+import tyro
 
 from colors_of_meaning.interface.cli.eval import (
-    DEFAULT_SINKHORN_REG,
     EvalArgs,
     main,
     _build_dataset_repository,
     _build_document_corpus,
     _create_color_classifier,
-    _create_distance_calculator,
     _create_retriever,
     _print_retrieval_results,
     _resolve_max_samples,
     _resolve_paragraphs_per_work,
-    _resolved_sinkhorn_reg,
 )
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.retrieval_evaluation import RetrievalEvaluation
@@ -40,7 +38,7 @@ CLASSIFICATION_COLLABORATORS = (
     "SentenceEmbeddingAdapter",
     "create_color_mapper",
     "load_codebook",
-    "WassersteinDistanceCalculator",
+    "create_distance_calculator",
     "EncodeDocumentUseCase",
 )
 PORTS_BUILT_BY = {
@@ -50,7 +48,7 @@ PORTS_BUILT_BY = {
     "TFIDFClassifier": Classifier,
     "HNSWClassifier": Classifier,
     "ColorHistogramClassifier": Classifier,
-    "WassersteinDistanceCalculator": DistanceCalculator,
+    "create_distance_calculator": DistanceCalculator,
 }
 
 
@@ -88,7 +86,6 @@ def _evaluation_config() -> Mock:
     config = Mock()
     config.training.seed = 7
     config.dataset.max_samples = 400
-    config.distance.sinkhorn_reg = 0.0
     return config
 
 
@@ -130,7 +127,7 @@ def _run_color_classifier_with_mocked_factory(mapper_type: str) -> tuple:
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_codebook"))
         stack.enter_context(
             patch(
-                "colors_of_meaning.interface.cli.eval.WassersteinDistanceCalculator",
+                "colors_of_meaning.interface.cli.eval.create_distance_calculator",
                 return_value=create_autospec(DistanceCalculator, instance=True),
             )
         )
@@ -241,14 +238,15 @@ class TestEvalCLI:
 
         assert "Recall@1: 0.7000\nRecall@5: 0.9000\nRecall@10: 0.9500" in _printed_text(patched.print)
 
-    def test_should_build_the_wasserstein_calculator_from_the_named_codebook_when_method_is_color(self) -> None:
+    def test_should_build_the_requested_distance_over_the_named_codebook_when_method_is_color(self) -> None:
         patched = _run_classification(
-            EvalArgs(method="color", codebook_path="codebook_64"), _evaluation_result({}, bits_per_token=12.0)
+            EvalArgs(method="color", distance="sinkhorn", codebook_path="codebook_64"),
+            _evaluation_result({}, bits_per_token=12.0),
         )
 
         patched.load_codebook.assert_called_once_with("codebook_64")
-        patched.WassersteinDistanceCalculator.assert_called_once_with(
-            codebook=patched.load_codebook.return_value, sinkhorn_reg=0.0
+        patched.create_distance_calculator.assert_called_once_with(
+            "sinkhorn", patched.load_codebook.return_value, patched.SynestheticConfig.from_yaml.return_value.distance
         )
 
     def test_should_classify_color_histograms_with_k_neighbors_when_method_is_color(self) -> None:
@@ -257,7 +255,7 @@ class TestEvalCLI:
         patched.ColorHistogramClassifier.assert_called_once_with(
             patched.SentenceEmbeddingAdapter.return_value,
             patched.EncodeDocumentUseCase.return_value,
-            patched.WassersteinDistanceCalculator.return_value,
+            patched.create_distance_calculator.return_value,
             k=3,
         )
 
@@ -326,41 +324,14 @@ class TestEvalDistanceSelection:
     def test_should_default_distance_to_wasserstein(self) -> None:
         assert EvalArgs().distance == "wasserstein"
 
-    def test_should_create_exact_wasserstein_calculator_when_distance_is_wasserstein(self) -> None:
-        with patch("colors_of_meaning.interface.cli.eval.WassersteinDistanceCalculator") as calculator_class:
-            calculator = _create_distance_calculator("wasserstein", Mock(), Mock())
+    def test_should_accept_cosine_when_parsing_the_distance_flag(self) -> None:
+        assert tyro.cli(EvalArgs, args=["--distance", "cosine"]).distance == "cosine"
 
-        assert calculator is calculator_class.return_value
+    def test_should_exit_with_a_usage_error_when_the_distance_flag_names_exact(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(EvalArgs, args=["--distance", "exact"])
 
-    def test_should_create_jensen_shannon_calculator_when_distance_is_jensen_shannon(self) -> None:
-        with patch("colors_of_meaning.interface.cli.eval.JensenShannonDistanceCalculator") as calculator_class:
-            calculator = _create_distance_calculator("jensen_shannon", Mock(), Mock())
-
-        assert calculator is calculator_class.return_value
-
-    def test_should_use_entropic_regularisation_when_distance_is_sinkhorn(self) -> None:
-        config = Mock()
-        config.distance.sinkhorn_reg = None
-        with patch("colors_of_meaning.interface.cli.eval.WassersteinDistanceCalculator") as calculator_class:
-            _create_distance_calculator("sinkhorn", Mock(), config)
-
-        assert calculator_class.call_args[1]["sinkhorn_reg"] == DEFAULT_SINKHORN_REG
-
-    def test_should_raise_value_error_when_distance_is_unknown(self) -> None:
-        with pytest.raises(ValueError, match="Unknown distance"):
-            _create_distance_calculator("unknown", Mock(), Mock())
-
-    def test_should_default_sinkhorn_reg_when_config_value_is_absent(self) -> None:
-        config = Mock()
-        config.distance.sinkhorn_reg = None
-
-        assert _resolved_sinkhorn_reg(config) == DEFAULT_SINKHORN_REG
-
-    def test_should_keep_config_sinkhorn_reg_when_present(self) -> None:
-        config = Mock()
-        config.distance.sinkhorn_reg = 0.25
-
-        assert _resolved_sinkhorn_reg(config) == 0.25
+        assert exited.value.code == 2
 
     def test_should_override_max_samples_when_argument_is_provided(self) -> None:
         config = Mock()
@@ -392,7 +363,7 @@ def _create_color_retriever_with_mocked_factory() -> tuple:
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.create_color_mapper"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_codebook"))
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval.WassersteinDistanceCalculator"))
+        stack.enter_context(patch("colors_of_meaning.interface.cli.eval.create_distance_calculator"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.EncodeDocumentUseCase"))
         retriever_class = stack.enter_context(patch("colors_of_meaning.interface.cli.eval.ColorHistogramRetriever"))
         stack.enter_context(patch("colors_of_meaning.domain.service.color_mapper.QuantizedColorMapper"))

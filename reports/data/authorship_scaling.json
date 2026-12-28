@@ -1,4 +1,5 @@
 {
+  "distance": "jensen_shannon",
   "points": [
     {
       "paragraphs_per_work": 60,

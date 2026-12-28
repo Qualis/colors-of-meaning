@@ -1,7 +1,36 @@
-from unittest.mock import Mock, patch, mock_open
+import pickle
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from colors_of_meaning.interface.cli.query import main, QueryArgs, _parse_palette
 from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.shared.synesthetic_config import DistanceConfig
+
+MODULE = "colors_of_meaning.interface.cli.query"
+
+
+def _cosine_config(tmp_path: Path) -> str:
+    config_path = tmp_path / "cosine.yaml"
+    config_path.write_text("distance:\n  metric: cosine\n  smoothing_epsilon: 3.0e-7\n")
+    return str(config_path)
+
+
+def _run_query(tmp_path: Path) -> SimpleNamespace:
+    corpus_path = tmp_path / "corpus.pkl"
+    corpus_path.write_bytes(pickle.dumps([]))  # nosemgrep
+    with ExitStack() as stack:
+        stack.enter_context(patch("builtins.print"))
+        patched = SimpleNamespace(
+            load_codebook=stack.enter_context(patch(f"{MODULE}.load_codebook", return_value=Mock(num_bins=8))),
+            create_distance_calculator=stack.enter_context(patch(f"{MODULE}.create_distance_calculator")),
+            CompareDocumentsUseCase=stack.enter_context(patch(f"{MODULE}.CompareDocumentsUseCase")),
+            QueryByPaletteUseCase=stack.enter_context(patch(f"{MODULE}.QueryByPaletteUseCase")),
+        )
+        patched.QueryByPaletteUseCase.return_value.execute.return_value = [("doc_1", 0.5)]
+        main(QueryArgs(config=_cosine_config(tmp_path), encoded_documents=str(corpus_path)))
+    return patched
 
 
 class TestParsePalette:
@@ -46,39 +75,19 @@ class TestParsePalette:
 
 
 class TestQueryCLI:
-    @patch("colors_of_meaning.interface.cli.query.load_codebook")
-    @patch("colors_of_meaning.interface.cli.query.WassersteinDistanceCalculator")
-    @patch("colors_of_meaning.interface.cli.query.CompareDocumentsUseCase")
-    @patch("colors_of_meaning.interface.cli.query.QueryByPaletteUseCase")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("colors_of_meaning.interface.cli.query.pickle")
-    @patch("builtins.print")
-    def test_should_execute_query_workflow(
-        self,
-        mock_print: Mock,
-        mock_pickle: Mock,
-        mock_file: Mock,
-        mock_query_class: Mock,
-        mock_compare_class: Mock,
-        mock_distance_class: Mock,
-        mock_load_codebook: Mock,
-    ) -> None:
-        mock_load_codebook.return_value = Mock(num_bins=8)
+    def test_should_rank_with_the_distance_named_by_the_config_over_the_loaded_codebook(self, tmp_path: Path) -> None:
+        patched = _run_query(tmp_path)
 
-        mock_pickle.load.return_value = []
-
-        mock_query = Mock()
-        mock_query.execute.return_value = [("doc_1", 0.5)]
-        mock_query_class.return_value = mock_query
-
-        args = QueryArgs(
-            palette_json='[{"l": 50, "a": 0, "b": 0, "weight": 1.0}]',
-            encoded_documents="test.pkl",
-            codebook_name="codebook_4096",
-            k=5,
+        patched.create_distance_calculator.assert_called_once_with(
+            "cosine", patched.load_codebook.return_value, DistanceConfig(metric="cosine", smoothing_epsilon=3e-7)
         )
 
-        main(args)
+    def test_should_compare_the_palette_with_the_built_distance(self, tmp_path: Path) -> None:
+        patched = _run_query(tmp_path)
 
-        mock_query.execute.assert_called_once()
-        mock_distance_class.assert_called_once_with(codebook=mock_load_codebook.return_value)
+        patched.CompareDocumentsUseCase.assert_called_once_with(
+            distance_calculator=patched.create_distance_calculator.return_value
+        )
+
+    def test_should_read_the_base_config_when_no_config_is_given(self) -> None:
+        assert QueryArgs().config == "configs/base.yaml"

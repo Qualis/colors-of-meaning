@@ -69,9 +69,9 @@ from colors_of_meaning.infrastructure.persistence.in_memory.in_memory_color_code
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.interface.cli.eval import DistanceChoice, _create_distance_calculator
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -118,7 +118,7 @@ class CompareObjectivesArgs:
     downstream_top_k: int = 2
     downstream_seeds: List[int] = field(default_factory=lambda: list(DEFAULT_DOWNSTREAM_SEEDS))
     budget: int = 4000
-    distance: DistanceChoice = "wasserstein"
+    distance: DistanceMetric = "wasserstein"
     codebook_path: str = "codebook_4096"
     k_neighbors: int = 5
     k_values: List[int] = field(default_factory=lambda: [1, 5, 10])
@@ -287,7 +287,7 @@ def _build_evaluate_factory(
         classifier = ColorHistogramClassifier(
             embedding_adapter,
             encode_use_case,
-            _create_distance_calculator(args.distance, codebook, config),
+            create_distance_calculator(args.distance, codebook, config.distance),
             k=args.k_neighbors,
         )
         return EvaluateUseCase(classifier, SklearnMetricsCalculator(), _setup_dataset(args.dataset))
@@ -305,7 +305,7 @@ def _build_retrieval_factory(
     def build(request: ArmRequest) -> RetrievalEvaluateUseCase:
         encode_use_case = EncodeDocumentUseCase(QuantizedColorMapper(cache.mapper(request), codebook))
         retriever = ColorHistogramRetriever(
-            embedding_adapter, encode_use_case, _create_distance_calculator(args.distance, codebook, config)
+            embedding_adapter, encode_use_case, create_distance_calculator(args.distance, codebook, config.distance)
         )
         return RetrievalEvaluateUseCase(
             retriever, SklearnMetricsCalculator(), _setup_dataset(args.dataset), args.k_values

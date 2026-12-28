@@ -1,19 +1,12 @@
 from dataclasses import dataclass, field
 from typing import List, Literal, Optional
 
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
-from colors_of_meaning.domain.model.color_codebook import ColorCodebook
-from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
     AGNewsDatasetAdapter,
 )
@@ -60,9 +53,6 @@ from colors_of_meaning.domain.service.retriever import Retriever
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
-DistanceChoice = Literal["wasserstein", "sinkhorn", "jensen_shannon"]
-DEFAULT_SINKHORN_REG = 1.0
-
 
 @dataclass
 class EvalArgs:
@@ -70,7 +60,7 @@ class EvalArgs:
     dataset: Literal["ag_news", "imdb", "newsgroups"] = "ag_news"
     method: Literal["color", "tfidf", "hnsw"] = "color"
     task: Literal["classification", "retrieval"] = "classification"
-    distance: DistanceChoice = "wasserstein"
+    distance: DistanceMetric = "wasserstein"
     model_path: str = "artifacts/models/projector.pth"
     codebook_path: str = "codebook_4096"
     k_neighbors: int = 5
@@ -121,22 +111,6 @@ def _build_document_corpus(args: EvalArgs, config: SynestheticConfig) -> Dataset
     )
 
 
-def _create_distance_calculator(
-    distance: str, codebook: ColorCodebook, config: SynestheticConfig
-) -> DistanceCalculator:
-    if distance == "wasserstein":
-        return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg)
-    if distance == "sinkhorn":
-        return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=_resolved_sinkhorn_reg(config))
-    if distance == "jensen_shannon":
-        return JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
-    raise ValueError(f"Unknown distance: {distance}")
-
-
-def _resolved_sinkhorn_reg(config: SynestheticConfig) -> float:
-    return config.distance.sinkhorn_reg if config.distance.sinkhorn_reg else DEFAULT_SINKHORN_REG
-
-
 def _build_color_components(args: EvalArgs, config: SynestheticConfig) -> tuple:
     from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
 
@@ -146,7 +120,7 @@ def _build_color_components(args: EvalArgs, config: SynestheticConfig) -> tuple:
     codebook = load_codebook(args.codebook_path)
     quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
     encode_use_case = EncodeDocumentUseCase(quantized_mapper)
-    distance_calculator = _create_distance_calculator(args.distance, codebook, config)
+    distance_calculator = create_distance_calculator(args.distance, codebook, config.distance)
     return embedding_adapter, encode_use_case, distance_calculator
 
 

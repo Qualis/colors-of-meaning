@@ -6,26 +6,19 @@ from typing import List, Literal
 from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case import (
     AnalyzeNarrativeArcUseCase,
 )
-from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.narrative_arc import NarrativeArc, NarrativeBeat
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
-from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.outline_parser import parse_outline
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -43,7 +36,7 @@ class CompassArgs:
     min_beat_chars: int = 200
     drift_threshold: float = 25.0
     mapper: Literal["structured", "plain"] = "structured"
-    metric: Literal["jensen_shannon", "exact"] = "exact"
+    distance: DistanceMetric = "wasserstein"
     output_path: str = "reports/story_compass.md"
     figure_path: str = "reports/figures/story_compass.png"
 
@@ -59,21 +52,13 @@ def _build_mapper(args: CompassArgs, config: SynestheticConfig) -> ColorMapper:
     return mapper
 
 
-def _create_distance_calculator(metric: str, codebook: ColorCodebook, config: SynestheticConfig) -> DistanceCalculator:
-    if metric == "jensen_shannon":
-        return JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
-    if metric == "exact":
-        return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg)
-    raise ValueError(f"Unknown metric: {metric}")
-
-
 def _build_use_case(args: CompassArgs, config: SynestheticConfig) -> AnalyzeNarrativeArcUseCase:
     codebook = load_codebook(args.codebook_name)
     return AnalyzeNarrativeArcUseCase(
         embedding=SentenceEmbeddingAdapter(),
         structured_mapper=_build_mapper(args, config),
         codebook=codebook,
-        distance_calculator=_create_distance_calculator(args.metric, codebook, config),
+        distance_calculator=create_distance_calculator(args.distance, codebook, config.distance),
     )
 
 
@@ -113,7 +98,7 @@ def _reproduce_command(args: CompassArgs) -> str:
     return (
         f"tox -e compass -- --outline {args.outline} --config {args.config} "
         f"--model-path {args.model_path} --codebook-name {args.codebook_name} "
-        f"--mapper {args.mapper} --metric {args.metric} --min-beat-chars {args.min_beat_chars} "
+        f"--mapper {args.mapper} --distance {args.distance} --min-beat-chars {args.min_beat_chars} "
         f"--drift-threshold {args.drift_threshold}"
     )
 
@@ -128,7 +113,7 @@ def _report_lines(args: CompassArgs, arc: NarrativeArc) -> List[str]:
         "sentence colours, which would cancel chroma. What each axis is shown to carry is measured in",
         "`reports/interpretability.md`. Drift is the perceptual distance between consecutive beat",
         "colour histograms; coherence is each beat's distance to the whole-book palette. Beats whose",
-        f"coherence exceeds the threshold ({args.drift_threshold:g}, metric: {args.metric}) are flagged.",
+        f"coherence exceeds the threshold ({args.drift_threshold:g}, metric: {args.distance}) are flagged.",
         "",
         _provenance_line(),
         "",
@@ -173,7 +158,7 @@ def _log_startup(args: CompassArgs, config: SynestheticConfig, correlation_id: s
             "outline": args.outline,
             "beats": beat_count,
             "mapper": args.mapper,
-            "metric": args.metric,
+            "distance": args.distance,
             "drift_threshold": args.drift_threshold,
             "seed": config.training.seed,
         },

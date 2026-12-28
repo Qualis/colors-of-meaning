@@ -154,10 +154,11 @@ the same references and test set, the scaling sweep's eight checkpoints trained 
 of the gap to TF-IDF is the embedding model and the classifier: MiniLM against TF-IDF, and a
 nearest-neighbour vote against a trained logistic regression.
 
-The scaling sweep scores only the color histogram row, always under Jensen-Shannon distance, and
-more training data helps it. Over 8 seeds, raising the paragraphs-per-work cap moves accuracy from
-0.127 at 60 to 0.141 at 150 and 0.183 at 300 (+0.057 overall, 1.45×), with most of the gain
-between 150 and 300 — [`reports/documents_authorship.md`](reports/documents_authorship.md).
+The scaling sweep scores only the color histogram row, under the run's distance (Jensen-Shannon
+for the committed manifest), and more training data helps it. Over 8 seeds, raising the
+paragraphs-per-work cap moves accuracy from 0.127 at 60 to 0.141 at 150 and 0.183 at 300 (+0.057
+overall, 1.45×), with most of the gain between 150 and 300 —
+[`reports/documents_authorship.md`](reports/documents_authorship.md).
 
 ### Rate–distortion
 
@@ -397,7 +398,7 @@ evidence.
 ![Narrative color compass](reports/figures/story_compass.png)
 
 ```bash
-tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --mapper structured --metric exact --drift-threshold 48.2
+tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --mapper structured --distance wasserstein --drift-threshold 48.2
 ```
 
 **Audit RAG grounding.** Encode an answer and its retrieved passages as color histograms and
@@ -406,7 +407,7 @@ committed sample, a grounded answer scores 13.35 and an off-context answer about
 scores 85.62, against a threshold of 25.
 
 ```bash
-tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml --mapper plain --metric exact --threshold 25
+tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml --mapper plain --distance wasserstein --threshold 25
 ```
 
 **Write a book and audit it.** The projector is a lossy encoder that never runs in reverse, so it
@@ -439,9 +440,9 @@ tox -e authorship -- --config configs/documents.yaml --mapper-type supervised --
 
 The shipped projector is trained from [`configs/agnews_run.yaml`](configs/agnews_run.yaml), which
 pins `training.seed: 42`, `training.device: cpu`, `dataset.max_samples: 400`, the 4,096-color
-codebook, and exact perceptual Lab EMD (`distance.sinkhorn_reg: null`). That 400-sample cap is
-the training-set size of `projector.pth`. Under this config it is also the default sample cap of
-`eval` when `--max-samples` is omitted, and of the training split of `compare_objectives` when
+codebook, and exact perceptual Lab EMD. That 400-sample cap is the training-set size of
+`projector.pth`. Under this config it is also the default sample cap of `eval` when
+`--max-samples` is omitted, and of the training split of `compare_objectives` when
 `--train-samples` is omitted.
 
 ```bash

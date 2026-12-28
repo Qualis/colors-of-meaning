@@ -17,7 +17,6 @@ from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.classifier import Classifier
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
-from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
     AGNewsDatasetAdapter,
 )
@@ -40,24 +39,19 @@ from colors_of_meaning.infrastructure.evaluation.structure_preservation_evaluato
     SpearmanStructurePreservationEvaluator,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
-from colors_of_meaning.infrastructure.ml.cosine_histogram_distance_calculator import (
-    CosineHistogramDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import (
+    create_distance_calculator,
+    distance_metric_named,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_CODEBOOKS = ["grid1024=codebook_1024", "grid4096=codebook_4096", "learned=codebook_learned"]
-DEFAULT_METRICS = ["wasserstein", "jensen_shannon", "cosine"]
+DEFAULT_DISTANCES: List[DistanceMetric] = ["wasserstein", "jensen_shannon", "cosine"]
 COLOR_HISTOGRAM_BITS_PER_TOKEN = 12.0
 MAX_STRUCTURE_SAMPLES = 256
 
@@ -67,23 +61,11 @@ class AblateArgs:
     config: str = "configs/base.yaml"
     dataset: Literal["ag_news", "imdb", "newsgroups"] = "ag_news"
     codebooks: List[str] = field(default_factory=lambda: list(DEFAULT_CODEBOOKS))
-    metrics: List[str] = field(default_factory=lambda: list(DEFAULT_METRICS))
+    distance: List[DistanceMetric] = field(default_factory=lambda: list(DEFAULT_DISTANCES))
     model_path: str = "artifacts/models/projector.pth"
     mapper_type: str = "unconstrained"
     k_neighbors: int = 5
     output_path: str = "artifacts/ablations/sweep.json"
-
-
-def _create_distance_calculator(
-    metric_name: str, codebook: ColorCodebook, config: SynestheticConfig
-) -> DistanceCalculator:
-    if metric_name == "wasserstein":
-        return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg)
-    if metric_name == "jensen_shannon":
-        return JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
-    if metric_name == "cosine":
-        return CosineHistogramDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
-    raise ValueError(f"Unknown metric: {metric_name}")
 
 
 def _parse_codebook_specification(specification: str) -> Tuple[str, ColorCodebook]:
@@ -99,10 +81,10 @@ def _build_classifier_factory(
     config: SynestheticConfig,
     k_neighbors: int,
 ) -> Callable[[ColorCodebook, str], Classifier]:
-    def build(codebook: ColorCodebook, metric_name: str) -> Classifier:
+    def build(codebook: ColorCodebook, distance: str) -> Classifier:
         quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
         encode_use_case = EncodeDocumentUseCase(quantized_mapper)
-        distance_calculator = _create_distance_calculator(metric_name, codebook, config)
+        distance_calculator = create_distance_calculator(distance_metric_named(distance), codebook, config.distance)
         return ColorHistogramClassifier(embedding_adapter, encode_use_case, distance_calculator, k=k_neighbors)
 
     return build
@@ -172,7 +154,7 @@ def _log_startup(args: AblateArgs, config: SynestheticConfig) -> None:
             "correlation_id": current_correlation_id(),
             "dataset": args.dataset,
             "codebooks": args.codebooks,
-            "metrics": args.metrics,
+            "distances": args.distance,
             "seed": config.training.seed,
         },
     )
@@ -194,7 +176,7 @@ def main(args: AblateArgs) -> None:
         color_mapper=color_mapper,
         structure_preservation_evaluator=SpearmanStructurePreservationEvaluator(seed=config.training.seed),
         codebooks=codebooks,
-        metric_names=args.metrics,
+        metric_names=args.distance,
     )
     results = use_case.execute(
         evaluation_embeddings,

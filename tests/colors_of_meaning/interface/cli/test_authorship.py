@@ -121,21 +121,24 @@ class TestHeldOutDistance:
 
         assert calculator.smoothing_epsilon == 3e-7  # type: ignore[attr-defined]
 
-    def test_should_keep_the_scaling_sweep_on_the_config_smoothing_when_the_distance_is_wasserstein(
-        self, mocker
-    ) -> None:
+    def test_should_rank_held_out_paragraphs_with_the_factory_over_the_loaded_codebook(self, mocker) -> None:
+        mocker.patch(f"{MODULE}.ColorHistogramClassifier")
+        distance_factory = mocker.patch(f"{MODULE}.create_distance_calculator")
+        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
+        config = _config()
+
+        _build_color_classifier(AuthorshipArgs(distance="cosine"), config, Mock(), Mock(), codebook)
+
+        distance_factory.assert_called_once_with("cosine", codebook, config.distance)
+
+    def test_should_run_the_scaling_sweep_under_the_runs_distance_and_distance_config(self, mocker) -> None:
         sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
+        config = _config(smoothing_epsilon=3e-7)
 
-        _build_scaling_sweep(AuthorshipArgs(distance="wasserstein"), _config(smoothing_epsilon=3e-7), Mock(), Mock())
+        _build_scaling_sweep(AuthorshipArgs(distance="wasserstein"), config, Mock(), Mock())
 
-        assert sweep.call_args.kwargs["distance_smoothing"] == 3e-7
-
-    def test_should_pass_no_distance_choice_when_building_the_scaling_sweep(self, mocker) -> None:
-        sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
-
-        _build_scaling_sweep(AuthorshipArgs(distance="wasserstein"), _config(), Mock(), Mock())
-
-        assert "distance" not in sweep.call_args.kwargs
+        kwargs = sweep.call_args.kwargs
+        assert (kwargs["metric"], kwargs["distance_config"]) == ("wasserstein", config.distance)
 
 
 class TestCorpusSummary:
@@ -326,17 +329,17 @@ class TestVisualizeCommand:
 
 class TestReportLines:
     def test_should_title_the_report(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report(), 4096)
+        lines = _report_lines(AuthorshipArgs(), _report(), 4096, "jensen_shannon")
 
         assert lines[0].startswith("# Authorship by colour")
 
     def test_should_embed_the_a4_gallery_figure(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report(), 4096)
+        lines = _report_lines(AuthorshipArgs(), _report(), 4096, "jensen_shannon")
 
         assert "![Per-book A4 colour signatures](figures/documents_a4_gallery.png)" in lines
 
     def test_should_point_to_the_lossless_codec(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report(), 4096)
+        lines = _report_lines(AuthorshipArgs(), _report(), 4096, "jensen_shannon")
 
         assert any("Lossless A4 colour-barcode" in line for line in lines)
 
@@ -371,7 +374,7 @@ class TestReportLines:
             "logistic regression over a 5,000-term TF-IDF vocabulary, not a vote",
             "Each whole-text row (document_color, document_code, hnsw) sees at most 256 word-pieces of its "
             "paragraph, while the colour histogram sees every sentence",
-            "The sweep and its manifest use Jensen-Shannon distance whatever `--distance` says:",
+            "The sweep and its manifest use Jensen-Shannon distance:",
             "The projector was trained with author labels on whole-paragraph embeddings. Each control row gives it "
             "a whole paragraph, as in training, while the colour histogram feeds it sentences",
             "The colour rows use a supervised author-contrastive projector.",
@@ -440,9 +443,25 @@ class TestReportLines:
 
         assert "re-ranks them by exact Earth-Mover distance over the colours each paragraph uses" in text
 
+    def test_should_name_the_manifests_distance_when_describing_the_scaling_sweep(self) -> None:
+        text = _report_text(AuthorshipArgs(distance="jensen_shannon"), scaling_distance="wasserstein")
 
-def _report_text(args: AuthorshipArgs, report: Optional[AuthorshipReport] = None, palette_size: int = 4096) -> str:
-    return " ".join(_report_lines(args, _report() if report is None else report, palette_size))
+        assert "The sweep and its manifest use exact Earth-Mover distance:" in text
+
+
+def _report_text(
+    args: AuthorshipArgs,
+    report: Optional[AuthorshipReport] = None,
+    palette_size: int = 4096,
+    scaling_distance: str = "jensen_shannon",
+) -> str:
+    return " ".join(_report_lines(args, _report() if report is None else report, palette_size, scaling_distance))
+
+
+def _jensen_shannon_manifest(tmp_path: Path) -> str:
+    manifest_path = tmp_path / "authorship_scaling.json"
+    manifest_path.write_text('{"distance": "jensen_shannon", "points": []}\n')
+    return str(manifest_path)
 
 
 class TestMain:
@@ -462,7 +481,6 @@ class TestMain:
         mocker.patch(f"{MODULE}.load_codebook").return_value.num_bins = 4096
         mocker.patch(f"{MODULE}._build_evaluate_factory")
         mocker.patch(f"{MODULE}._build_scaling_sweep")
-        mocker.patch(f"{MODULE}.JsonAuthorshipScalingRepository")
         use_case = mocker.patch(f"{MODULE}.AuthorshipReportUseCase")
         use_case.return_value.execute.return_value = report
         mocker.patch("builtins.print")
@@ -474,6 +492,50 @@ class TestMain:
         main(AuthorshipArgs(output_path=output_path))
 
         assert "Authorship by colour" in Path(output_path).read_text()
+
+    def test_should_reuse_the_committed_manifest_when_run_with_the_distance_it_records(
+        self, mocker, tmp_path: Path
+    ) -> None:
+        self._patch_main(mocker, self._adapter(), _report())
+        output_path = tmp_path / "documents_authorship.md"
+
+        main(AuthorshipArgs(distance="jensen_shannon", output_path=str(output_path)))
+
+        assert "use Jensen-Shannon distance:" in output_path.read_text().splitlines()
+
+    def test_should_refuse_a_manifest_of_another_distance_before_loading_the_corpus(
+        self, mocker, tmp_path: Path
+    ) -> None:
+        self._patch_main(mocker, self._adapter(), _report())
+        corpus = mocker.patch(f"{MODULE}._build_document_corpus")
+
+        with pytest.raises(ValueError, match="computed with jensen_shannon, but this run uses --distance wasserstein"):
+            main(
+                AuthorshipArgs(
+                    distance="wasserstein",
+                    scaling_manifest=_jensen_shannon_manifest(tmp_path),
+                    output_path=str(tmp_path / "x.md"),
+                )
+            )
+
+        assert corpus.call_count == 0
+
+    def test_should_accept_a_manifest_of_another_distance_when_the_scaling_is_refreshed(
+        self, mocker, tmp_path: Path
+    ) -> None:
+        self._patch_main(mocker, self._adapter(), _report())
+        output_path = tmp_path / "documents_authorship.md"
+
+        main(
+            AuthorshipArgs(
+                distance="wasserstein",
+                refresh_scaling=True,
+                scaling_manifest=_jensen_shannon_manifest(tmp_path),
+                output_path=str(output_path),
+            )
+        )
+
+        assert "Authorship by colour" in output_path.read_text()
 
     def test_should_raise_when_no_authors_qualify(self, mocker, tmp_path: Path) -> None:
         adapter = Mock()

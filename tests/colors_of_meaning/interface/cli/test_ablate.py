@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+import tyro
 from assertpy import assert_that
 
 from colors_of_meaning.domain.model.ablation_result import AblationResult
@@ -15,7 +16,6 @@ from colors_of_meaning.interface.cli.ablate import (
     MAX_STRUCTURE_SAMPLES,
     main,
     _build_classifier_factory,
-    _create_distance_calculator,
     _parse_codebook_specification,
     _structure_sample_budget,
 )
@@ -29,9 +29,13 @@ def _scripted_results() -> List[AblationResult]:
     ]
 
 
-def _run_main(tmp_path: Path, scripted_results: List[AblationResult]) -> Tuple[Mock, Path]:
+def _run_main(
+    tmp_path: Path, scripted_results: List[AblationResult], distance: Tuple[str, ...] = ("wasserstein", "cosine")
+) -> Tuple[Mock, Path, Mock]:
     output_path = tmp_path / "sweep.json"
-    args = AblateArgs(config="configs/base.yaml", dataset="ag_news", output_path=str(output_path))
+    args = AblateArgs(
+        config="configs/base.yaml", dataset="ag_news", distance=list(distance), output_path=str(output_path)
+    )
     with ExitStack() as stack:
         config = Mock()
         config.training.seed = 42
@@ -65,7 +69,7 @@ def _run_main(tmp_path: Path, scripted_results: List[AblationResult]) -> Tuple[M
 
         print_mock = stack.enter_context(patch("builtins.print"))
         main(args)
-    return print_mock, output_path
+    return print_mock, output_path, use_case_class
 
 
 def _printed_lines(print_mock: Mock) -> List[str]:
@@ -73,37 +77,26 @@ def _printed_lines(print_mock: Mock) -> List[str]:
 
 
 class TestAblateCLI:
-    def test_should_default_metrics_when_args_created(self) -> None:
+    def test_should_default_the_distances_when_args_created(self) -> None:
         args = AblateArgs()
 
-        assert args.metrics == ["wasserstein", "jensen_shannon", "cosine"]
+        assert args.distance == ["wasserstein", "jensen_shannon", "cosine"]
+
+    def test_should_read_every_listed_distance_when_parsing_the_distance_flag(self) -> None:
+        args = tyro.cli(AblateArgs, args=["--distance", "sinkhorn", "cosine"])
+
+        assert args.distance == ["sinkhorn", "cosine"]
+
+    def test_should_exit_with_a_usage_error_when_the_retired_metrics_flag_is_given(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(AblateArgs, args=["--metrics", "cosine"])
+
+        assert exited.value.code == 2
 
     def test_should_default_codebooks_when_args_created(self) -> None:
         args = AblateArgs()
 
         assert args.codebooks == ["grid1024=codebook_1024", "grid4096=codebook_4096", "learned=codebook_learned"]
-
-    def test_should_create_wasserstein_calculator_when_metric_is_wasserstein(self) -> None:
-        with patch("colors_of_meaning.interface.cli.ablate.WassersteinDistanceCalculator") as calculator_class:
-            calculator = _create_distance_calculator("wasserstein", Mock(), Mock())
-
-        assert calculator is calculator_class.return_value
-
-    def test_should_create_jensen_shannon_calculator_when_metric_is_jensen_shannon(self) -> None:
-        with patch("colors_of_meaning.interface.cli.ablate.JensenShannonDistanceCalculator") as calculator_class:
-            calculator = _create_distance_calculator("jensen_shannon", Mock(), Mock())
-
-        assert calculator is calculator_class.return_value
-
-    def test_should_create_cosine_calculator_when_metric_is_cosine(self) -> None:
-        with patch("colors_of_meaning.interface.cli.ablate.CosineHistogramDistanceCalculator") as calculator_class:
-            calculator = _create_distance_calculator("cosine", Mock(), Mock())
-
-        assert calculator is calculator_class.return_value
-
-    def test_should_raise_value_error_when_metric_is_unknown(self) -> None:
-        with pytest.raises(ValueError, match="Unknown metric"):
-            _create_distance_calculator("unknown", Mock(), Mock())
 
     def test_should_raise_value_error_when_codebook_specification_lacks_separator(self) -> None:
         with pytest.raises(ValueError, match="label=path"):
@@ -113,7 +106,7 @@ class TestAblateCLI:
         with ExitStack() as stack:
             stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.QuantizedColorMapper"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.EncodeDocumentUseCase"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.CosineHistogramDistanceCalculator"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.create_distance_calculator"))
             classifier_class = stack.enter_context(
                 patch("colors_of_meaning.interface.cli.ablate.ColorHistogramClassifier")
             )
@@ -122,6 +115,20 @@ class TestAblateCLI:
             classifier = factory(Mock(), "cosine")
 
         assert classifier is classifier_class.return_value
+
+    def test_should_build_each_cells_distance_over_its_codebook_from_the_config_section(self) -> None:
+        codebook, config = Mock(), Mock()
+        with ExitStack() as stack:
+            stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.QuantizedColorMapper"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.EncodeDocumentUseCase"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.ColorHistogramClassifier"))
+            distance_factory = stack.enter_context(
+                patch("colors_of_meaning.interface.cli.ablate.create_distance_calculator")
+            )
+
+            _build_classifier_factory(Mock(), Mock(), config, 5)(codebook, "sinkhorn")
+
+        distance_factory.assert_called_once_with("sinkhorn", codebook, config.distance)
 
     def test_should_cap_structure_samples_when_dataset_has_no_limit(self) -> None:
         config = Mock()
@@ -135,15 +142,20 @@ class TestAblateCLI:
 
         assert _structure_sample_budget(config) == 10
 
+    def test_should_sweep_the_requested_distances_when_main_runs(self, tmp_path: Path) -> None:
+        _, _, use_case_class = _run_main(tmp_path, _scripted_results(), distance=("sinkhorn", "cosine"))
+
+        assert use_case_class.call_args.kwargs["metric_names"] == ["sinkhorn", "cosine"]
+
     def test_should_write_artifact_with_row_per_cell_when_main_runs(self, tmp_path: Path) -> None:
-        _, output_path = _run_main(tmp_path, _scripted_results())
+        _, output_path, _ = _run_main(tmp_path, _scripted_results())
 
         written = json.loads(output_path.read_text())
 
         assert_that(written).is_length(2)
 
     def test_should_print_row_per_cell_when_main_runs(self, tmp_path: Path) -> None:
-        print_mock, _ = _run_main(tmp_path, _scripted_results())
+        print_mock, _, _ = _run_main(tmp_path, _scripted_results())
 
         data_rows = [line for line in _printed_lines(print_mock) if line.startswith("grid4096 |")]
 

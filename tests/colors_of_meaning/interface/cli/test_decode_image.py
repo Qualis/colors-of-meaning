@@ -9,6 +9,7 @@ import pytest
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.domain.service.document_image_renderer import DocumentImageRenderer
+from colors_of_meaning.shared.synesthetic_config import DistanceConfig
 from colors_of_meaning.interface.cli.decode_image import (
     DecodeImageArgs,
     _load_corpus,
@@ -19,18 +20,24 @@ from colors_of_meaning.interface.cli.decode_image import (
 MODULE = "colors_of_meaning.interface.cli.decode_image"
 
 
+def _cosine_config(tmp_path: Path) -> str:
+    config_path = tmp_path / "cosine.yaml"
+    config_path.write_text("distance:\n  metric: cosine\n  smoothing_epsilon: 3.0e-7\n")
+    return str(config_path)
+
+
 def _run_decode_main(args: DecodeImageArgs) -> SimpleNamespace:
     with ExitStack() as stack:
         patched = SimpleNamespace(
             load_codebook=stack.enter_context(patch(f"{MODULE}.load_codebook")),
             load_corpus=stack.enter_context(patch(f"{MODULE}._load_corpus")),
             use_case_class=stack.enter_context(patch(f"{MODULE}.DecodeImageToDocumentUseCase", autospec=True)),
-        )
-        stack.enter_context(
-            patch(
-                f"{MODULE}.WassersteinDistanceCalculator",
-                return_value=create_autospec(DistanceCalculator, instance=True),
-            )
+            create_distance_calculator=stack.enter_context(
+                patch(
+                    f"{MODULE}.create_distance_calculator",
+                    return_value=create_autospec(DistanceCalculator, instance=True),
+                )
+            ),
         )
         stack.enter_context(
             patch(
@@ -49,6 +56,9 @@ def _run_decode_main(args: DecodeImageArgs) -> SimpleNamespace:
 class TestDecodeImageArgs:
     def test_should_default_k_to_5(self) -> None:
         assert DecodeImageArgs().k == 5
+
+    def test_should_read_the_base_config_when_no_config_is_given(self) -> None:
+        assert DecodeImageArgs().config == "configs/base.yaml"
 
     def test_should_default_codebook_name(self) -> None:
         assert DecodeImageArgs().codebook_name == "codebook_4096"
@@ -95,3 +105,10 @@ class TestDecodeImageMain:
         patched = _run_decode_main(DecodeImageArgs(image_path="page.png", codebook_name="codebook_64"))
 
         patched.load_codebook.assert_called_once_with("codebook_64")
+
+    def test_should_rank_with_the_distance_named_by_the_config_over_the_loaded_codebook(self, tmp_path: Path) -> None:
+        patched = _run_decode_main(DecodeImageArgs(config=_cosine_config(tmp_path), image_path="page.png"))
+
+        patched.create_distance_calculator.assert_called_once_with(
+            "cosine", patched.load_codebook.return_value, DistanceConfig(metric="cosine", smoothing_epsilon=3e-7)
+        )

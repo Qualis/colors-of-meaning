@@ -91,7 +91,8 @@ tox -e compare -- --config configs/base.yaml --k 5
 ### `query`
 
 Retrieve documents matching a color distribution given directly as Lab colors with weights. The
-palette is quantized into a histogram and ranked by Wasserstein distance. The same query is
+palette is quantized into a histogram and ranked by the distance the config's `distance.metric`
+names: `wasserstein`, exact Earth-Mover, under the default `configs/base.yaml`. The same query is
 available at `POST /query/palette` when the API is running.
 
 ```bash
@@ -102,6 +103,7 @@ tox -e query -- \
 
 - `--palette-json` — JSON array of Lab colors: `l` 0–100, `a` and `b` −128–127, optional `weight`
   (default `1.0`)
+- `--config` (`configs/base.yaml`) — its `distance` section chooses the ranking distance
 - `--encoded-documents` (`artifacts/encoded/test_documents.pkl`), `--codebook-name`
   (`codebook_4096`), `--k` (`5`)
 
@@ -140,7 +142,7 @@ tox -e eval -- --dataset newsgroups --method hnsw --k-neighbors 10
 - `--dataset` (`ag_news`) — `ag_news`, `imdb`, `newsgroups`
 - `--method` (`color`) — `color`, `tfidf`, `hnsw`
 - `--task` (`classification`) — or `retrieval`
-- `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`
+- `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`
 - `--k-neighbors` (`5`), `--k-values` (`1 5 10`) — neighbours for k-NN, cut-offs for recall@k and
   NDCG@k
 - `--max-samples` (the configured `dataset.max_samples`), `--mapper-type` (`unconstrained`),
@@ -161,11 +163,11 @@ Evaluate every (dataset, method, budget) cell and write `reports/eval_results.md
 row per dataset: the exact expected scores of uniformly random labels and rankings. Color rows
 shortlist the 100 nearest training documents by cosine similarity over the histogram bins
 (approximate HNSW), then re-rank the shortlist by the chosen histogram distance; under the default
-`wasserstein`, with `distance.sinkhorn_reg` left null in the config, that is exact Earth-Mover
-distance over the colors each document uses. The `document_color` and `document_code` controls map
-each whole document to one color, stored as three float32 or as its palette code, and rank every
-training document by Euclidean Lab distance, so their distance column reads `euclidean`. The `hnsw`
-row ranks the full embedding and reads `cosine`; `tfidf` is logistic regression and reads `n/a`.
+`wasserstein`, that is exact Earth-Mover distance over the colors each document uses. The
+`document_color` and `document_code` controls map each whole document to one color, stored as
+three float32 or as its palette code, and rank every training document by Euclidean Lab distance,
+so their distance column reads `euclidean`. The `hnsw` row ranks the full embedding and reads
+`cosine`; `tfidf` is logistic regression and reads `n/a`.
 `document_code` and `tfidf` are classification-only. The `bits/doc` column is the size of the
 representation each method compares per training document, not the memory of the evaluation index.
 
@@ -179,7 +181,7 @@ tox -e eval_suite -- --datasets ag_news imdb newsgroups \
   hnsw`)
 - `--budget` (`4000`) — uniform sample budget; `--budgets` sets one per dataset instead
 - `--task` (`classification`) — or `both`, which adds in-suite retrieval metrics
-- `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`
+- `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`
 - `--k-values` (`1 5 10`), `--k-neighbors` (`5`)
 - `--mapper-type` (`unconstrained`), `--model-path` (`artifacts/models/projector.pth`),
   `--codebook-path` (`codebook_4096`)
@@ -191,12 +193,13 @@ Sweep codebook against distance metric and write the grid to JSON. Wasserstein i
 codebook-specific, so a distance calculator is built per cell.
 
 ```bash
-tox -e ablate -- --dataset ag_news --metrics wasserstein jensen_shannon cosine
+tox -e ablate -- --dataset ag_news --distance wasserstein jensen_shannon cosine
 ```
 
 - `--codebooks` (`grid1024=codebook_1024 grid4096=codebook_4096 learned=codebook_learned`) —
   `label=codebook_name` pairs
-- `--metrics` (`wasserstein jensen_shannon cosine`), `--k-neighbors` (`5`)
+- `--distance` (`wasserstein jensen_shannon cosine`) — any of `wasserstein`, `sinkhorn`,
+  `jensen_shannon`, `cosine`; `--k-neighbors` (`5`)
 - `--model-path`, `--mapper-type` (`unconstrained`), `--output-path`
   (`artifacts/ablations/sweep.json`)
 
@@ -216,8 +219,8 @@ tox -e rate_distortion -- --source documents --documents-dir ./documents --with-
 
 - `--budgets` (`2 4 8 16`) — bins per dimension, not bits
 - `--methods` (`color_vq gzip pq`), `--with-accuracy` (off), `--distance` (`wasserstein`;
-  repeatable, one of `wasserstein`, `jensen_shannon`), `--seeds` (the configured seed),
-  `--k-neighbors` (`5`), `--max-samples` (`1000`)
+  repeatable, any of `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`), `--seeds` (the
+  configured seed), `--k-neighbors` (`5`), `--max-samples` (`1000`)
 - `--output-path` (`reports/rate_distortion.md`), `--figure-path`
   (`reports/figures/rate_distortion.png`)
 - the authored-corpus source flags listed under `train`
@@ -318,7 +321,9 @@ Write `reports/documents_authorship.md` from a held-out evaluation over the auth
 the trained projector it is given. The colour row shortlists by cosine similarity over the
 histogram bins and re-ranks by `--distance`; the controls and `hnsw` are defined as for
 `eval_suite`. The multi-seed data-scaling table is read from the committed manifest unless
-`--refresh-scaling` re-runs the sweep, which always uses Jensen-Shannon distance.
+`--refresh-scaling` re-runs the sweep under `--distance`. The manifest records the distance it was
+computed with, and a run whose `--distance` differs from it is refused unless `--refresh-scaling`
+is given; the committed manifest was computed with `jensen_shannon`.
 
 ```bash
 tox -e authorship -- --config configs/documents.yaml \
@@ -327,8 +332,8 @@ tox -e authorship -- --config configs/documents.yaml \
 ```
 
 - `--methods` (`color document_color document_code tfidf hnsw`)
-- `--distance` (`jensen_shannon`) — `wasserstein`, `sinkhorn`, `jensen_shannon`; applies to the
-  held-out colour row only
+- `--distance` (`jensen_shannon`) — `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`;
+  applies to the held-out colour row and the scaling sweep
 - `--k-neighbors` (`5`), `--split-strategy` (`work`)
 - `--refresh-scaling` (off) — re-run the seeds × caps training sweep instead of reading the
   manifest. This is the expensive path; see the benchmark note in the README
@@ -424,7 +429,8 @@ tox -e decode_image -- --image-path reports/figures/document_a4.png \
 - `--text` takes precedence over `--dataset-path` (`data/sample_test.txt`) with `--index` (`0`)
 - `--dpi` (`300`), `--output-path` (`reports/figures/document_a4.png`)
 - decode: `--image-path`, `--codebook-name`, `--encoded-documents` (none — omit to print only the
-  recovered histogram summary), `--k` (`5`)
+  recovered histogram summary), `--k` (`5`), `--config` (`configs/base.yaml`) — its `distance`
+  section chooses the distance neighbours are ranked by
 
 Decoding re-samples each cell and re-quantizes it to recover a histogram. Because the codebook
 includes out-of-gamut Lab points that `lab_to_rgb` clips, the round-trip is approximate on the
@@ -477,19 +483,20 @@ threshold are flagged. Never calls an external service.
 ```bash
 tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml \
   --model-path artifacts/models/structured_projector.pth --codebook-name codebook_4096 \
-  --mapper structured --metric exact --min-beat-chars 200 --drift-threshold 48.2
+  --mapper structured --distance wasserstein --min-beat-chars 200 --drift-threshold 48.2
 ```
 
 - `--outline` (`outlines/sample_story.md`), `--min-beat-chars` (`200`)
-- `--mapper` (`structured`) — or `plain`; `--metric` (`exact`) — or `jensen_shannon`
+- `--mapper` (`structured`) — or `plain`; `--distance` (`wasserstein`) — `wasserstein`,
+  `sinkhorn`, `jensen_shannon`, `cosine`
 - `--drift-threshold` (`25.0`) — metric- and corpus-dependent; the `25.0` default is uncalibrated
 - `--output-path` (`reports/story_compass.md`), `--figure-path`
   (`reports/figures/story_compass.png`)
 
 A threshold holds only for the metric and outline it was calibrated on. The committed sample's
 `48.2` is a demo calibration, not a constant: it is the midpoint between the off-key beat's
-coherence and the highest in-topic coherence under the shipped `exact` metric. Recalibrate it with
-the same rule when the metric or the outline changes.
+coherence and the highest in-topic coherence under the shipped `wasserstein` distance. Recalibrate
+it with the same rule when the distance or the outline changes.
 
 ### `grounding`
 
@@ -501,12 +508,13 @@ never a mean of Lab colors, which would cancel chroma. Never calls an external s
 ```bash
 tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml \
   --model-path artifacts/models/projector.pth --codebook-name codebook_4096 \
-  --mapper plain --metric exact --threshold 25
+  --mapper plain --distance wasserstein --threshold 25
 ```
 
 - `--sample` (`samples/rag_grounding.yaml`) — question, retrieved passages, and candidate answers
 - `--threshold` (`25.0`) — metric- and corpus-dependent; the `25.0` default is uncalibrated
-- `--mapper` (`plain`), `--metric` (`exact`) — or `jensen_shannon`
+- `--mapper` (`plain`), `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`,
+  `jensen_shannon`, `cosine`
 - `--output-path` (`reports/grounding_audit.md`)
 
 A large divergence means the answer is topically unsupported by the retrieved passages. A small
@@ -537,7 +545,8 @@ tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends
 - `--num-beats` (`8`), `--words-per-beat` (`400`), `--tone` (empty)
 - `--retry-budget` (`2`), `--drift-threshold` (`25.0`) — uncalibrated, as under `compass`
 - `--model` (`claude-opus-4-8`), `--effort` (`high`) — or `low`, `medium`, `xhigh`, `max`
-- `--mapper` (`structured`), `--metric` (`exact`) — or `jensen_shannon`
+- `--mapper` (`structured`), `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`,
+  `jensen_shannon`, `cosine`
 - `--output-dir` (`reports/book`), `--figure-path` (`reports/figures/story_book.png`)
 
 Chapters are written to `reports/book/NN_<title>.md` and the compass audit to

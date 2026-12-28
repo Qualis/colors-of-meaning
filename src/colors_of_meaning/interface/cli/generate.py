@@ -8,10 +8,8 @@ from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case impor
 )
 from colors_of_meaning.application.use_case.generate_book_use_case import GenerateBookUseCase
 from colors_of_meaning.domain.model.book_specification import BookSpecification
-from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.generated_book import GeneratedBook, GeneratedChapter
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
-from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
@@ -19,17 +17,12 @@ from colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapte
     AnthropicTextGeneratorAdapter,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import Effort, GenerationConfig, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, Effort, GenerationConfig, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -53,7 +46,7 @@ class GenerateArgs:
     model: str = "claude-opus-4-8"
     effort: Effort = "high"
     mapper: Literal["structured", "plain"] = "structured"
-    metric: Literal["jensen_shannon", "exact"] = "exact"
+    distance: DistanceMetric = "wasserstein"
     output_dir: str = "reports/book"
     figure_path: str = "reports/figures/story_book.png"
 
@@ -95,21 +88,13 @@ def _build_mapper(args: GenerateArgs, config: SynestheticConfig) -> ColorMapper:
     return mapper
 
 
-def _create_distance_calculator(metric: str, codebook: ColorCodebook, config: SynestheticConfig) -> DistanceCalculator:
-    if metric == "jensen_shannon":
-        return JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon)
-    if metric == "exact":
-        return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg)
-    raise ValueError(f"Unknown metric: {metric}")
-
-
 def _build_narrative_arc_analyzer(args: GenerateArgs, config: SynestheticConfig) -> AnalyzeNarrativeArcUseCase:
     codebook = load_codebook(args.codebook_name)
     return AnalyzeNarrativeArcUseCase(
         embedding=SentenceEmbeddingAdapter(),
         structured_mapper=_build_mapper(args, config),
         codebook=codebook,
-        distance_calculator=_create_distance_calculator(args.metric, codebook, config),
+        distance_calculator=create_distance_calculator(args.distance, codebook, config.distance),
     )
 
 

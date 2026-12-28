@@ -60,9 +60,12 @@ from colors_of_meaning.infrastructure.evaluation.sklearn_metrics_calculator impo
 )
 from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFClassifier
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import (
+    create_distance_calculator,
+    distance_metric_named,
+)
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.interface.cli.eval import DistanceChoice, _create_distance_calculator
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -161,7 +164,7 @@ class EvalSuiteArgs:
     config: str = "configs/agnews_full.yaml"
     datasets: List[str] = field(default_factory=lambda: list(DEFAULT_DATASETS))
     methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
-    distance: DistanceChoice = "wasserstein"
+    distance: DistanceMetric = "wasserstein"
     task: Literal["classification", "both"] = "classification"
     budget: int = 4000
     budgets: Optional[List[int]] = None
@@ -187,11 +190,11 @@ def _build_color_components(
     color_mapper: ColorMapper,
     codebook: ColorCodebook,
     config: SynestheticConfig,
-    distance: str,
+    distance: DistanceMetric,
 ) -> Tuple[EncodeDocumentUseCase, DistanceCalculator]:
     quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
     encode_use_case = EncodeDocumentUseCase(quantized_mapper)
-    distance_calculator = _create_distance_calculator(distance, codebook, config)
+    distance_calculator = create_distance_calculator(distance, codebook, config.distance)
     return encode_use_case, distance_calculator
 
 
@@ -200,7 +203,7 @@ def _build_color_classifier(
     color_mapper: ColorMapper,
     codebook: ColorCodebook,
     config: SynestheticConfig,
-    distance: str,
+    distance: DistanceMetric,
     k_neighbors: int,
 ) -> ColorHistogramClassifier:
     encode_use_case, distance_calculator = _build_color_components(
@@ -214,7 +217,7 @@ def _build_color_retriever(
     color_mapper: ColorMapper,
     codebook: ColorCodebook,
     config: SynestheticConfig,
-    distance: str,
+    distance: DistanceMetric,
 ) -> ColorHistogramRetriever:
     encode_use_case, distance_calculator = _build_color_components(
         embedding_adapter, color_mapper, codebook, config, distance
@@ -247,7 +250,7 @@ def _build_classifier(
 ) -> Classifier:
     if cell.method == "color":
         return _build_color_classifier(
-            embedding_adapter, color_mapper, codebook, config, cell.distance, args.k_neighbors
+            embedding_adapter, color_mapper, codebook, config, distance_metric_named(cell.distance), args.k_neighbors
         )
     if cell.method in _DOCUMENT_COLOR_METHODS:
         core = _build_document_color_core(cell.method, embedding_adapter, color_mapper, codebook)
@@ -268,7 +271,9 @@ def _build_retriever(
     codebook: ColorCodebook,
 ) -> Retriever:
     if cell.method == "color":
-        return _build_color_retriever(embedding_adapter, color_mapper, codebook, config, cell.distance)
+        return _build_color_retriever(
+            embedding_adapter, color_mapper, codebook, config, distance_metric_named(cell.distance)
+        )
     if cell.method == "document_color":
         return DocumentColorRetriever(
             _build_document_color_core(cell.method, embedding_adapter, color_mapper, codebook)

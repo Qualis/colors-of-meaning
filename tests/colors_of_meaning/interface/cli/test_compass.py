@@ -1,3 +1,4 @@
+import shlex
 from contextlib import ExitStack
 from pathlib import Path
 from typing import List
@@ -5,24 +6,18 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+import tyro
 
-from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.model.narrative_arc import ArcPoint, NarrativeArc, NarrativeBeat
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
 from colors_of_meaning.interface.cli.compass import (
     CompassArgs,
     _beat_rows,
     _build_mapper,
     _build_use_case,
-    _create_distance_calculator,
     _drift_cell,
+    _log_startup,
     _provenance_line,
     _print_table,
     _read_outline,
@@ -62,8 +57,14 @@ def _printed_lines(print_mock: Mock) -> List[str]:
 
 
 class TestCompassArgs:
-    def test_should_default_to_the_exact_metric_when_no_metric_is_given(self) -> None:
-        assert CompassArgs().metric == "exact"
+    def test_should_default_to_the_wasserstein_distance_when_no_distance_is_given(self) -> None:
+        assert CompassArgs().distance == "wasserstein"
+
+    def test_should_exit_with_a_usage_error_when_the_retired_metric_flag_is_given(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(CompassArgs, args=["--metric", "exact"])
+
+        assert exited.value.code == 2
 
 
 class TestReadOutline:
@@ -96,35 +97,27 @@ class TestBuildMapper:
         assert factory.call_args.args[0] == "structured"
 
 
-class TestCreateDistanceCalculator:
-    def test_should_build_jensen_shannon_calculator(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        calculator = _create_distance_calculator("jensen_shannon", codebook, _config())
-
-        assert isinstance(calculator, JensenShannonDistanceCalculator)
-
-    def test_should_build_exact_wasserstein_calculator(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        calculator = _create_distance_calculator("exact", codebook, _config())
-
-        assert isinstance(calculator, WassersteinDistanceCalculator)
-
-    def test_should_raise_for_unknown_metric(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        with pytest.raises(ValueError, match="Unknown metric"):
-            _create_distance_calculator("cosine", codebook, _config())
-
-
 class TestBuildUseCase:
+    def test_should_measure_drift_with_the_requested_distance_over_the_loaded_codebook_when_building_the_use_case(
+        self,
+    ) -> None:
+        config = _config()
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{MODULE}.SentenceEmbeddingAdapter"))
+            stack.enter_context(patch(f"{MODULE}._build_mapper"))
+            stack.enter_context(patch(f"{MODULE}.AnalyzeNarrativeArcUseCase"))
+            load_codebook = stack.enter_context(patch(f"{MODULE}.load_codebook"))
+            distance_factory = stack.enter_context(patch(f"{MODULE}.create_distance_calculator"))
+            _build_use_case(CompassArgs(distance="jensen_shannon"), config)
+
+        distance_factory.assert_called_once_with("jensen_shannon", load_codebook.return_value, config.distance)
+
     def test_should_assemble_the_use_case_from_collaborators(self) -> None:
         with ExitStack() as stack:
             stack.enter_context(patch(f"{MODULE}.SentenceEmbeddingAdapter"))
             stack.enter_context(patch(f"{MODULE}._build_mapper"))
             stack.enter_context(patch(f"{MODULE}.load_codebook"))
-            stack.enter_context(patch(f"{MODULE}._create_distance_calculator"))
+            stack.enter_context(patch(f"{MODULE}.create_distance_calculator"))
             use_case_class = stack.enter_context(patch(f"{MODULE}.AnalyzeNarrativeArcUseCase"))
             use_case = _build_use_case(CompassArgs(), _config())
 
@@ -159,6 +152,23 @@ class TestReporting:
 
     def test_should_emit_the_outline_in_the_reproduce_command(self) -> None:
         assert "--outline story.md" in _reproduce_command(CompassArgs(outline="story.md"))
+
+    def test_should_parse_back_to_the_same_arguments_when_reading_the_reproduce_command(self) -> None:
+        args = CompassArgs(distance="jensen_shannon")
+        flags = shlex.split(_reproduce_command(args).split(" -- ", 1)[1])
+
+        assert tyro.cli(CompassArgs, args=flags) == args
+
+    def test_should_name_the_distance_beside_the_threshold_when_describing_the_flagged_beats(self) -> None:
+        text = "\n".join(_report_lines(CompassArgs(distance="jensen_shannon"), _arc([1.0, 2.0])))
+
+        assert "threshold (25, metric: jensen_shannon)" in text
+
+    def test_should_log_the_distance_when_starting(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level("INFO", logger=MODULE):
+            _log_startup(CompassArgs(distance="cosine"), _config(), "correlation", 2)
+
+        assert vars(caplog.records[0])["distance"] == "cosine"
 
     def test_should_write_the_report_with_the_compass_heading(self, tmp_path: Path) -> None:
         output_path = tmp_path / "story_compass.md"
