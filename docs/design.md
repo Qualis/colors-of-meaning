@@ -63,8 +63,13 @@ lives in a context variable in `shared/correlation_id`, so any layer can read it
 infrastructure. `infrastructure/observability/json_logging` formats the `colors_of_meaning`
 logger's records as JSON lines on stderr and stamps each with the current ID; it attaches one
 handler to that logger and leaves the root logger alone. Every CLI starts through
-`interface/cli/entry_point.run_cli`, which configures logging and binds one ID for the run. The
-API binds one ID for its startup, and `interface/api/correlation_id_middleware` binds one per
+`interface/cli/entry_point.run_cli`, which configures logging, binds one ID for the run and logs
+one `cli_started` event with the command's name and its parsed arguments. A CLI run as a script
+(`python -m`, as `tox` and `bin/generate` run every CLI) is the `__main__` module, whose logger
+sits outside `colors_of_meaning`, so `run_cli` attaches the same handler to the `__main__` logger
+as well, and `cli_started` names the command from the module's spec rather than `__main__`. A CLI
+imported under its package name gets no second handler, so each event is written once either
+way. The API binds one ID for its startup, and `interface/api/correlation_id_middleware` binds one per
 request, taken from a valid `X-Correlation-ID` header or generated, and echoes it in the response,
 except on an unhandled-error 500.
 
