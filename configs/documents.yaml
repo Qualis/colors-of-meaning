@@ -2,7 +2,6 @@ projector:
   embedding_dim: 384
   hidden_dim_1: 128
   hidden_dim_2: 64
-  output_dim: 3
   dropout_rate: 0.1
 
 codebook:

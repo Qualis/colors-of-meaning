@@ -48,10 +48,10 @@ from colors_of_meaning.interface.api.correlation_id_middleware import CORRELATIO
 from colors_of_meaning.shared.correlation_id import bind_correlation_id
 from colors_of_meaning.shared.configuration import (
     ArtifactPaths,
-    ExperimentConfigurationError,
     ExperimentRuntimeContext,
 )
 from colors_of_meaning.shared.synesthetic_config import (
+    ExperimentConfigurationError,
     SynestheticConfig,
     ProjectorConfig,
     CodebookConfig,

@@ -48,18 +48,6 @@ class TestCreateColorMapper:
 
         assert isinstance(mapper, SupervisedPyTorchColorMapper)
 
-    def test_should_raise_value_error_when_structured_config_is_none(self, config: Mock) -> None:
-        config.structured_mapper = None
-
-        with pytest.raises(ValueError):
-            create_color_mapper("structured", config)
-
-    def test_should_raise_value_error_when_supervised_config_is_none(self, config: Mock) -> None:
-        config.supervised_mapper = None
-
-        with pytest.raises(ValueError):
-            create_color_mapper("supervised", config)
-
     def test_should_raise_value_error_when_mapper_type_is_unknown(self, config: Mock) -> None:
         with pytest.raises(ValueError):
             create_color_mapper("nonexistent", config)

@@ -2,9 +2,9 @@ import logging
 import numpy as np
 import numpy.typing as npt
 from dataclasses import dataclass
-from typing import Literal, Optional, cast
+from typing import Literal, Optional
 
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig, StructuredMapperConfig
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 from colors_of_meaning.shared.determinism import seed_everything
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
@@ -59,8 +59,6 @@ from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_SENTIMENT_SOURCES = {"labels", "none"}
-
 
 @dataclass
 class TrainArgs:
@@ -107,12 +105,8 @@ def _create_color_mapper(args: TrainArgs, config: SynestheticConfig) -> ColorMap
     return color_mapper
 
 
-def _structured_config(config: SynestheticConfig) -> StructuredMapperConfig:
-    return cast(StructuredMapperConfig, config.structured_mapper)
-
-
 def _log_structured_setup(config: SynestheticConfig) -> None:
-    structured_config = _structured_config(config)
+    structured_config = config.structured_mapper
     logger.info(
         "Configured structured mapper honest axes",
         extra={
@@ -161,15 +155,7 @@ def _configure_structured_mapper(
 
 
 def _uses_label_sentiment(args: TrainArgs, config: SynestheticConfig) -> bool:
-    return args.mapper_type == "structured" and _structured_config(config).sentiment_source == "labels"
-
-
-def _validate_sentiment_source(args: TrainArgs, config: SynestheticConfig) -> None:
-    if args.mapper_type != "structured":
-        return
-    source = _structured_config(config).sentiment_source
-    if source not in SUPPORTED_SENTIMENT_SOURCES:
-        raise ValueError(f"Unknown sentiment_source: {source}. Supported: {sorted(SUPPORTED_SENTIMENT_SOURCES)}")
+    return args.mapper_type == "structured" and config.structured_mapper.sentiment_source == "labels"
 
 
 def _resolve_paragraphs_per_work(args: TrainArgs, config: SynestheticConfig) -> int:
@@ -201,7 +187,6 @@ def _load_documents_data(args: TrainArgs, config: SynestheticConfig) -> tuple:
 
 
 def _load_training_data(args: TrainArgs, config: SynestheticConfig) -> tuple:
-    _validate_sentiment_source(args, config)
     if args.source == "documents":
         return _load_documents_data(args, config)
     if args.mapper_type == "supervised":

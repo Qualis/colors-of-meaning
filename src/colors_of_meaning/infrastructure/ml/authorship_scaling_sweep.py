@@ -2,7 +2,7 @@ import logging
 import time
 from concurrent.futures import Executor, ProcessPoolExecutor
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple, cast
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import numpy.typing as npt
@@ -46,10 +46,7 @@ from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository
     FileColorCodebookRepository,
 )
 from colors_of_meaning.shared.determinism import seed_everything
-from colors_of_meaning.shared.synesthetic_config import (
-    SupervisedMapperConfig,
-    SynestheticConfig,
-)
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
@@ -180,7 +177,7 @@ class AuthorshipScalingSweep:
         return [sample.text for sample in samples], np.array([sample.label for sample in samples])
 
     def _new_mapper(self, seed: int) -> SupervisedPyTorchColorMapper:
-        supervised = cast(SupervisedMapperConfig, self.config.supervised_mapper)
+        supervised = self.config.supervised_mapper
         return SupervisedPyTorchColorMapper(
             input_dim=self.config.projector.embedding_dim,
             hidden_dim_1=self.config.projector.hidden_dim_1,
