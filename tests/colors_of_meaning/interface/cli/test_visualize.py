@@ -330,10 +330,10 @@ class TestCreateClassifier:
     @patch("colors_of_meaning.interface.cli.visualize.PyTorchColorMapper")
     @patch("colors_of_meaning.interface.cli.visualize.SentenceEmbeddingAdapter")
     @patch("colors_of_meaning.interface.cli.visualize.ColorHistogramClassifier")
-    @patch("colors_of_meaning.interface.cli.visualize.WassersteinDistanceCalculator")
+    @patch("colors_of_meaning.interface.cli.visualize.create_distance_calculator")
     def test_should_create_color_classifier(
         self,
-        mock_wasserstein_class: Mock,
+        mock_distance_factory: Mock,
         mock_color_classifier_class: Mock,
         mock_embedding_class: Mock,
         mock_mapper_class: Mock,
@@ -360,9 +360,7 @@ class TestCreateClassifier:
         result = _create_classifier(args, mock_config)
 
         assert result == mock_classifier
-        mock_wasserstein_class.assert_called_once_with(
-            codebook=mock_codebook, sinkhorn_reg=mock_config.distance.sinkhorn_reg
-        )
+        mock_distance_factory.assert_called_once_with(mock_config.distance.metric, mock_codebook, mock_config.distance)
 
     def test_should_raise_for_unknown_method(self) -> None:
         from colors_of_meaning.interface.cli.visualize import _create_classifier

@@ -9,7 +9,6 @@ import tyro
 from assertpy import assert_that
 
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
-from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.generated_book import (
     GeneratedBook,
@@ -19,12 +18,6 @@ from colors_of_meaning.domain.model.generated_book import (
 )
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.model.narrative_arc import ArcPoint, NarrativeArc, NarrativeBeat
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
 from colors_of_meaning.interface.cli.generate import (
     GenerateArgs,
     _arc_report_lines,
@@ -32,7 +25,6 @@ from colors_of_meaning.interface.cli.generate import (
     _build_mapper,
     _build_narrative_arc_analyzer,
     _build_use_case,
-    _create_distance_calculator,
     _generation_config,
     _read_summary,
     _slugify,
@@ -77,8 +69,14 @@ def _book(flagged: Optional[List[int]] = None) -> GeneratedBook:
 
 
 class TestGenerateArgs:
-    def test_should_default_to_the_exact_metric_when_no_metric_is_given(self) -> None:
-        assert GenerateArgs().metric == "exact"
+    def test_should_default_to_the_wasserstein_distance_when_no_distance_is_given(self) -> None:
+        assert GenerateArgs().distance == "wasserstein"
+
+    def test_should_exit_with_a_usage_error_when_the_retired_metric_flag_is_given(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(GenerateArgs, args=["--metric", "exact"])
+
+        assert exited.value.code == 2
 
     def test_should_parse_the_effort_when_a_known_effort_level_is_given(self) -> None:
         args = tyro.cli(GenerateArgs, args=["--effort", "max"])
@@ -141,35 +139,27 @@ class TestBuildMapper:
         assert factory.call_args.args[0] == "unconstrained"
 
 
-class TestCreateDistanceCalculator:
-    def test_should_build_jensen_shannon(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        calculator = _create_distance_calculator("jensen_shannon", codebook, _config())
-
-        assert isinstance(calculator, JensenShannonDistanceCalculator)
-
-    def test_should_build_exact_wasserstein(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        calculator = _create_distance_calculator("exact", codebook, _config())
-
-        assert isinstance(calculator, WassersteinDistanceCalculator)
-
-    def test_should_raise_for_unknown_metric(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        with pytest.raises(ValueError, match="Unknown metric"):
-            _create_distance_calculator("cosine", codebook, _config())
-
-
 class TestBuildUseCase:
+    def test_should_audit_drift_with_the_requested_distance_over_the_loaded_codebook_when_building_the_analyzer(
+        self,
+    ) -> None:
+        config = _config()
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{MODULE}.SentenceEmbeddingAdapter"))
+            stack.enter_context(patch(f"{MODULE}._build_mapper"))
+            stack.enter_context(patch(f"{MODULE}.AnalyzeNarrativeArcUseCase"))
+            load_codebook = stack.enter_context(patch(f"{MODULE}.load_codebook"))
+            distance_factory = stack.enter_context(patch(f"{MODULE}.create_distance_calculator"))
+            _build_narrative_arc_analyzer(GenerateArgs(distance="jensen_shannon"), config)
+
+        distance_factory.assert_called_once_with("jensen_shannon", load_codebook.return_value, config.distance)
+
     def test_should_assemble_the_narrative_arc_analyzer(self) -> None:
         with ExitStack() as stack:
             stack.enter_context(patch(f"{MODULE}.SentenceEmbeddingAdapter"))
             stack.enter_context(patch(f"{MODULE}._build_mapper"))
             stack.enter_context(patch(f"{MODULE}.load_codebook"))
-            stack.enter_context(patch(f"{MODULE}._create_distance_calculator"))
+            stack.enter_context(patch(f"{MODULE}.create_distance_calculator"))
             analyzer_class = stack.enter_context(patch(f"{MODULE}.AnalyzeNarrativeArcUseCase"))
             analyzer = _build_narrative_arc_analyzer(GenerateArgs(), _config())
 

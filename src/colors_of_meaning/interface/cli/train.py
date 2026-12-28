@@ -14,9 +14,7 @@ from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
 from colors_of_meaning.application.use_case.encode_document_use_case import (
     EncodeDocumentUseCase,
 )
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.evaluation.validation_accuracy_checkpoint_selector import (
     ValidationAccuracyCheckpointSelector,
 )
@@ -229,7 +227,16 @@ def _select_evaluation_embeddings(
     return np.asarray(embeddings[selection])
 
 
+def _reject_selection_on_a_learned_codebook(args: TrainArgs) -> None:
+    if args.select_on == "validation" and args.codebook_mode == "learned":
+        raise ValueError(
+            "--select-on validation cannot be combined with --codebook-mode learned: the learned palette "
+            "is fitted from the chosen checkpoint, so it cannot score the checkpoints that choose it"
+        )
+
+
 def main(args: TrainArgs) -> None:
+    _reject_selection_on_a_learned_codebook(args)
     config = SynestheticConfig.from_yaml(args.config)
     _apply_determinism(args, config)
 
@@ -284,7 +291,7 @@ def _build_validation_selector(
     reference = min(len(train_embeddings), args.selection_train_samples)
     return ValidationAccuracyCheckpointSelector(
         encode_use_case=encode_use_case,
-        distance_calculator=JensenShannonDistanceCalculator(smoothing_epsilon=config.distance.smoothing_epsilon),
+        distance_calculator=create_distance_calculator(config.distance.metric, codebook, config.distance),
         train_embeddings=train_embeddings[:reference],
         train_labels=train_labels[:reference],
         validation_embeddings=validation_embeddings,

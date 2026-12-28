@@ -47,7 +47,7 @@ class WassersteinDistanceCalculator(DistanceCalculator):
         return self._transport_cost(source_mass, target_mass, ground_cost)
 
     def metric_name(self) -> str:
-        return "wasserstein"
+        return "sinkhorn" if self._uses_entropic_regularisation else "wasserstein"
 
     def _reject_documents_from_other_codebook(self, doc1: ColoredDocument, doc2: ColoredDocument) -> None:
         if doc1.num_bins != self._codebook_size or doc2.num_bins != self._codebook_size:

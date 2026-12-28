@@ -9,9 +9,7 @@ from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColo
 from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository import (
     FileColorCodebookRepository,
 )
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
     AGNewsDatasetAdapter,
 )
@@ -187,9 +185,7 @@ def _create_classifier(args: VisualizeArgs, config: SynestheticConfig) -> Classi
         codebook = load_codebook(args.codebook_name)
         quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
         encode_use_case = EncodeDocumentUseCase(quantized_mapper)
-        distance_calculator = WassersteinDistanceCalculator(
-            codebook=codebook, sinkhorn_reg=config.distance.sinkhorn_reg
-        )
+        distance_calculator = create_distance_calculator(config.distance.metric, codebook, config.distance)
         return ColorHistogramClassifier(embedding_adapter, encode_use_case, distance_calculator, k=args.k_neighbors)
     elif args.method == "tfidf":
         return TFIDFClassifier()

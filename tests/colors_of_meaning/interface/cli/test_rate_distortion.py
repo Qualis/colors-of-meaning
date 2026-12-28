@@ -3,12 +3,12 @@ from unittest.mock import Mock, create_autospec
 
 import numpy as np
 import pytest
+import tyro
 
 from colors_of_meaning.application.use_case.evaluate_use_case import EvaluateUseCase
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
-from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.rate_distortion_point import (
     RateDistortionFrontier,
     RateDistortionPoint,
@@ -19,14 +19,8 @@ from colors_of_meaning.infrastructure.ml.color_vq_compression_baseline import (
 from colors_of_meaning.infrastructure.ml.gzip_compression_baseline import (
     GzipCompressionBaseline,
 )
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
 from colors_of_meaning.infrastructure.ml.pq_compression_baseline import (
     PQCompressionBaseline,
-)
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
 )
 from colors_of_meaning.interface.cli.rate_distortion import (
     NO_INVERSION_SUMMARY,
@@ -35,7 +29,6 @@ from colors_of_meaning.interface.cli.rate_distortion import (
     _build_baseline_factory,
     _build_dataset_repository,
     _build_evaluate_factory,
-    _create_distance_calculator,
     _diagnosis,
     _diagnosis_lines,
     _comparable_diagnosis,
@@ -73,6 +66,11 @@ class TestRateDistortionArgs:
     def test_should_default_max_samples_to_one_thousand_when_no_cap_is_given(self) -> None:
         assert RateDistortionArgs().max_samples == 1000
 
+    def test_should_accept_every_name_of_the_distance_vocabulary_when_parsing_the_distance_flag(self) -> None:
+        args = tyro.cli(RateDistortionArgs, args=["--distance", "wasserstein", "sinkhorn", "jensen_shannon", "cosine"])
+
+        assert args.distance == ["wasserstein", "sinkhorn", "jensen_shannon", "cosine"]
+
 
 class TestPqSubquantizers:
     def test_should_use_one_subquantizer_for_smallest_budget(self) -> None:
@@ -83,28 +81,6 @@ class TestPqSubquantizers:
 
     def test_should_clamp_to_at_least_one_subquantizer(self) -> None:
         assert _pq_subquantizers(1) == 1
-
-
-class TestCreateDistanceCalculator:
-    def test_should_build_wasserstein_calculator(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        calculator = _create_distance_calculator("wasserstein", codebook, _distance_config())
-
-        assert isinstance(calculator, WassersteinDistanceCalculator)
-
-    def test_should_build_jensen_shannon_calculator(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        calculator = _create_distance_calculator("jensen_shannon", codebook, _distance_config())
-
-        assert isinstance(calculator, JensenShannonDistanceCalculator)
-
-    def test_should_raise_for_unknown_distance(self) -> None:
-        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-
-        with pytest.raises(ValueError, match="Unknown distance"):
-            _create_distance_calculator("cosine", codebook, _distance_config())
 
 
 class TestBuildBaselineFactory:
@@ -159,6 +135,16 @@ class TestBuildEvaluateFactory:
         )
 
         assert factory("pq", 2) is None
+
+    def test_should_rank_with_the_swept_distance_over_the_budgets_grid_from_the_config_section(self, mocker) -> None:
+        distance_factory = mocker.patch(f"{MODULE}.create_distance_calculator")
+        config = _distance_config()
+        factory = _build_evaluate_factory(RateDistortionArgs(), config, Mock(), Mock(), Mock(), "sinkhorn")
+
+        factory("color_vq", 4)
+
+        distance, codebook, distance_config = distance_factory.call_args.args
+        assert (distance, codebook.num_bins, distance_config) == ("sinkhorn", 64, config.distance)
 
 
 class TestBuildDatasetRepository:

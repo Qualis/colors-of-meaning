@@ -43,13 +43,13 @@ from colors_of_meaning.infrastructure.ml.authorship_scaling_sweep import (
     AuthorshipScalingSweep,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.persistence.json_authorship_scaling_repository import (
     JsonAuthorshipScalingRepository,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.interface.cli.eval import DistanceChoice, _create_distance_calculator
 from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumentsArgs
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -130,7 +130,7 @@ class AuthorshipArgs:
     split_strategy: Literal["work", "paragraph"] = "work"
     validation_fraction: float = 0.2
     test_fraction: float = 0.2
-    distance: DistanceChoice = "jensen_shannon"
+    distance: DistanceMetric = "jensen_shannon"
     k_neighbors: int = 5
     methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
     refresh_scaling: bool = False
@@ -180,7 +180,7 @@ def _build_color_classifier(
     codebook: ColorCodebook,
 ) -> ColorHistogramClassifier:
     encode_use_case = EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook))
-    distance_calculator = _create_distance_calculator(args.distance, codebook, config)
+    distance_calculator = create_distance_calculator(args.distance, codebook, config.distance)
     return ColorHistogramClassifier(embedding_adapter, encode_use_case, distance_calculator, k=args.k_neighbors)
 
 
@@ -250,7 +250,8 @@ def _build_scaling_sweep(
         split_strategy=args.split_strategy,
         validation_fraction=args.validation_fraction,
         test_fraction=args.test_fraction,
-        distance_smoothing=config.distance.smoothing_epsilon,
+        metric=args.distance,
+        distance_config=config.distance,
         k_neighbors=args.k_neighbors,
         caps=args.scaling_caps,
         seeds=args.scaling_seeds,
@@ -368,6 +369,14 @@ def _figures_section(args: AuthorshipArgs) -> List[str]:
     ]
 
 
+_DISTANCE_NAMES: Dict[str, str] = {
+    "wasserstein": "exact Earth-Mover",
+    "sinkhorn": "Sinkhorn",
+    "jensen_shannon": "Jensen-Shannon",
+    "cosine": "cosine",
+}
+
+
 def _colour_ranking(distance: str) -> str:
     if distance == "wasserstein":
         return "exact Earth-Mover distance over the colours each paragraph uses"
@@ -475,7 +484,9 @@ def _held_out_definitions(args: AuthorshipArgs, corpus: AuthorshipCorpus, palett
     return [line for paragraph in paragraphs if paragraph for line in ("", paragraph)][1:]
 
 
-def _report_lines(args: AuthorshipArgs, report: AuthorshipReport, palette_size: int) -> List[str]:
+def _report_lines(
+    args: AuthorshipArgs, report: AuthorshipReport, palette_size: int, scaling_distance: str
+) -> List[str]:
     corpus = report.corpus
     return [
         "# Authorship by colour: evaluating and testing against `documents/`",
@@ -520,7 +531,7 @@ def _report_lines(args: AuthorshipArgs, report: AuthorshipReport, palette_size: 
         "The `paragraphs_per_work` cap controls how much of each book enters training. Training the",
         "val-selected supervised projector at increasing caps and measuring held-out authorship accuracy",
         "on the same fixed test set (multiple seeds each; mean ± population std). The sweep and its manifest",
-        "use Jensen-Shannon distance whatever `--distance` says:",
+        f"use {_DISTANCE_NAMES.get(scaling_distance, scaling_distance)} distance:",
         "",
         *_scaling_rows(report),
         "",
@@ -533,10 +544,10 @@ def _report_lines(args: AuthorshipArgs, report: AuthorshipReport, palette_size: 
     ]
 
 
-def _write_report(args: AuthorshipArgs, report: AuthorshipReport, palette_size: int) -> None:
+def _write_report(args: AuthorshipArgs, report: AuthorshipReport, palette_size: int, scaling_distance: str) -> None:
     destination = Path(args.output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text("\n".join(_report_lines(args, report, palette_size)), encoding="utf-8")
+    destination.write_text("\n".join(_report_lines(args, report, palette_size, scaling_distance)), encoding="utf-8")
     print(f"Saved {args.output_path}")
 
 
@@ -560,8 +571,23 @@ def _log_startup(args: AuthorshipArgs, config: SynestheticConfig, corpus: Author
     )
 
 
+def _reject_a_manifest_of_another_distance(
+    args: AuthorshipArgs, scaling_repository: JsonAuthorshipScalingRepository
+) -> None:
+    if args.refresh_scaling:
+        return
+    recorded_distance = scaling_repository.recorded_distance()
+    if recorded_distance != args.distance:
+        raise ValueError(
+            f"{args.scaling_manifest} was computed with {recorded_distance}, but this run uses --distance "
+            f"{args.distance}; pass --refresh-scaling to recompute it"
+        )
+
+
 def main(args: AuthorshipArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
+    scaling_repository = JsonAuthorshipScalingRepository(args.scaling_manifest, args.distance)
+    _reject_a_manifest_of_another_distance(args, scaling_repository)
     reference_adapter = _build_document_corpus(args, args.paragraphs_per_work)
     corpus = _corpus_summary(reference_adapter, config.training.seed)
     if not corpus.authors_works:
@@ -574,7 +600,7 @@ def main(args: AuthorshipArgs) -> None:
 
     factory = _build_evaluate_factory(args, config, reference_adapter, embedding_adapter, color_mapper, codebook)
     scaling_sweep = _build_scaling_sweep(args, config, reference_adapter, embedding_adapter)
-    use_case = AuthorshipReportUseCase(factory, JsonAuthorshipScalingRepository(args.scaling_manifest))
+    use_case = AuthorshipReportUseCase(factory, scaling_repository)
 
     report = use_case.execute(
         corpus=corpus,
@@ -585,7 +611,7 @@ def main(args: AuthorshipArgs) -> None:
         scaling_sweep=scaling_sweep,
     )
     _print_tables(report)
-    _write_report(args, report, codebook.num_bins)
+    _write_report(args, report, codebook.num_bins, scaling_repository.recorded_distance())
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml  # type: ignore
 from assertpy import assert_that
 
@@ -99,6 +100,18 @@ def _normalised(document: str) -> str:
 def _retired_compression_claims_in(document: str) -> list[str]:
     normalised = _normalised(document)
     return [claim for claim in RETIRED_COMPRESSION_CLAIMS if claim in normalised]
+
+
+RETIRED_DISTANCE_FLAGS = ("--metric exact", "--metrics")
+
+
+def _retired_distance_flags_in(document: str) -> list[str]:
+    normalised = _normalised(document)
+    return [flag for flag in RETIRED_DISTANCE_FLAGS if flag in normalised]
+
+
+def _documents_under_docs() -> list[Path]:
+    return sorted((REPOSITORY_ROOT / "docs").rglob("*.md"))
 
 
 RETIRED_CONTRACT_TESTING_CLAIM = "consumer-driven"
@@ -294,6 +307,25 @@ class TestDocsDoNotDescribeRetiredDistanceProxy:
 
     def test_should_not_describe_the_retired_distance_proxy_when_reading_design_doc(self) -> None:
         assert_that(_retired_distance_proxy_terms_in(_read_design_doc())).is_empty()
+
+
+class TestDocsDoNotNameRetiredDistanceFlags:
+    def test_should_not_name_the_retired_distance_flags_when_reading_readme(self) -> None:
+        assert_that(_retired_distance_flags_in(_read_readme())).is_empty()
+
+    @pytest.mark.parametrize("document_path", _documents_under_docs(), ids=lambda path: path.name)
+    def test_should_not_name_the_retired_distance_flags_when_reading_a_document_under_docs(
+        self, document_path: Path
+    ) -> None:
+        assert_that(_retired_distance_flags_in(document_path.read_text(encoding="utf-8"))).is_empty()
+
+    def test_should_scan_the_cli_doc_when_listing_the_documents_under_docs(self) -> None:
+        assert_that(_documents_under_docs()).contains(CLI_DOC_PATH)
+
+    def test_should_find_both_retired_flags_when_a_document_names_them_across_a_line_break(self) -> None:
+        planted = "tox -e compass -- --mapper plain --metric\n  exact\ntox -e ablate -- --metrics cosine"
+
+        assert_that(_retired_distance_flags_in(planted)).is_equal_to(["--metric exact", "--metrics"])
 
 
 class TestDocsDiscloseTheEvaluationShortlist:

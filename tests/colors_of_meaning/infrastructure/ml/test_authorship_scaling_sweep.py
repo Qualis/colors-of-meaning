@@ -1,16 +1,27 @@
+import pickle  # nosec B403
 from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
 from typing import List, Tuple
 from unittest.mock import Mock
 
+from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
+    DocumentCorpusDatasetAdapter,
+)
+from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
+    SentenceEmbeddingAdapter,
+)
 from colors_of_meaning.infrastructure.ml.authorship_scaling_sweep import (
     AuthorshipScalingSweep,
     create_scaling_process_pool,
     pin_worker_torch_threads,
 )
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.infrastructure.ml.cosine_histogram_distance_calculator import (
+    CosineHistogramDistanceCalculator,
+)
+from colors_of_meaning.shared.synesthetic_config import DistanceConfig, SynestheticConfig
 
 MODULE = "colors_of_meaning.infrastructure.ml.authorship_scaling_sweep"
+CONFIGURED_SMOOTHING = 3e-7
 
 
 def _config() -> SynestheticConfig:
@@ -27,7 +38,8 @@ def _build_sweep(**overrides) -> AuthorshipScalingSweep:
         split_strategy="work",
         validation_fraction=0.2,
         test_fraction=0.2,
-        distance_smoothing=1e-8,
+        metric="jensen_shannon",
+        distance_config=_config().distance,
         k_neighbors=5,
         caps=[60],
         seeds=1,
@@ -49,6 +61,16 @@ def _samples_for_split(split: str, max_samples: object, seed: int) -> List[Mock]
     if split == "train":
         return [Mock(text="paragraph one", label=0), Mock(text="paragraph two", label=1)]
     return [Mock(text="held-out paragraph", label=2)]
+
+
+def _cosine_sweep() -> AuthorshipScalingSweep:
+    return _build_sweep(
+        metric="cosine", distance_config=DistanceConfig(metric="jensen_shannon", smoothing_epsilon=CONFIGURED_SMOOTHING)
+    )
+
+
+def _calculator_signature(calculator: object) -> Tuple[type, float]:
+    return type(calculator), calculator.smoothing_epsilon  # type: ignore[attr-defined]
 
 
 def _texts_echoed_as_embeddings(texts: List[str], batch_size: int) -> Tuple[Tuple[str, ...], int]:
@@ -133,6 +155,23 @@ class TestWorkerConfiguration:
         assert pool_class.call_args.kwargs["initializer"] is pin_worker_torch_threads
 
 
+class TestPickling:
+    def test_should_restore_the_metric_and_distance_config_when_the_bound_worker_is_pickled(
+        self, tmp_path: Path
+    ) -> None:
+        distance_config = DistanceConfig(metric="cosine", smoothing_epsilon=CONFIGURED_SMOOTHING)
+        sweep = _build_sweep(
+            reference_adapter=DocumentCorpusDatasetAdapter(documents_dir=str(tmp_path)),
+            embedding_adapter=SentenceEmbeddingAdapter(),
+            metric="cosine",
+            distance_config=distance_config,
+        )
+
+        restored = pickle.loads(pickle.dumps(sweep._train_and_eval))  # nosec B301  # nosemgrep
+
+        assert (restored.__self__.metric, restored.__self__.distance_config) == ("cosine", distance_config)
+
+
 class TestTrainAndEval:
     def test_should_return_the_held_out_accuracy_and_train_count(self, mocker) -> None:
         sweep = _build_sweep()
@@ -166,7 +205,6 @@ class TestTrainProjector:
             "QuantizedColorMapper",
             "SpearmanStructurePreservationEvaluator",
             "FileColorCodebookRepository",
-            "JensenShannonDistanceCalculator",
         ):
             mocker.patch(f"{MODULE}.{name}")
 
@@ -177,6 +215,17 @@ class TestTrainProjector:
         _mapper, _codebook, train_count = sweep._train_projector(60, 0)
 
         assert train_count == 2
+
+    def test_should_select_checkpoints_under_the_sweeps_distance_and_distance_config(self, mocker) -> None:
+        self._patch_collaborators(mocker)
+        selector_class = mocker.patch(f"{MODULE}.ValidationAccuracyCheckpointSelector")
+
+        _cosine_sweep()._train_projector(60, 0)
+
+        assert _calculator_signature(selector_class.call_args.kwargs["distance_calculator"]) == (
+            CosineHistogramDistanceCalculator,
+            CONFIGURED_SMOOTHING,
+        )
 
     def test_should_set_the_train_split_labels_on_the_mapper(self, mocker) -> None:
         self._patch_collaborators(mocker)
@@ -219,7 +268,6 @@ class TestHeldOutAccuracy:
             "ColorHistogramClassifier",
             "EncodeDocumentUseCase",
             "QuantizedColorMapper",
-            "JensenShannonDistanceCalculator",
             "SklearnMetricsCalculator",
         ):
             mocker.patch(f"{MODULE}.{name}")
@@ -228,3 +276,15 @@ class TestHeldOutAccuracy:
         sweep = _build_sweep()
 
         assert sweep._held_out_accuracy(Mock(), Mock()) == 0.42
+
+    def test_should_classify_under_the_sweeps_distance_and_distance_config(self, mocker) -> None:
+        for name in ("EncodeDocumentUseCase", "QuantizedColorMapper", "SklearnMetricsCalculator", "EvaluateUseCase"):
+            mocker.patch(f"{MODULE}.{name}")
+        classifier_class = mocker.patch(f"{MODULE}.ColorHistogramClassifier")
+
+        _cosine_sweep()._held_out_accuracy(Mock(), Mock())
+
+        assert _calculator_signature(classifier_class.call_args.args[2]) == (
+            CosineHistogramDistanceCalculator,
+            CONFIGURED_SMOOTHING,
+        )

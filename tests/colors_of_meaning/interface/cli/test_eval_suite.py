@@ -1,6 +1,6 @@
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 from unittest.mock import Mock, call, patch
 
 import pytest
@@ -44,6 +44,12 @@ AG_NEWS_FLOOR = ChanceFloor(
     accuracy=0.25, majority_class_accuracy=0.2625, mrr=0.4580, recall_at_k={1: 0.25, 5: 0.7629, 10: 0.9439}
 )
 IMDB_FLOOR = ChanceFloor(accuracy=0.5, majority_class_accuracy=0.5, mrr=0.6933, recall_at_k={1: 0.5})
+COLOR_ROW_COLLABORATORS = (
+    "QuantizedColorMapper",
+    "EncodeDocumentUseCase",
+    "ColorHistogramClassifier",
+    "ColorHistogramRetriever",
+)
 
 
 def _evaluated_cell(dataset: str = "ag_news", budget=4000, bits=25.1, method: str = "color") -> EvaluatedCell:
@@ -311,7 +317,7 @@ class TestEvalSuiteHelpers:
         with ExitStack() as stack:
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.QuantizedColorMapper"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.EncodeDocumentUseCase"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._create_distance_calculator"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_distance_calculator"))
             retriever_class = stack.enter_context(
                 patch("colors_of_meaning.interface.cli.eval_suite.ColorHistogramRetriever")
             )
@@ -363,7 +369,7 @@ class TestEvalSuiteHelpers:
         with ExitStack() as stack:
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.QuantizedColorMapper"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.EncodeDocumentUseCase"))
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._create_distance_calculator"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_distance_calculator"))
             classifier_class = stack.enter_context(
                 patch("colors_of_meaning.interface.cli.eval_suite.ColorHistogramClassifier")
             )
@@ -371,6 +377,37 @@ class TestEvalSuiteHelpers:
             classifier = _build_color_classifier(Mock(), Mock(), Mock(), Mock(), "wasserstein", 5)
 
         assert classifier is classifier_class.return_value
+
+    def test_should_build_the_cells_distance_over_the_codebook_from_the_config_section_when_building_color_rows(
+        self,
+    ) -> None:
+        codebook, config = Mock(), Mock()
+        with ExitStack() as stack:
+            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.QuantizedColorMapper"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.EncodeDocumentUseCase"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.ColorHistogramClassifier"))
+            factory = stack.enter_context(
+                patch("colors_of_meaning.interface.cli.eval_suite.create_distance_calculator")
+            )
+
+            _build_color_classifier(Mock(), Mock(), codebook, config, "jensen_shannon", 5)
+
+        factory.assert_called_once_with("jensen_shannon", codebook, config.distance)
+
+    @pytest.mark.parametrize("build", [_build_classifier, _build_retriever])
+    def test_should_build_the_distance_the_cell_names_when_building_a_color_cell(
+        self, build: Callable[..., object]
+    ) -> None:
+        codebook, config = Mock(), Mock()
+        cell = EvaluationCell(dataset="ag_news", method="color", distance="cosine", budget=4000)
+        with ExitStack() as stack:
+            for patched_name in COLOR_ROW_COLLABORATORS:
+                stack.enter_context(patch(f"{SUITE_MODULE}.{patched_name}"))
+            factory = stack.enter_context(patch(f"{SUITE_MODULE}.create_distance_calculator"))
+
+            build(cell, EvalSuiteArgs(), config, Mock(), Mock(), codebook)
+
+        factory.assert_called_once_with("cosine", codebook, config.distance)
 
     def test_should_build_evaluate_use_case_for_a_cell(self) -> None:
         with ExitStack() as stack:

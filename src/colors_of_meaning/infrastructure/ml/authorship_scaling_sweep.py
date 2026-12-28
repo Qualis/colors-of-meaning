@@ -18,6 +18,7 @@ from colors_of_meaning.application.use_case.train_color_mapping_use_case import 
 from colors_of_meaning.domain.model.authorship_report import AuthorshipScalingPoint
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
+from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
     DocumentCorpusDatasetAdapter,
 )
@@ -36,9 +37,7 @@ from colors_of_meaning.infrastructure.evaluation.structure_preservation_evaluato
 from colors_of_meaning.infrastructure.evaluation.validation_accuracy_checkpoint_selector import (
     ValidationAccuracyCheckpointSelector,
 )
-from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
-    JensenShannonDistanceCalculator,
-)
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.ml.supervised_pytorch_color_mapper import (
     SupervisedPyTorchColorMapper,
 )
@@ -46,7 +45,7 @@ from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository
     FileColorCodebookRepository,
 )
 from colors_of_meaning.shared.determinism import seed_everything
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceConfig, DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
@@ -75,7 +74,8 @@ class AuthorshipScalingSweep:
         split_strategy: str,
         validation_fraction: float,
         test_fraction: float,
-        distance_smoothing: float,
+        metric: DistanceMetric,
+        distance_config: DistanceConfig,
         k_neighbors: int,
         caps: List[int],
         seeds: int,
@@ -91,7 +91,8 @@ class AuthorshipScalingSweep:
         self.split_strategy = split_strategy
         self.validation_fraction = validation_fraction
         self.test_fraction = test_fraction
-        self.distance_smoothing = distance_smoothing
+        self.metric = metric
+        self.distance_config = distance_config
         self.k_neighbors = k_neighbors
         self.caps = caps
         self.seeds = seeds
@@ -204,7 +205,7 @@ class AuthorshipScalingSweep:
         )
         return ValidationAccuracyCheckpointSelector(
             encode_use_case=EncodeDocumentUseCase(QuantizedColorMapper(mapper, codebook)),
-            distance_calculator=JensenShannonDistanceCalculator(smoothing_epsilon=self.distance_smoothing),
+            distance_calculator=self._distance_calculator(codebook),
             train_embeddings=train_embeddings,
             train_labels=train_labels,
             validation_embeddings=validation_embeddings,
@@ -241,11 +242,14 @@ class AuthorshipScalingSweep:
             seed=seed,
         )
 
+    def _distance_calculator(self, codebook: ColorCodebook) -> DistanceCalculator:
+        return create_distance_calculator(self.metric, codebook, self.distance_config)
+
     def _held_out_accuracy(self, mapper: ColorMapper, codebook: ColorCodebook) -> float:
         classifier = ColorHistogramClassifier(
             self.embedding_adapter,
             EncodeDocumentUseCase(QuantizedColorMapper(mapper, codebook)),
-            JensenShannonDistanceCalculator(smoothing_epsilon=self.distance_smoothing),
+            self._distance_calculator(codebook),
             k=self.k_neighbors,
         )
         use_case = EvaluateUseCase(classifier, SklearnMetricsCalculator(), self.reference_adapter)

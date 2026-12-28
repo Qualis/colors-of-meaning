@@ -1,106 +1,65 @@
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch, mock_open
+
 import numpy as np
+import pytest
 
 from colors_of_meaning.interface.cli.compare import main, CompareArgs
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 
+MODULE = "colors_of_meaning.interface.cli.compare"
+
+
+def _run_compare(metric: str, tmp_path: Path) -> SimpleNamespace:
+    config = Mock()
+    config.distance.metric = metric
+    documents = [
+        ColoredDocument(histogram=np.array([0.5, 0.5], dtype=np.float64), document_id="doc1"),
+        ColoredDocument(histogram=np.array([0.3, 0.7], dtype=np.float64), document_id="doc2"),
+    ]
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig.from_yaml", return_value=config))
+        stack.enter_context(patch("builtins.open", new_callable=mock_open))
+        stack.enter_context(patch(f"{MODULE}.pickle.load", return_value=documents))
+        patched = SimpleNamespace(
+            config=config,
+            load_codebook=stack.enter_context(patch(f"{MODULE}.load_codebook")),
+            create_distance_calculator=stack.enter_context(patch(f"{MODULE}.create_distance_calculator")),
+            CompareDocumentsUseCase=stack.enter_context(patch(f"{MODULE}.CompareDocumentsUseCase")),
+            print=stack.enter_context(patch("builtins.print")),
+        )
+        patched.CompareDocumentsUseCase.return_value.find_nearest_neighbors.return_value = [("doc2", 0.5)]
+        main(CompareArgs(config=str(tmp_path / "config.yaml"), encoded_documents=str(tmp_path / "encoded.pkl")))
+    return patched
+
 
 class TestCompareCLI:
-    @patch("colors_of_meaning.interface.cli.compare.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.compare.load_codebook")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("colors_of_meaning.interface.cli.compare.pickle")
-    @patch("colors_of_meaning.interface.cli.compare.WassersteinDistanceCalculator")
-    @patch("colors_of_meaning.interface.cli.compare.CompareDocumentsUseCase")
-    @patch("builtins.print")
-    def test_should_execute_compare_workflow_with_wasserstein(
-        self,
-        mock_print: Mock,
-        mock_use_case_class: Mock,
-        mock_calculator_class: Mock,
-        mock_pickle: Mock,
-        mock_file: Mock,
-        mock_load_codebook: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
+    @pytest.mark.parametrize("metric", ["wasserstein", "sinkhorn", "jensen_shannon", "cosine"])
+    def test_should_rank_with_the_configured_distance_over_the_default_codebook(
+        self, metric: str, tmp_path: Path
     ) -> None:
-        mock_config = Mock()
-        mock_config.distance.metric = "wasserstein"
-        mock_config_class.from_yaml.return_value = mock_config
+        compared = _run_compare(metric, tmp_path)
 
-        mock_codebook = Mock()
-        mock_load_codebook.return_value = mock_codebook
-
-        doc1 = ColoredDocument(histogram=np.array([0.5, 0.5], dtype=np.float64), document_id="doc1")
-        doc2 = ColoredDocument(histogram=np.array([0.3, 0.7], dtype=np.float64), document_id="doc2")
-        mock_pickle.load.return_value = [doc1, doc2]
-
-        mock_calculator = Mock()
-        mock_calculator_class.return_value = mock_calculator
-
-        mock_use_case = Mock()
-        mock_use_case.find_nearest_neighbors.return_value = [("doc2", 0.5)]
-        mock_use_case_class.return_value = mock_use_case
-
-        config_path = tmp_path / "config.yaml"
-        encoded_path = tmp_path / "encoded.pkl"
-
-        args = CompareArgs(
-            config=str(config_path),
-            encoded_documents=str(encoded_path),
-            k=5,
-            query_index=0,
+        compared.create_distance_calculator.assert_called_once_with(
+            metric, compared.load_codebook.return_value, compared.config.distance
         )
 
-        main(args)
+    def test_should_load_the_default_codebook_when_building_the_distance(self, tmp_path: Path) -> None:
+        compared = _run_compare("jensen_shannon", tmp_path)
 
-        mock_calculator_class.assert_called_once_with(
-            codebook=mock_codebook, sinkhorn_reg=mock_config.distance.sinkhorn_reg
-        )
-        mock_use_case.find_nearest_neighbors.assert_called_once()
+        compared.load_codebook.assert_called_once_with("codebook_4096")
 
-    @patch("colors_of_meaning.interface.cli.compare.SynestheticConfig")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("colors_of_meaning.interface.cli.compare.pickle")
-    @patch("colors_of_meaning.interface.cli.compare.JensenShannonDistanceCalculator")
-    @patch("colors_of_meaning.interface.cli.compare.CompareDocumentsUseCase")
-    @patch("builtins.print")
-    def test_should_execute_compare_workflow_with_jensen_shannon(
-        self,
-        mock_print: Mock,
-        mock_use_case_class: Mock,
-        mock_calculator_class: Mock,
-        mock_pickle: Mock,
-        mock_file: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
-    ) -> None:
-        mock_config = Mock()
-        mock_config.distance.metric = "jensen_shannon"
-        mock_config.distance.smoothing_epsilon = 1e-8
-        mock_config_class.from_yaml.return_value = mock_config
+    def test_should_compare_the_query_with_the_built_distance(self, tmp_path: Path) -> None:
+        compared = _run_compare("wasserstein", tmp_path)
 
-        doc1 = ColoredDocument(histogram=np.array([0.5, 0.5], dtype=np.float64), document_id="doc1")
-        mock_pickle.load.return_value = [doc1]
+        compared.CompareDocumentsUseCase.assert_called_once_with(compared.create_distance_calculator.return_value)
 
-        mock_calculator = Mock()
-        mock_calculator_class.return_value = mock_calculator
+    def test_should_print_each_neighbour_with_its_distance(self, tmp_path: Path) -> None:
+        compared = _run_compare("wasserstein", tmp_path)
 
-        mock_use_case = Mock()
-        mock_use_case.find_nearest_neighbors.return_value = []
-        mock_use_case_class.return_value = mock_use_case
-
-        args = CompareArgs(
-            config=str(tmp_path / "config.yaml"),
-            encoded_documents=str(tmp_path / "encoded.pkl"),
-            k=5,
-            query_index=0,
-        )
-
-        main(args)
-
-        mock_calculator_class.assert_called_once_with(smoothing_epsilon=1e-8)
+        compared.print.assert_any_call("1. doc2: distance = 0.5000")
 
     @patch("colors_of_meaning.interface.cli.compare.SynestheticConfig")
     @patch("builtins.open", new_callable=mock_open)

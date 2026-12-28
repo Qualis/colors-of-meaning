@@ -5,9 +5,7 @@ from typing import List
 
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
-    WassersteinDistanceCalculator,
-)
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.application.use_case.compare_documents_use_case import (
     CompareDocumentsUseCase,
 )
@@ -16,10 +14,12 @@ from colors_of_meaning.application.use_case.query_by_palette_use_case import (
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 
 @dataclass
 class QueryArgs:
+    config: str = "configs/base.yaml"
     palette_json: str = '[{"l": 50, "a": 0, "b": 0, "weight": 1.0}]'
     encoded_documents: str = "artifacts/encoded/test_documents.pkl"
     codebook_name: str = "codebook_4096"
@@ -51,7 +51,8 @@ def main(args: QueryArgs) -> None:
     palette = _parse_palette(args.palette_json)
     print(f"Querying with {len(palette)} colors, k={args.k}...")
 
-    distance_calculator = WassersteinDistanceCalculator(codebook=codebook)
+    distance_config = SynestheticConfig.from_yaml(args.config).distance
+    distance_calculator = create_distance_calculator(distance_config.metric, codebook, distance_config)
     compare_use_case = CompareDocumentsUseCase(distance_calculator=distance_calculator)
     query_use_case = QueryByPaletteUseCase(
         compare_use_case=compare_use_case,

@@ -631,6 +631,19 @@ class TestDownstreamFactories:
 
         assert isinstance(factory(_request(BASELINE_ARM)), RetrievalEvaluateUseCase)
 
+    @pytest.mark.parametrize("build_factory", [_build_evaluate_factory, _build_retrieval_factory])
+    def test_should_rank_with_the_requested_distance_over_the_codebook_when_building_a_downstream_use_case(
+        self, mocker, build_factory
+    ) -> None:
+        distance_factory = mocker.patch(f"{MODULE}.create_distance_calculator")
+        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
+        config = _config()
+        factory = build_factory(self._cache(mocker), CompareObjectivesArgs(distance="cosine"), config, Mock(), codebook)
+
+        factory(_request(BASELINE_ARM))
+
+        distance_factory.assert_called_once_with("cosine", codebook, config.distance)
+
 
 class TestCommittedControl:
     def test_should_read_the_committed_artifact_from_disk_instead_of_training(self, mocker) -> None:

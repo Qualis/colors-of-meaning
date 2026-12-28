@@ -167,6 +167,13 @@ class TestWassersteinDistanceCalculator:
 
         assert calculator.metric_name() == "wasserstein"
 
+    def test_should_return_sinkhorn_when_metric_name_is_requested_from_an_entropic_calculator(self) -> None:
+        calculator = WassersteinDistanceCalculator(
+            codebook=_three_color_codebook(), sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION
+        )
+
+        assert calculator.metric_name() == "sinkhorn"
+
     def test_should_yield_small_distance_when_mass_moves_between_perceptually_close_colors(self) -> None:
         calculator = WassersteinDistanceCalculator(codebook=_three_color_codebook())
 

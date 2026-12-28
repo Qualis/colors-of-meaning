@@ -7,6 +7,9 @@ from typing import Any, Dict, List, Mapping, Set, Tuple, Type
 import pytest
 import tyro
 
+from colors_of_meaning.infrastructure.persistence.json_authorship_scaling_repository import (
+    JsonAuthorshipScalingRepository,
+)
 from colors_of_meaning.interface.cli.authorship import AuthorshipArgs
 from colors_of_meaning.interface.cli.compare_objectives import CompareObjectivesArgs
 from colors_of_meaning.interface.cli.compass import CompassArgs
@@ -99,6 +102,11 @@ class DryRun:
     @property
     def recorded_calls_as_printed(self) -> List[str]:
         return [PRINTED_COMMAND_PREFIX + " ".join(call) for call in self.recorded_calls]
+
+
+def _parsed_authorship_call(dry_run: DryRun) -> AuthorshipArgs:
+    authorship_flags = [flags for environment, flags in dry_run.tox_calls if environment == "authorship"]
+    return tyro.cli(AuthorshipArgs, args=authorship_flags[0])
 
 
 def _checkout_status() -> str:
@@ -234,6 +242,13 @@ class TestBinGenerateCommands:
         _, flags = refreshed_authorship_dry_run.tox_calls[0]
         parsed = tyro.cli(AuthorshipArgs, args=flags)
         assert (parsed.refresh_scaling, parsed.scaling_workers) == REFRESHED_SCALING
+
+    def test_should_pass_the_distance_the_committed_manifest_records_when_reusing_the_scaling_sweep(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        parsed = _parsed_authorship_call(every_stage_dry_run)
+        manifest = JsonAuthorshipScalingRepository(str(REPOSITORY_ROOT / parsed.scaling_manifest), parsed.distance)
+        assert parsed.distance == manifest.recorded_distance()
 
     def test_should_leave_the_checkout_as_it_was_when_every_stage_dry_runs(self, every_stage_dry_run: DryRun) -> None:
         assert every_stage_dry_run.checkout_after == every_stage_dry_run.checkout_before
