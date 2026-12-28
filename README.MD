@@ -524,7 +524,13 @@ over them. `artifacts/` is not part of the image, so
 `GET /health/ready` answers 503 until the codebook and projector exist under
 `/home/runner/artifacts/`, and `POST /query/palette` answers 503 unless the encoded corpus is
 there when the container starts. The default experiment config ships inside the package; set
-`APP_EXPERIMENT_CONFIG` to use another.
+`APP_EXPERIMENT_CONFIG` to use another. The API checks the whole file when it starts: a file it
+cannot read, or an invalid value in any section, stops it after one `experiment_config_invalid`
+log line that names the file. Beyond that check it uses two sections. The `distance` section
+picks the query distance. In the `codebook` section, `bins_per_dimension` sizes the uniform grid
+the API falls back to when the codebook artifact is absent, and a loaded codebook whose size
+differs from `num_bins` is still served, with a `codebook_size_mismatch` warning. The model,
+codebook and corpus paths do not come from it.
 
 ## Architecture
 

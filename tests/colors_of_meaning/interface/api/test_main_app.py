@@ -8,12 +8,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Type, Union
 
 import numpy as np
+import ot
 import pytest
 from assertpy import assert_that
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.testclient import TestClient
+from lagom import Container
 from pydantic import BaseModel, ValidationError
+from scipy.spatial.distance import jensenshannon  # type: ignore
 from unittest.mock import MagicMock, create_autospec, patch, Mock, mock_open
 
 import colors_of_meaning.interface.api.main as main_module
@@ -28,12 +31,14 @@ from colors_of_meaning.interface.api.main import (
 from colors_of_meaning.application.use_case.compare_documents_use_case import CompareDocumentsUseCase
 from colors_of_meaning.application.use_case.health_use_case import HealthUseCase
 from colors_of_meaning.application.use_case.query_by_palette_use_case import QueryByPaletteUseCase
+from colors_of_meaning.domain.health.health_checker import HealthChecker
 from colors_of_meaning.domain.health.health_status import HealthResult, HealthStatus
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import JensenShannonDistanceCalculator
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import WassersteinDistanceCalculator
+from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository import FileColorCodebookRepository
 from colors_of_meaning.interface.api.controller.health_controller import create_health_controller
 from colors_of_meaning.interface.api.controller.query_controller import create_query_controller
 from colors_of_meaning.interface.api.data_transfer_object.health_dto import (
@@ -100,6 +105,199 @@ def _in_memory_runtime_context() -> ExperimentRuntimeContext:
         synesthetic_config=config,
         artifact_paths=ArtifactPaths(),
     )
+
+
+API_LOGGER = "colors_of_meaning.interface.api.main"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+DOCUMENTS_CONFIG_PATH = REPOSITORY_ROOT / "configs" / "documents.yaml"
+EXPERIMENT_CONFIG_INVALID_EVENT = "experiment_config_invalid"
+CODEBOOK_SIZE_MISMATCH_EVENT = "codebook_size_mismatch"
+QUERY_READINESS_MESSAGE = "Query API wiring complete"
+SAVED_CODEBOOK_NAME = "saved_tiny_book"
+RUNTIME_CODEBOOK_NAME = "runtime_book"
+RUNTIME_MODEL_FILE = "runtime_projector.pth"
+ARTIFACT_READINESS_COMPONENTS = ("codebook", "model")
+HARD_CODED_FALLBACK_BINS_PER_DIMENSION = 16
+TINY_GRID_CONFIG = CodebookConfig(bins_per_dimension=2, num_bins=8)
+EIGHT_BINS_PER_AXIS_CONFIG = CodebookConfig(bins_per_dimension=8, num_bins=512)
+TINY_GRID_SYNESTHETIC_CONFIG = SynestheticConfig(codebook=TINY_GRID_CONFIG)
+SOLVER_TOLERANCE = 1e-6
+CONFIGURED_SMOOTHING_EPSILON = 0.05
+CONFIGURED_SINKHORN_REGULARISATION = 100.0
+TINY_GRID_SOURCE = np.array([0.6, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0, 0.0])
+TINY_GRID_TARGET = np.array([0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5])
+TINY_GRID_YAML = "codebook:\n  bins_per_dimension: 2\n  num_bins: 8\n"
+SMOOTHED_JENSEN_SHANNON_YAML = (
+    f"{TINY_GRID_YAML}distance:\n  metric: jensen_shannon\n  smoothing_epsilon: {CONFIGURED_SMOOTHING_EPSILON}\n"
+)
+REGULARISED_SINKHORN_YAML = (
+    f"{TINY_GRID_YAML}distance:\n  metric: sinkhorn\n  sinkhorn_reg: {CONFIGURED_SINKHORN_REGULARISATION}\n"
+)
+UNKNOWN_METRIC_YAML = "distance:\n  metric: exact\n"
+
+
+def _histogram_over(num_bins: int, masses: Dict[int, float]) -> np.ndarray:
+    histogram = np.zeros(num_bins, dtype=np.float64)
+    histogram[list(masses)] = list(masses.values())
+    return histogram
+
+
+PACKAGED_GRID_SOURCE = _histogram_over(HARD_CODED_FALLBACK_BINS_PER_DIMENSION**3, {0: 0.5, 1365: 0.3, 4095: 0.2})
+PACKAGED_GRID_TARGET = _histogram_over(HARD_CODED_FALLBACK_BINS_PER_DIMENSION**3, {17: 0.6, 2048: 0.4})
+
+
+def _runtime_context(config: SynestheticConfig, artifact_paths: ArtifactPaths) -> ExperimentRuntimeContext:
+    return ExperimentRuntimeContext(
+        experiment_config_path="in-memory",
+        synesthetic_config=config,
+        artifact_paths=artifact_paths,
+    )
+
+
+def _absent_artifact_paths(tmp_path: Path) -> ArtifactPaths:
+    return ArtifactPaths(
+        model_path=str(tmp_path / "models" / "absent.pth"),
+        codebook_base_path=str(tmp_path / "codebooks"),
+        codebook_name="absent_book",
+        corpus_path=str(tmp_path / "absent.pkl"),
+    )
+
+
+def _saved_tiny_codebook_paths(tmp_path: Path) -> ArtifactPaths:
+    codebooks_path = tmp_path / "codebooks"
+    FileColorCodebookRepository(str(codebooks_path)).save(_tiny_codebook(), SAVED_CODEBOOK_NAME)
+    return ArtifactPaths(codebook_base_path=str(codebooks_path), codebook_name=SAVED_CODEBOOK_NAME)
+
+
+def _present_runtime_artifact_paths(tmp_path: Path) -> ArtifactPaths:
+    runtime_root = tmp_path / "runtime"
+    FileColorCodebookRepository(str(runtime_root / "codebooks")).save(_tiny_codebook(), RUNTIME_CODEBOOK_NAME)
+    (runtime_root / "models").mkdir()
+    (runtime_root / "models" / RUNTIME_MODEL_FILE).write_bytes(b"")
+    return ArtifactPaths(
+        model_path=str(runtime_root / "models" / RUNTIME_MODEL_FILE),
+        codebook_base_path=str(runtime_root / "codebooks"),
+        codebook_name=RUNTIME_CODEBOOK_NAME,
+        corpus_path=str(runtime_root / "absent.pkl"),
+    )
+
+
+def _write_default_artifacts(root: Path) -> None:
+    default_paths = ArtifactPaths()
+    FileColorCodebookRepository(str(root / default_paths.codebook_base_path)).save(
+        _tiny_codebook(), default_paths.codebook_name
+    )
+    model_path = root / default_paths.model_path
+    model_path.parent.mkdir(parents=True)
+    model_path.write_bytes(b"")
+
+
+def _artifact_statuses(readiness: HealthResult) -> Dict[str, bool]:
+    return {component: readiness.details[component]["status"] for component in ARTIFACT_READINESS_COMPONENTS}
+
+
+def _written_config(tmp_path: Path, text: str) -> Path:
+    config_path = tmp_path / "experiment.yaml"
+    config_path.write_text(text, encoding="utf-8")
+    return config_path
+
+
+def _packaged_container(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Container:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APP_EXPERIMENT_CONFIG", raising=False)
+    return get_container()
+
+
+def _container_for_config_file(config_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Container:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_EXPERIMENT_CONFIG", str(config_path))
+    return get_container()
+
+
+def _hard_coded_fallback_grid() -> ColorCodebook:
+    return ColorCodebook.create_uniform_grid(HARD_CODED_FALLBACK_BINS_PER_DIMENSION)
+
+
+def _calculator_registered_before_the_factory() -> DistanceCalculator:
+    return WassersteinDistanceCalculator(codebook=_hard_coded_fallback_grid(), sinkhorn_reg=None)
+
+
+def _distance_between(calculator: DistanceCalculator, source: np.ndarray, target: np.ndarray) -> float:
+    return calculator.compute_distance(ColoredDocument(histogram=source), ColoredDocument(histogram=target))
+
+
+def _packaged_grid_distance(calculator: DistanceCalculator) -> float:
+    return _distance_between(calculator, PACKAGED_GRID_SOURCE, PACKAGED_GRID_TARGET)
+
+
+def _tiny_grid_distance(calculator: DistanceCalculator) -> float:
+    return _distance_between(calculator, TINY_GRID_SOURCE, TINY_GRID_TARGET)
+
+
+def _palette_coordinates(codebook: ColorCodebook) -> np.ndarray:
+    return np.array([color.to_tuple() for color in codebook.colors], dtype=np.float64)
+
+
+def _support_cost(codebook: ColorCodebook, source: np.ndarray, target: np.ndarray) -> np.ndarray:
+    coordinates = _palette_coordinates(codebook)
+    return np.asarray(
+        ot.dist(coordinates[np.flatnonzero(source)], coordinates[np.flatnonzero(target)], metric="euclidean"),
+        dtype=np.float64,
+    )
+
+
+def _inline_exact_earth_mover(codebook: ColorCodebook, source: np.ndarray, target: np.ndarray) -> float:
+    support_cost = _support_cost(codebook, source, target)
+    return float(ot.emd2(source[np.flatnonzero(source)], target[np.flatnonzero(target)], support_cost))
+
+
+def _inline_sinkhorn_over_the_tiny_grid(regularisation: float) -> float:
+    support_cost = _support_cost(_tiny_codebook(), TINY_GRID_SOURCE, TINY_GRID_TARGET)
+    return float(
+        ot.sinkhorn2(
+            TINY_GRID_SOURCE[np.flatnonzero(TINY_GRID_SOURCE)],
+            TINY_GRID_TARGET[np.flatnonzero(TINY_GRID_TARGET)],
+            support_cost,
+            regularisation,
+            method="sinkhorn_log",
+        )
+    )
+
+
+def _smoothed(histogram: np.ndarray, epsilon: float) -> np.ndarray:
+    shifted = histogram + epsilon
+    return shifted / shifted.sum()
+
+
+def _api_records(caplog: pytest.LogCaptureFixture, level: int) -> List[logging.LogRecord]:
+    return [record for record in caplog.records if record.name == API_LOGGER and record.levelno == level]
+
+
+def _size_mismatch_events(caplog: pytest.LogCaptureFixture) -> List[tuple]:
+    return [
+        (
+            record.getMessage(),
+            vars(record).get("codebook_name"),
+            vars(record).get("codebook_num_bins"),
+            vars(record).get("configured_num_bins"),
+        )
+        for record in _api_records(caplog, logging.WARNING)
+    ]
+
+
+def _error_events(caplog: pytest.LogCaptureFixture) -> List[tuple]:
+    return [
+        (record.getMessage(), vars(record).get("experiment_config_path"))
+        for record in _api_records(caplog, logging.ERROR)
+    ]
+
+
+def _readiness_events(caplog: pytest.LogCaptureFixture) -> List[tuple]:
+    return [
+        (vars(record).get("distance_metric"), vars(record).get("codebook_name"))
+        for record in _api_records(caplog, logging.INFO)
+        if record.getMessage() == QUERY_READINESS_MESSAGE
+    ]
 
 
 def create_openapi_json(app):
@@ -220,19 +418,37 @@ class TestQueryContainerWiring:
 
 class TestQueryArtifactLoaders:
     @patch("colors_of_meaning.interface.api.main.FileColorCodebookRepository.load")
-    def test_should_load_codebook_when_artifact_present(self, mock_load):
+    def test_should_load_codebook_when_artifact_present(self, mock_load, tmp_path):
         expected = _tiny_codebook()
         mock_load.return_value = expected
 
-        assert_that(main_module._load_query_codebook()).is_same_as(expected)
+        assert_that(main_module._load_query_codebook(_absent_artifact_paths(tmp_path), CodebookConfig())).is_same_as(
+            expected
+        )
 
-    @patch("colors_of_meaning.interface.api.main.FileColorCodebookRepository.load")
-    def test_should_fall_back_to_uniform_grid_when_codebook_artifact_absent(self, mock_load):
-        mock_load.return_value = None
+    def test_should_fall_back_to_the_configured_uniform_grid_when_codebook_artifact_absent(self, tmp_path):
+        codebook = main_module._load_query_codebook(_absent_artifact_paths(tmp_path), EIGHT_BINS_PER_AXIS_CONFIG)
 
-        codebook = main_module._load_query_codebook()
+        assert_that(codebook.num_bins).is_equal_to(EIGHT_BINS_PER_AXIS_CONFIG.num_bins)
 
-        assert_that(codebook.num_bins).is_equal_to(main_module.FALLBACK_BINS_PER_DIMENSION**3)
+    def test_should_serve_the_loaded_codebook_when_its_size_differs_from_the_config(self, tmp_path):
+        codebook = main_module._load_query_codebook(_saved_tiny_codebook_paths(tmp_path), CodebookConfig())
+
+        assert_that(codebook.num_bins).is_equal_to(_tiny_codebook().num_bins)
+
+    def test_should_warn_with_both_sizes_when_the_loaded_codebook_differs_from_the_config(self, tmp_path, caplog):
+        with caplog.at_level(logging.WARNING, logger=API_LOGGER):
+            main_module._load_query_codebook(_saved_tiny_codebook_paths(tmp_path), CodebookConfig())
+
+        assert_that(_size_mismatch_events(caplog)).is_equal_to(
+            [(CODEBOOK_SIZE_MISMATCH_EVENT, SAVED_CODEBOOK_NAME, _tiny_codebook().num_bins, CodebookConfig().num_bins)]
+        )
+
+    def test_should_not_warn_when_the_loaded_codebook_matches_the_config(self, tmp_path, caplog):
+        with caplog.at_level(logging.WARNING, logger=API_LOGGER):
+            main_module._load_query_codebook(_saved_tiny_codebook_paths(tmp_path), TINY_GRID_CONFIG)
+
+        assert_that(_size_mismatch_events(caplog)).is_empty()
 
     def test_should_load_corpus_when_artifact_present(self):
         corpus = _tiny_corpus()
@@ -251,12 +467,12 @@ class TestQueryArtifactLoaders:
 
         assert_that(loaded).is_none()
 
-    def test_should_load_codebook_named_by_artifact_paths_when_paths_supplied(self):
-        paths = ArtifactPaths(codebook_base_path="artifacts/codebooks", codebook_name="experiment_book")
+    def test_should_load_codebook_named_by_artifact_paths_when_paths_supplied(self, tmp_path):
+        paths = ArtifactPaths(codebook_base_path=str(tmp_path), codebook_name="experiment_book")
 
         with patch.object(main_module, "FileColorCodebookRepository") as repository_class:
             repository_class.return_value.load.return_value = _tiny_codebook()
-            main_module._load_query_codebook(paths)
+            main_module._load_query_codebook(paths, TINY_GRID_CONFIG)
 
         repository_class.return_value.load.assert_called_once_with("experiment_book")
 
@@ -268,16 +484,117 @@ class TestQueryArtifactLoaders:
         assert_that(loaded).is_none()
 
 
-class TestDistanceCalculatorSelection:
-    def test_should_select_wasserstein_when_metric_is_wasserstein(self):
-        calculator = main_module._select_distance_calculator("wasserstein", _tiny_codebook())
+class TestQueryDistanceFromExperimentConfig:
+    def test_should_register_the_class_and_name_registered_before_the_factory_when_the_packaged_config_is_loaded(
+        self, tmp_path, monkeypatch
+    ):
+        calculator = _packaged_container(tmp_path, monkeypatch)[DistanceCalculator]
+        reference = _calculator_registered_before_the_factory()
 
-        assert_that(calculator).is_instance_of(WassersteinDistanceCalculator)
+        assert_that((type(calculator), calculator.metric_name())).is_equal_to(
+            (type(reference), reference.metric_name())
+        )
 
-    def test_should_select_jensen_shannon_when_metric_is_not_wasserstein(self):
-        calculator = main_module._select_distance_calculator("jensen_shannon", _tiny_codebook())
+    def test_should_compute_the_distance_computed_before_the_factory_when_the_packaged_config_is_loaded(
+        self, tmp_path, monkeypatch
+    ):
+        calculator = _packaged_container(tmp_path, monkeypatch)[DistanceCalculator]
 
-        assert_that(calculator).is_instance_of(JensenShannonDistanceCalculator)
+        assert _packaged_grid_distance(calculator) == _packaged_grid_distance(
+            _calculator_registered_before_the_factory()
+        )
+
+    def test_should_compute_exact_earth_mover_over_the_packaged_grid_when_the_packaged_config_is_loaded(
+        self, tmp_path, monkeypatch
+    ):
+        calculator = _packaged_container(tmp_path, monkeypatch)[DistanceCalculator]
+
+        assert _packaged_grid_distance(calculator) == pytest.approx(
+            _inline_exact_earth_mover(_hard_coded_fallback_grid(), PACKAGED_GRID_SOURCE, PACKAGED_GRID_TARGET),
+            abs=SOLVER_TOLERANCE,
+        )
+
+    def test_should_fall_back_to_the_hard_coded_grid_size_when_the_packaged_config_is_loaded(
+        self, tmp_path, monkeypatch
+    ):
+        assert_that(_packaged_container(tmp_path, monkeypatch)[ColorCodebook].num_bins).is_equal_to(
+            _hard_coded_fallback_grid().num_bins
+        )
+
+    def test_should_serve_jensen_shannon_when_app_experiment_config_names_the_documents_config(
+        self, tmp_path, monkeypatch
+    ):
+        container = _container_for_config_file(DOCUMENTS_CONFIG_PATH, tmp_path, monkeypatch)
+
+        assert type(container[DistanceCalculator]) is JensenShannonDistanceCalculator
+
+    def test_should_smooth_with_the_configured_epsilon_when_the_config_names_jensen_shannon(
+        self, tmp_path, monkeypatch
+    ):
+        config_path = _written_config(tmp_path, SMOOTHED_JENSEN_SHANNON_YAML)
+
+        calculator = _container_for_config_file(config_path, tmp_path, monkeypatch)[DistanceCalculator]
+
+        assert _tiny_grid_distance(calculator) == pytest.approx(
+            float(
+                jensenshannon(
+                    _smoothed(TINY_GRID_SOURCE, CONFIGURED_SMOOTHING_EPSILON),
+                    _smoothed(TINY_GRID_TARGET, CONFIGURED_SMOOTHING_EPSILON),
+                )
+            ),
+            abs=SOLVER_TOLERANCE,
+        )
+
+    def test_should_regularise_with_the_configured_value_when_the_config_names_sinkhorn(self, tmp_path, monkeypatch):
+        config_path = _written_config(tmp_path, REGULARISED_SINKHORN_YAML)
+
+        calculator = _container_for_config_file(config_path, tmp_path, monkeypatch)[DistanceCalculator]
+
+        assert _tiny_grid_distance(calculator) == pytest.approx(
+            _inline_sinkhorn_over_the_tiny_grid(CONFIGURED_SINKHORN_REGULARISATION), abs=SOLVER_TOLERANCE
+        )
+
+
+class TestQueryReadinessLog:
+    def test_should_log_the_configured_metric_and_the_served_codebook_name_when_wiring_completes(self, caplog):
+        context = _runtime_context(
+            SynestheticConfig(distance=DistanceConfig(metric="jensen_shannon")),
+            ArtifactPaths(codebook_name="experiment_book"),
+        )
+
+        with caplog.at_level(logging.INFO, logger=API_LOGGER):
+            main_module._log_query_readiness(context, _tiny_codebook(), None)
+
+        assert_that(_readiness_events(caplog)).is_equal_to([("jensen_shannon", "experiment_book")])
+
+
+class TestRuntimeHealthChecker:
+    def test_should_check_readiness_against_the_runtime_artifact_paths_when_the_container_is_built(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        context = _runtime_context(TINY_GRID_SYNESTHETIC_CONFIG, _present_runtime_artifact_paths(tmp_path))
+
+        readiness = get_container(context)[HealthChecker].check_readiness()
+
+        assert_that(_artifact_statuses(readiness)).is_equal_to({"codebook": True, "model": True})
+
+    def test_should_check_readiness_against_the_default_artifact_paths_when_the_runtime_paths_are_the_defaults(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        _write_default_artifacts(tmp_path)
+
+        readiness = get_container(_in_memory_runtime_context())[HealthChecker].check_readiness()
+
+        assert_that(_artifact_statuses(readiness)).is_equal_to({"codebook": True, "model": True})
+
+    def test_should_report_both_artifacts_missing_when_the_default_paths_hold_nothing(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+
+        readiness = get_container(_in_memory_runtime_context())[HealthChecker].check_readiness()
+
+        assert_that(_artifact_statuses(readiness)).is_equal_to({"codebook": False, "model": False})
 
 
 class TestExperimentRuntimeWiring:
@@ -339,6 +656,18 @@ class TestRuntimeContextResolution:
         ):
             with pytest.raises(ExperimentConfigurationError):
                 main_module._resolve_runtime_context()
+
+    def test_should_log_experiment_config_invalid_once_with_the_path_when_the_app_starts_on_an_invalid_config(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        config_path = _written_config(tmp_path, UNKNOWN_METRIC_YAML)
+        monkeypatch.setenv("APP_EXPERIMENT_CONFIG", str(config_path))
+
+        with caplog.at_level(logging.INFO, logger=API_LOGGER):
+            with pytest.raises(ExperimentConfigurationError):
+                create_app()
+
+        assert_that(_error_events(caplog)).is_equal_to([(EXPERIMENT_CONFIG_INVALID_EVENT, str(config_path))])
 
 
 STARTUP_CORRELATION_ID = "startup-known"
