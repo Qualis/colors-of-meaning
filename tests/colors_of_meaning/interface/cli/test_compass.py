@@ -80,23 +80,29 @@ class TestReadOutline:
 
 
 class TestBuildMapper:
-    def test_should_load_weights_from_the_model_path(self) -> None:
-        with patch(f"{MODULE}.create_color_mapper"):
-            mapper = _build_mapper(CompassArgs(model_path="m.pth"), _config())
+    @pytest.mark.parametrize("mapper_type", ["unconstrained", "structured", "supervised"])
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path(self, mapper_type: str) -> None:
+        config = _config()
+        with patch(f"{MODULE}.load_color_mapper") as load_color_mapper:
+            mapper = _build_mapper(CompassArgs(model_path="m.pth", mapper_type=mapper_type), config)
 
-        mapper.load_weights.assert_called_once_with("m.pth")
+        load_color_mapper.assert_called_once_with(mapper_type, config, "m.pth")
+        assert mapper is load_color_mapper.return_value
 
-    def test_should_select_the_unconstrained_mapper_for_plain(self) -> None:
-        with patch(f"{MODULE}.create_color_mapper") as factory:
-            _build_mapper(CompassArgs(mapper="plain"), _config())
+    def test_should_default_to_the_structured_mapper_type_when_no_mapper_type_is_given(self) -> None:
+        assert CompassArgs().mapper_type == "structured"
 
-        assert factory.call_args.args[0] == "unconstrained"
+    def test_should_exit_with_a_usage_error_when_the_retired_mapper_flag_is_given(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(CompassArgs, args=["--mapper", "structured"])
 
-    def test_should_select_the_structured_mapper_for_structured(self) -> None:
-        with patch(f"{MODULE}.create_color_mapper") as factory:
-            _build_mapper(CompassArgs(mapper="structured"), _config())
+        assert exited.value.code == 2
 
-        assert factory.call_args.args[0] == "structured"
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(CompassArgs, args=["--mapper-type", "plain"])
+
+        assert exited.value.code == 2
 
 
 class TestBuildUseCase:

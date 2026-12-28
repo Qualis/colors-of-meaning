@@ -30,13 +30,14 @@ from colors_of_meaning.infrastructure.evaluation.sklearn_metrics_calculator impo
 from colors_of_meaning.infrastructure.evaluation.structure_preservation_evaluator import (
     SpearmanStructurePreservationEvaluator,
 )
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import (
     create_distance_calculator,
     distance_metric_named,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
@@ -54,8 +55,8 @@ class AblateArgs:
     dataset: Annotated[FromConfig[DatasetName], ConfigPath("dataset.name")] = None
     codebooks: List[str] = field(default_factory=lambda: list(DEFAULT_CODEBOOKS))
     distance: List[DistanceMetric] = field(default_factory=lambda: list(DEFAULT_DISTANCES))
-    model_path: str = "artifacts/models/projector.pth"
-    mapper_type: str = "unconstrained"
+    model_path: str = DEFAULT_MODEL_PATH
+    mapper_type: MapperType = "unconstrained"
     k_neighbors: int = 5
     output_path: str = "artifacts/ablations/sweep.json"
 
@@ -146,8 +147,7 @@ def _log_startup(args: AblateArgs, config: SynestheticConfig) -> None:
 def _run_ablation(args: AblateArgs, config: SynestheticConfig) -> None:
     dataset_repository = create_dataset_repository(config.dataset.name)
     embedding_adapter = SentenceEmbeddingAdapter()
-    color_mapper = create_color_mapper(args.mapper_type, config)
-    color_mapper.load_weights(args.model_path)
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
     codebooks = [_parse_codebook_specification(specification) for specification in args.codebooks]
     evaluation_embeddings = _encode_evaluation_embeddings(dataset_repository, embedding_adapter, config)
     _log_startup(args, config)

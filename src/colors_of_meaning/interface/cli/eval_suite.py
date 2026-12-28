@@ -53,13 +53,14 @@ from colors_of_meaning.infrastructure.evaluation.sklearn_metrics_calculator impo
     SklearnMetricsCalculator,
 )
 from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFClassifier
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import (
     create_distance_calculator,
     distance_metric_named,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
@@ -164,9 +165,9 @@ class EvalSuiteArgs:
     budget: int = 4000
     budgets: Optional[List[int]] = None
     k_values: List[int] = field(default_factory=lambda: [1, 5, 10])
-    model_path: str = "artifacts/models/projector.pth"
-    codebook_path: str = "codebook_4096"
-    mapper_type: str = "unconstrained"
+    model_path: str = DEFAULT_MODEL_PATH
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
+    mapper_type: MapperType = "unconstrained"
     k_neighbors: int = 5
     output_path: str = "reports/eval_results.md"
 
@@ -465,7 +466,7 @@ def _reproduce_command(args: EvalSuiteArgs) -> str:
     return (
         f"tox -e eval_suite -- --datasets {' '.join(args.datasets)} --methods {' '.join(args.methods)} "
         f"--distance {args.distance} {budget_flag} --config {args.config} --mapper-type {args.mapper_type} "
-        f"--model-path {args.model_path} --codebook-path {args.codebook_path} --k-neighbors {args.k_neighbors}"
+        f"--model-path {args.model_path} --codebook-name {args.codebook_name} --k-neighbors {args.k_neighbors}"
         f"{task_flag}"
     )
 
@@ -689,9 +690,8 @@ def main(args: EvalSuiteArgs) -> None:
 
 def _evaluate_suite(args: EvalSuiteArgs, config: SynestheticConfig) -> None:
     embedding_adapter = SentenceEmbeddingAdapter()
-    color_mapper = create_color_mapper(args.mapper_type, config)
-    color_mapper.load_weights(args.model_path)
-    codebook = load_codebook(args.codebook_path)
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
+    codebook = load_codebook(args.codebook_name)
     _log_startup(args, config)
     factory = _build_evaluate_use_case_factory(args, config, embedding_adapter, color_mapper, codebook)
     retrieval_factory = _build_retrieval_factory_when_requested(args, config, embedding_adapter, color_mapper, codebook)

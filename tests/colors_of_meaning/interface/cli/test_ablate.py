@@ -38,10 +38,17 @@ def _run_main(
     distance: Tuple[str, ...] = ("wasserstein", "cosine"),
     dataset_name: Optional[str] = None,
     config: SynestheticConfig = RUN_CONFIG,
+    mapper_type: str = "unconstrained",
+    load_color_mapper: Optional[Mock] = None,
 ) -> Tuple[Mock, Path, Mock, Mock]:
     output_path = tmp_path / "sweep.json"
     args = AblateArgs(
-        config="configs/base.yaml", dataset=dataset_name, distance=list(distance), output_path=str(output_path)
+        config="configs/base.yaml",
+        dataset=dataset_name,
+        distance=list(distance),
+        model_path="model.pth",
+        mapper_type=mapper_type,
+        output_path=str(output_path),
     )
     with ExitStack() as stack:
         stack.enter_context(
@@ -61,7 +68,9 @@ def _run_main(
             patch("colors_of_meaning.interface.cli.ablate.SentenceEmbeddingAdapter")
         ).return_value = embedding_adapter
 
-        stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.create_color_mapper"))
+        stack.enter_context(
+            patch("colors_of_meaning.interface.cli.ablate.load_color_mapper", load_color_mapper or Mock())
+        )
         mock_load_codebook = stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.load_codebook"))
         mock_load_codebook.return_value = Mock()
         stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.SpearmanStructurePreservationEvaluator"))
@@ -95,6 +104,21 @@ class TestAblateCLI:
             tyro.cli(AblateArgs, args=["--metrics", "cosine"])
 
         assert exited.value.code == 2
+
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(AblateArgs, args=["--mapper-type", "plain"])
+
+        assert exited.value.code == 2
+
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path_when_main_runs(
+        self, tmp_path: Path
+    ) -> None:
+        load_color_mapper = Mock()
+
+        _run_main(tmp_path, _scripted_results(), mapper_type="structured", load_color_mapper=load_color_mapper)
+
+        load_color_mapper.assert_called_once_with("structured", RUN_CONFIG, "model.pth")
 
     def test_should_default_codebooks_when_args_created(self) -> None:
         args = AblateArgs()

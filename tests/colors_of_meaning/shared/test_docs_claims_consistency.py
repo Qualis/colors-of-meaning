@@ -103,11 +103,20 @@ def _retired_compression_claims_in(document: str) -> list[str]:
 
 
 RETIRED_DISTANCE_FLAGS = ("--metric exact", "--metrics")
+RETIRED_PROJECTOR_AND_CODEBOOK_FLAGS = ("--mapper ", "--codebook-path")
+
+
+def _retired_flags_in(document: str, retired_flags: tuple[str, ...]) -> list[str]:
+    normalised = _normalised(document)
+    return [flag for flag in retired_flags if flag in normalised]
 
 
 def _retired_distance_flags_in(document: str) -> list[str]:
-    normalised = _normalised(document)
-    return [flag for flag in RETIRED_DISTANCE_FLAGS if flag in normalised]
+    return _retired_flags_in(document, RETIRED_DISTANCE_FLAGS)
+
+
+def _retired_projector_and_codebook_flags_in(document: str) -> list[str]:
+    return _retired_flags_in(document, RETIRED_PROJECTOR_AND_CODEBOOK_FLAGS)
 
 
 def _documents_under_docs() -> list[Path]:
@@ -326,6 +335,27 @@ class TestDocsDoNotNameRetiredDistanceFlags:
         planted = "tox -e compass -- --mapper plain --metric\n  exact\ntox -e ablate -- --metrics cosine"
 
         assert_that(_retired_distance_flags_in(planted)).is_equal_to(["--metric exact", "--metrics"])
+
+
+class TestDocsDoNotNameRetiredProjectorAndCodebookFlags:
+    def test_should_not_name_the_retired_projector_and_codebook_flags_when_reading_readme(self) -> None:
+        assert_that(_retired_projector_and_codebook_flags_in(_read_readme())).is_empty()
+
+    @pytest.mark.parametrize("document_path", _documents_under_docs(), ids=lambda path: path.name)
+    def test_should_not_name_the_retired_projector_and_codebook_flags_when_reading_a_document_under_docs(
+        self, document_path: Path
+    ) -> None:
+        assert_that(_retired_projector_and_codebook_flags_in(document_path.read_text(encoding="utf-8"))).is_empty()
+
+    def test_should_find_both_retired_flags_when_a_document_names_them_across_a_line_break(self) -> None:
+        planted = "tox -e compass -- --mapper\n  plain\ntox -e eval -- --codebook-path codebook_64"
+
+        assert_that(_retired_projector_and_codebook_flags_in(planted)).is_equal_to(["--mapper ", "--codebook-path"])
+
+    def test_should_not_flag_the_mapper_type_flag_when_a_document_names_it(self) -> None:
+        planted = "tox -e grounding -- --mapper-type supervised --codebook-name codebook_4096"
+
+        assert_that(_retired_projector_and_codebook_flags_in(planted)).is_empty()
 
 
 class TestDocsDiscloseTheEvaluationShortlist:

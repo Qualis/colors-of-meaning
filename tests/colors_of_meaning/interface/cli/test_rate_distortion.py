@@ -239,7 +239,9 @@ class TestRateDistortionCli:
         documents.return_value.get_samples.return_value = [Mock(text="a"), Mock(text="b")]
         embedding = mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
         embedding.return_value.encode_batch.return_value = np.zeros((2, 8), dtype=np.float32)
-        mocker.patch(f"{MODULE}.create_color_mapper", return_value=create_autospec(ColorMapper, instance=True))
+        load_color_mapper = mocker.patch(
+            f"{MODULE}.load_color_mapper", return_value=create_autospec(ColorMapper, instance=True)
+        )
         use_case = mocker.patch(f"{MODULE}.RateDistortionSweepUseCase")
         use_case.return_value.execute.return_value = frontier
         renderer = mocker.patch(
@@ -251,7 +253,27 @@ class TestRateDistortionCli:
             figure_path=str(tmp_path / "rate_distortion.png"),
             **overrides,
         )
-        return SimpleNamespace(use_case=use_case, renderer=renderer, dataset=dataset, documents=documents, args=args)
+        return SimpleNamespace(
+            use_case=use_case,
+            renderer=renderer,
+            dataset=dataset,
+            documents=documents,
+            load_color_mapper=load_color_mapper,
+            args=args,
+        )
+
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path, _frontier(), model_path="model.pth", mapper_type="supervised")
+
+        main(context.args)
+
+        context.load_color_mapper.assert_called_once_with("supervised", SynestheticConfig(), "model.pth")
+
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(RateDistortionArgs, args=["--mapper-type", "plain"])
+
+        assert exited.value.code == 2
 
     def test_should_pass_budgets_to_the_sweep(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, _frontier())

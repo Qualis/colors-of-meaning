@@ -37,7 +37,7 @@ CLASSIFICATION_COLLABORATORS = (
     "HNSWClassifier",
     "ColorHistogramClassifier",
     "SentenceEmbeddingAdapter",
-    "create_color_mapper",
+    "load_color_mapper",
     "load_codebook",
     "create_distance_calculator",
     "EncodeDocumentUseCase",
@@ -157,7 +157,7 @@ def _run_classification(
         for name, port in PORTS_BUILT_BY.items():
             getattr(patched, name).return_value = create_autospec(port, instance=True)
         patched.SynestheticConfig.from_yaml.return_value = _evaluation_config() if config is None else config
-        patched.create_color_mapper.return_value = create_autospec(ColorMapper, instance=True)
+        patched.load_color_mapper.return_value = create_autospec(ColorMapper, instance=True)
         patched.EvaluateUseCase.return_value.execute.return_value = result
         main(args)
     return patched
@@ -167,12 +167,12 @@ def _printed_text(print_mock: Mock) -> str:
     return "\n".join(str(printed.args[0]) for printed in print_mock.call_args_list)
 
 
-def _run_color_classifier_with_mocked_factory(mapper_type: str) -> tuple:
+def _run_color_classifier_with_mocked_factory(mapper_type: str) -> Mock:
     config = SynestheticConfig()
     args = EvalArgs(mapper_type=mapper_type, model_path="models/custom.pth")
     with ExitStack() as stack:
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter"))
-        mock_create_mapper = stack.enter_context(patch("colors_of_meaning.interface.cli.eval.create_color_mapper"))
+        mock_load_mapper = stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_color_mapper"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_codebook"))
         stack.enter_context(
             patch(
@@ -189,10 +189,9 @@ def _run_color_classifier_with_mocked_factory(mapper_type: str) -> tuple:
         )
         stack.enter_context(patch("colors_of_meaning.domain.service.color_mapper.QuantizedColorMapper"))
         stack.enter_context(patch("builtins.print"))
-        mock_mapper = create_autospec(ColorMapper, instance=True)
-        mock_create_mapper.return_value = mock_mapper
+        mock_load_mapper.return_value = create_autospec(ColorMapper, instance=True)
         _create_color_classifier(args, config)
-    return mock_create_mapper, mock_mapper
+    return mock_load_mapper
 
 
 class TestEvalCLI:
@@ -235,25 +234,25 @@ class TestEvalCLI:
 
         assert args.mapper_type == "unconstrained"
 
-    def test_should_route_through_factory_when_mapper_type_is_structured(self) -> None:
-        mock_create_mapper, _ = _run_color_classifier_with_mocked_factory("structured")
+    @pytest.mark.parametrize("mapper_type", ["structured", "supervised"])
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path_when_method_is_color(
+        self, mapper_type: str
+    ) -> None:
+        mock_load_mapper = _run_color_classifier_with_mocked_factory(mapper_type)
 
-        assert mock_create_mapper.call_args[0][0] == "structured"
+        mock_load_mapper.assert_called_once_with(mapper_type, SynestheticConfig(), "models/custom.pth")
 
-    def test_should_load_weights_from_the_model_path_when_mapper_type_is_structured(self) -> None:
-        _, mock_mapper = _run_color_classifier_with_mocked_factory("structured")
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(EvalArgs, args=["--mapper-type", "plain"])
 
-        mock_mapper.load_weights.assert_called_once_with("models/custom.pth")
+        assert exited.value.code == 2
 
-    def test_should_route_through_factory_when_mapper_type_is_supervised(self) -> None:
-        mock_create_mapper, _ = _run_color_classifier_with_mocked_factory("supervised")
+    def test_should_exit_with_a_usage_error_when_the_retired_codebook_path_flag_is_given(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(EvalArgs, args=["--codebook-path", "codebook_64"])
 
-        assert mock_create_mapper.call_args[0][0] == "supervised"
-
-    def test_should_load_weights_from_the_model_path_when_mapper_type_is_supervised(self) -> None:
-        _, mock_mapper = _run_color_classifier_with_mocked_factory("supervised")
-
-        mock_mapper.load_weights.assert_called_once_with("models/custom.pth")
+        assert exited.value.code == 2
 
     def test_should_print_each_recall_at_k_in_order_when_the_result_has_recall(self) -> None:
         result = _evaluation_result({10: 0.95, 1: 0.7, 5: 0.9})
@@ -264,7 +263,7 @@ class TestEvalCLI:
 
     def test_should_build_the_requested_distance_over_the_named_codebook_when_method_is_color(self) -> None:
         patched = _run_classification(
-            EvalArgs(method="color", distance="sinkhorn", codebook_path="codebook_64"),
+            EvalArgs(method="color", distance="sinkhorn", codebook_name="codebook_64"),
             _evaluation_result({}, bits_per_token=12.0),
         )
 
@@ -287,7 +286,7 @@ class TestEvalCLI:
         patched = _run_classification(EvalArgs(method="color"), _evaluation_result({}, bits_per_token=12.0))
 
         patched.QuantizedColorMapper.assert_called_once_with(
-            patched.create_color_mapper.return_value, patched.load_codebook.return_value
+            patched.load_color_mapper.return_value, patched.load_codebook.return_value
         )
         patched.EncodeDocumentUseCase.assert_called_once_with(patched.QuantizedColorMapper.return_value)
 
@@ -388,7 +387,7 @@ class TestEvalDistanceSelection:
 def _create_color_retriever_with_mocked_factory() -> tuple:
     with ExitStack() as stack:
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter"))
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval.create_color_mapper"))
+        stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_color_mapper"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_codebook"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.create_distance_calculator"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.EncodeDocumentUseCase"))

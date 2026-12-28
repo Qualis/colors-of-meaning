@@ -3,17 +3,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List
 
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_CORPUS_PATH, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import MapperType, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
-from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
 from colors_of_meaning.application.use_case.encode_document_use_case import (
     EncodeDocumentUseCase,
 )
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
-from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.codebook_loading import load_codebook, load_text_lines
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
@@ -21,33 +22,17 @@ from colors_of_meaning.interface.cli.entry_point import run_cli
 class EncodeArgs:
     config: str = "configs/base.yaml"
     split: str = "test"
-    dataset_path: str = "data/test.txt"
-    model_path: str = "artifacts/models/projector.pth"
-    codebook_name: str = "codebook_4096"
-    output_path: str = "artifacts/encoded/test_documents.pkl"
+    dataset_path: str = "data/sample_test.txt"
+    model_path: str = DEFAULT_MODEL_PATH
+    mapper_type: MapperType = "unconstrained"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
+    output_path: str = DEFAULT_CORPUS_PATH
 
 
-def _load_documents(dataset_path: str) -> List[str]:
-    with open(dataset_path, "r") as f:
-        return [line.strip() for line in f if line.strip()]
-
-
-def _setup_color_mapper(config: SynestheticConfig, model_path: str) -> PyTorchColorMapper:
-    color_mapper = PyTorchColorMapper(
-        input_dim=config.projector.embedding_dim,
-        hidden_dim_1=config.projector.hidden_dim_1,
-        hidden_dim_2=config.projector.hidden_dim_2,
-        device=config.training.device,
-    )
-    color_mapper.load_weights(model_path)
-    return color_mapper
-
-
-def _create_use_case(config: SynestheticConfig, model_path: str, codebook_name: str) -> EncodeDocumentUseCase:
-    color_mapper = _setup_color_mapper(config, model_path)
-    codebook = load_codebook(codebook_name)
-    quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
-    return EncodeDocumentUseCase(quantized_mapper)
+def _create_use_case(args: EncodeArgs, config: SynestheticConfig) -> EncodeDocumentUseCase:
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
+    codebook = load_codebook(args.codebook_name)
+    return EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook))
 
 
 def _encode_documents(
@@ -79,10 +64,10 @@ def main(args: EncodeArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
 
     print(f"Loading dataset from {args.dataset_path}...")
-    documents = _load_documents(args.dataset_path)
+    documents = load_text_lines(args.dataset_path)
 
     print("Loading color mapper and codebook...")
-    use_case = _create_use_case(config, args.model_path, args.codebook_name)
+    use_case = _create_use_case(args, config)
     embedding_adapter = SentenceEmbeddingAdapter()
 
     print(f"Encoding {len(documents)} documents...")

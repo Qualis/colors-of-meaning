@@ -45,14 +45,14 @@ from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFCl
 from colors_of_meaning.infrastructure.ml.authorship_scaling_sweep import (
     AuthorshipScalingSweep,
 )
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.persistence.json_authorship_scaling_repository import (
     JsonAuthorshipScalingRepository,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumentsArgs
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
@@ -128,7 +128,7 @@ class AuthorshipArgs:
     config: str = "configs/documents.yaml"
     model_path: str = "artifacts/models/projector_documents_valsel.pth"
     codebook_name: str = "codebook_documents_valsel"
-    mapper_type: str = "supervised"
+    mapper_type: MapperType = "supervised"
     documents_dir: str = "./documents"
     min_paragraph_chars: int = 200
     paragraphs_per_work: Annotated[FromConfig[int], ConfigPath("dataset.paragraphs_per_work")] = None
@@ -172,8 +172,7 @@ def _corpus_summary(adapter: DocumentCorpus, seed: int) -> AuthorshipCorpus:
 
 
 def _build_color_mapper(args: AuthorshipArgs, config: SynestheticConfig) -> ColorMapper:
-    color_mapper = create_color_mapper(args.mapper_type, config)
-    color_mapper.load_weights(args.model_path)
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
     return color_mapper
 
 

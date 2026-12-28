@@ -39,11 +39,10 @@ tox -e train -- --config configs/interpretability.yaml --mapper-type structured 
 
 - `--config` (`configs/base.yaml`) — experiment configuration
 - `--mapper-type` (`unconstrained`) — `unconstrained`, `structured`, or `supervised`
-- `--dataset-path` (`data/train.txt`) — line-delimited corpus for the unconstrained mapper. The
-  structured and supervised mappers load the configured dataset (`dataset.name`) instead, and the
-  structured mapper uses its labels as sentiment only when `structured_mapper.sentiment_source:
-  labels` is set. The default file is not committed; `data/sample_train.txt` is a five-line smoke
-  run
+- `--dataset-path` (`data/sample_train.txt`, a committed five-line smoke run) — line-delimited
+  corpus for the unconstrained mapper. The structured and supervised mappers load the configured
+  dataset (`dataset.name`) instead, and the structured mapper uses its labels as sentiment only
+  when `structured_mapper.sentiment_source: labels` is set
 - `--output-model` (`artifacts/models/projector.pth`), `--output-codebook` (`codebook_4096`)
 - `--codebook-mode` (`uniform`) — `uniform` fixed Lab grid, or a learned k-means palette
 - `--deterministic` (off) — `torch.use_deterministic_algorithms(True)` for stricter cross-run
@@ -75,9 +74,11 @@ rendering.
 tox -e encode -- --config configs/base.yaml --split test
 ```
 
-- `--config` (`configs/base.yaml`), `--split` (`test`), `--dataset-path` (`data/test.txt`)
-- `--model-path` (`artifacts/models/projector.pth`), `--codebook-name` (`codebook_4096`)
-- `--output-path` (`artifacts/encoded/test_documents.pkl`)
+- `--config` (`configs/base.yaml`), `--split` (`test`), `--dataset-path` (`data/sample_test.txt`,
+  committed)
+- `--model-path` (`artifacts/models/projector.pth`), `--mapper-type` (`unconstrained`) — the type
+  the projector was trained as: `unconstrained`, `structured`, or `supervised`
+- `--codebook-name` (`codebook_4096`), `--output-path` (`artifacts/encoded/test_documents.pkl`)
 
 ### `compare`
 
@@ -88,6 +89,8 @@ tox -e compare -- --config configs/base.yaml --k 5
 ```
 
 - `--encoded-documents` (`artifacts/encoded/test_documents.pkl`), `--query-index` (`0`), `--k` (`5`)
+- `--codebook-name` (`codebook_4096`) — the codebook the corpus was encoded with; the config's
+  `distance` section chooses the distance over it
 
 ### `query`
 
@@ -114,13 +117,18 @@ Report compression ratio and bits per token for the color path, or compare again
 Product Quantization on raw float32 embeddings.
 
 ```bash
-tox -e compress -- --config configs/base.yaml
-tox -e compress -- --compare-baselines --embeddings-path artifacts/encoded/test_embeddings.npy
+tox -e compress -- --embeddings-path embeddings.npy --config configs/base.yaml
+tox -e compress -- --embeddings-path embeddings.npy --compare-baselines
 ```
 
+- `--embeddings-path` (required) — a NumPy `.npy` array of sentence embeddings, one row per
+  sentence and `projector.embedding_dim` columns (384 under `configs/base.yaml`). Nothing in the
+  repository writes one; save the sentence embeddings of `all-MiniLM-L6-v2` (the model every CLI
+  embeds with) with `numpy.save`
 - `--compare-baselines` (off) — run gzip (lossless) and Product Quantization (M=48 subspaces,
   k=256 centroids), reporting ratio, bits per token, and reconstruction MSE for each
-- `--embeddings-path` (`artifacts/encoded/test_embeddings.npy`), `--model-path`, `--codebook-name`
+- `--model-path` (`artifacts/models/projector.pth`), `--mapper-type` (`unconstrained`),
+  `--codebook-name` (`codebook_4096`)
 
 Without `--compare-baselines` the analysis quantizes projector outputs against the fixed uniform
 Lab grid by nearest-color assignment — a static palette, not a learned vector-quantization
@@ -149,7 +157,7 @@ tox -e eval -- --dataset newsgroups --method hnsw --k-neighbors 10
   NDCG@k
 - `--max-samples` (the configured `dataset.max_samples`; `all` for the whole split),
   `--mapper-type` (`unconstrained`),
-  `--model-path`, `--codebook-path` (`codebook_4096`)
+  `--model-path` (`artifacts/models/projector.pth`), `--codebook-name` (`codebook_4096`)
 - the authored-corpus source flags listed under `train`
 
 Retrieval metrics are label-based: relevance is a shared class label, recall@k is "a same-class
@@ -177,7 +185,7 @@ representation each method compares per training document, not the memory of the
 ```bash
 tox -e eval_suite -- --datasets ag_news imdb newsgroups \
   --methods color document_color document_code tfidf hnsw \
-  --budgets 4000 4000 4000 --config configs/agnews_full.yaml --mapper-type unconstrained --task both
+  --budgets 4000 4000 4000 --config configs/agnews_full.yaml --mapper-type supervised --task both
 ```
 
 - `--datasets` (`ag_news imdb newsgroups`), `--methods` (`color document_color document_code tfidf
@@ -188,7 +196,7 @@ tox -e eval_suite -- --datasets ag_news imdb newsgroups \
   `cosine`
 - `--k-values` (`1 5 10`), `--k-neighbors` (`5`)
 - `--mapper-type` (`unconstrained`), `--model-path` (`artifacts/models/projector.pth`),
-  `--codebook-path` (`codebook_4096`)
+  `--codebook-name` (`codebook_4096`)
 - `--output-path` (`reports/eval_results.md`)
 
 ### `ablate`
@@ -204,8 +212,8 @@ tox -e ablate -- --dataset ag_news --distance wasserstein jensen_shannon cosine
   `label=codebook_name` pairs
 - `--distance` (`wasserstein jensen_shannon cosine`) — any of `wasserstein`, `sinkhorn`,
   `jensen_shannon`, `cosine`; `--k-neighbors` (`5`)
-- `--dataset` (the configured `dataset.name`), `--model-path`, `--mapper-type` (`unconstrained`),
-  `--output-path` (`artifacts/ablations/sweep.json`)
+- `--dataset` (the configured `dataset.name`), `--model-path` (`artifacts/models/projector.pth`),
+  `--mapper-type` (`unconstrained`), `--output-path` (`artifacts/ablations/sweep.json`)
 
 ### `rate_distortion`
 
@@ -217,7 +225,7 @@ gzip and PQ — and optionally downstream accuracy at each budget.
 ```bash
 tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq \
   --with-accuracy --distance jensen_shannon wasserstein --seeds 42 43 44 --max-samples 1000 \
-  --config configs/base.yaml
+  --config configs/base.yaml --mapper-type supervised
 tox -e rate_distortion -- --source documents --documents-dir ./documents --with-accuracy
 ```
 
@@ -271,7 +279,7 @@ tox -e compare_objectives -- --dataset ag_news --arms cosine_centred delta_e_cor
   `--structure-samples` (`256`) — the selection and structure slices are disjoint halves of one
   held-out draw from the test split
 - `--adoption-threshold-sigma` (`2.0`), `--max-accuracy-drop` (`0.01`), `--model-dir`
-  (`artifacts/objectives`), `--codebook-path` (`codebook_4096`), `--committed-model-path`
+  (`artifacts/objectives`), `--codebook-name` (`codebook_4096`), `--committed-model-path`
   (`artifacts/models/projector.pth`)
 - `--output-path` (`reports/structure_objective.md`), `--figure-path`
   (`reports/figures/structure_objective.png`)
@@ -371,7 +379,8 @@ tox -e visualize -- --visualization-type confusion_matrix --dataset ag_news --me
   `confusion_matrix`
 - `--dataset` (the configured `dataset.name`), `--method` (`color`), `--k-neighbors` (`5`),
   `--max-samples` (`500`)
-- `--model-path`, `--codebook-name`, `--output-dir` (`reports/figures`)
+- `--model-path` (`artifacts/models/projector.pth`), `--mapper-type` (`unconstrained`),
+  `--codebook-name` (`codebook_4096`), `--output-dir` (`reports/figures`)
 
 ### `visualize_corpus`
 
@@ -388,7 +397,8 @@ tox -e visualize_corpus -- \
 
 - `--corpus-specs` (`sample=data/sample_train.txt`) — comma-separated `label=path` pairs
 - `--paragraphs-per-corpus` (`60`), `--min-paragraph-chars` (`200`), `--top-colors` (`24`)
-- `--model-path`, `--codebook-name`, `--output-dir` (`reports/figures`)
+- `--model-path` (`artifacts/models/projector.pth`), `--mapper-type` (`unconstrained`),
+  `--codebook-name` (`codebook_4096`), `--output-dir` (`reports/figures`)
 
 ### `visualize_documents`
 
@@ -438,6 +448,8 @@ tox -e decode_image -- --image-path reports/figures/document_a4.png \
 - `--layout` (`score`) — `score` is one perceptual cell per sentence in reading order and is
   decodable; `signature` is proportional bands; `mosaic` is a frequency-tinted codebook grid
 - `--text` takes precedence over `--dataset-path` (`data/sample_test.txt`) with `--index` (`0`)
+- `--model-path` (`artifacts/models/projector.pth`), `--mapper-type` (`unconstrained`),
+  `--codebook-name` (`codebook_4096`)
 - `--dpi` (`300`), `--output-path` (`reports/figures/document_a4.png`)
 - decode: `--image-path`, `--codebook-name`, `--encoded-documents` (none — omit to print only the
   recovered histogram summary), `--k` (`5`), `--config` (`configs/base.yaml`) — its `distance`
@@ -494,14 +506,15 @@ threshold are flagged. Never calls an external service.
 ```bash
 tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml \
   --model-path artifacts/models/structured_projector.pth --codebook-name codebook_4096 \
-  --mapper structured --distance wasserstein
+  --mapper-type structured --distance wasserstein
 ```
 
 - `--outline` (`outlines/sample_story.md`), `--config` (`configs/structured.yaml`) — its `compass`
   section fills the flags below that say so
 - `--min-beat-chars` (the configured `compass.min_beat_chars`, `200` in `configs/structured.yaml`)
-- `--mapper` (`structured`) — or `plain`; `--distance` (the configured `distance.metric`) —
-  `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`
+- `--mapper-type` (`structured`) — the type the projector was trained as: `unconstrained`,
+  `structured`, or `supervised`; `--distance` (the configured `distance.metric`) — `wasserstein`,
+  `sinkhorn`, `jensen_shannon`, `cosine`
 - `--drift-threshold` (the configured `compass.drift_threshold`, `48.2` in
   `configs/structured.yaml`) — metric- and corpus-dependent; the schema's `25.0`, used when a
   config sets none, is uncalibrated
@@ -524,15 +537,17 @@ never a mean of Lab colors, which would cancel chroma. Never calls an external s
 ```bash
 tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml \
   --model-path artifacts/models/projector.pth --codebook-name codebook_4096 \
-  --mapper plain --distance wasserstein --threshold 25
+  --mapper-type supervised --distance wasserstein --threshold 25
 ```
 
 - `--sample` (the configured `grounding.sample_path`, `samples/rag_grounding.yaml`) — question,
   retrieved passages, and candidate answers
 - `--threshold` (the configured `grounding.threshold`, `25.0`) — metric- and corpus-dependent;
   `25.0` is uncalibrated
-- `--mapper` (`plain`), `--distance` (the configured `distance.metric`) — `wasserstein`,
-  `sinkhorn`, `jensen_shannon`, `cosine`
+- `--mapper-type` (`unconstrained`) — the type the projector was trained as: `unconstrained`,
+  `structured`, or `supervised`; the shipped `artifacts/models/projector.pth` is `supervised`
+- `--distance` (the configured `distance.metric`) — `wasserstein`, `sinkhorn`, `jensen_shannon`,
+  `cosine`
 - `--output-path` (the configured `grounding.report_path`, `reports/grounding_audit.md`)
 
 A large divergence means the answer is topically unsupported by the retrieved passages. A small
@@ -570,7 +585,8 @@ tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends
   `generate`
 - `--model` (the configured `generation.model`, `claude-opus-4-8`), `--effort` (the configured
   `generation.effort`, `high`) — or `low`, `medium`, `xhigh`, `max`
-- `--mapper` (`structured`), `--distance` (the configured `distance.metric`) — `wasserstein`,
+- `--mapper-type` (`structured`) — the type the projector was trained as: `unconstrained`,
+  `structured`, or `supervised`; `--distance` (the configured `distance.metric`) — `wasserstein`,
   `sinkhorn`, `jensen_shannon`, `cosine`
 - `--output-dir` (`reports/book`), `--figure-path` (`reports/figures/story_book.png`)
 

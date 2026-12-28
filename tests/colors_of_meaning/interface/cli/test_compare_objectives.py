@@ -4,6 +4,7 @@ from unittest.mock import ANY, Mock, call, create_autospec
 
 import numpy as np
 import pytest
+import tyro
 
 from colors_of_meaning.application.use_case.compare_structure_objectives_use_case import ArmRequest
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
@@ -327,6 +328,11 @@ class TestReportFormatting:
 
         assert _format_margin(comparison, comparison.challengers()[0]) == "5.00"
 
+    def test_should_name_the_codebook_with_the_codebook_name_flag_in_the_reproduce_command(self) -> None:
+        command = _reproduce_command(CompareObjectivesArgs(codebook_name="codebook_64"))
+
+        assert "--codebook-name codebook_64" in command
+
     def test_should_record_the_adoption_rule_parameters_in_the_reproduce_command(self) -> None:
         command = _reproduce_command(CompareObjectivesArgs())
 
@@ -446,7 +452,9 @@ class TestCompareObjectivesCli:
         dataset.return_value.get_samples.return_value = [Mock(text="a")] * 6
         embedding = mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
         embedding.return_value.encode_batch.return_value = _embeddings(6)
-        mocker.patch(f"{MODULE}.load_codebook", return_value=ColorCodebook.create_uniform_grid(bins_per_dimension=2))
+        load_codebook = mocker.patch(
+            f"{MODULE}.load_codebook", return_value=ColorCodebook.create_uniform_grid(bins_per_dimension=2)
+        )
         use_case = mocker.patch(f"{MODULE}.CompareStructureObjectivesUseCase")
         use_case.return_value.execute.return_value = _comparison(_arm(BASELINE_ARM, -0.39), _arm(CHALLENGER_ARM, -0.45))
         renderer = mocker.patch(
@@ -461,7 +469,27 @@ class TestCompareObjectivesCli:
             structure_samples=4,
             **overrides,
         )
-        return SimpleNamespace(use_case=use_case, renderer=renderer, embedding=embedding, dataset=dataset, args=args)
+        return SimpleNamespace(
+            use_case=use_case,
+            renderer=renderer,
+            embedding=embedding,
+            dataset=dataset,
+            load_codebook=load_codebook,
+            args=args,
+        )
+
+    def test_should_load_the_named_codebook_when_a_codebook_name_is_given(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path, codebook_name="codebook_64")
+
+        main(context.args)
+
+        context.load_codebook.assert_called_once_with("codebook_64")
+
+    def test_should_exit_with_a_usage_error_when_the_retired_codebook_path_flag_is_given(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(CompareObjectivesArgs, args=["--codebook-path", "codebook_64"])
+
+        assert exited.value.code == 2
 
     def test_should_draw_the_embeddings_from_the_named_dataset_through_the_registry(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, dataset="newsgroups")

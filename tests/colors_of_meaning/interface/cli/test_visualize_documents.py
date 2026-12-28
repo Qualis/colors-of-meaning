@@ -41,6 +41,12 @@ class TestVisualizeDocumentsArgs:
     def test_should_default_mapper_type_to_supervised(self) -> None:
         assert VisualizeDocumentsArgs().mapper_type == "supervised"
 
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(VisualizeDocumentsArgs, args=["--mapper-type", "plain"])
+
+        assert exited.value.code == 2
+
     @pytest.mark.parametrize("split", ["train", "validation", "test"])
     def test_should_accept_each_corpus_split_when_parsing_the_figure_split_flag(self, split: str) -> None:
         assert tyro.cli(VisualizeDocumentsArgs, args=["--figure-split", split]).figure_split == split
@@ -57,7 +63,7 @@ class TestVisualizeDocumentsArgs:
 
 class TestBuildEncoder:
     @patch(f"{MODULE}.load_codebook")
-    @patch(f"{MODULE}.create_color_mapper")
+    @patch(f"{MODULE}.load_color_mapper")
     def test_should_return_codebook_when_it_exists(self, _mapper: Mock, load_codebook: Mock) -> None:
         sentinel = Mock()
         load_codebook.return_value = sentinel
@@ -65,6 +71,15 @@ class TestBuildEncoder:
         _use_case, codebook = _build_encoder(VisualizeDocumentsArgs(), _config())
 
         assert codebook is sentinel
+
+    @patch(f"{MODULE}.load_codebook")
+    @patch(f"{MODULE}.load_color_mapper")
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path(
+        self, load_color_mapper: Mock, _load_codebook: Mock
+    ) -> None:
+        _build_encoder(VisualizeDocumentsArgs(model_path="model.pth", mapper_type="unconstrained"), DEFAULT_CONFIG)
+
+        load_color_mapper.assert_called_once_with("unconstrained", DEFAULT_CONFIG, "model.pth")
 
 
 class TestBuildDocumentCorpus:

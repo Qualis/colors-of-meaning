@@ -23,7 +23,7 @@ from colors_of_meaning.infrastructure.dataset.dataset_registry import (
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
@@ -37,7 +37,7 @@ from colors_of_meaning.shared.document_corpus import (
     parse_author_work,
     strip_gutenberg_boilerplate,
 )
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
@@ -50,7 +50,7 @@ class VisualizeDocumentsArgs:
     config: str = "configs/documents.yaml"
     model_path: str = "artifacts/models/projector_documents_valsel.pth"
     codebook_name: str = "codebook_documents_valsel"
-    mapper_type: str = "supervised"
+    mapper_type: MapperType = "supervised"
     documents_dir: str = "./documents"
     min_paragraph_chars: int = 200
     paragraphs_per_work: Annotated[FromConfig[int], ConfigPath("dataset.paragraphs_per_work")] = None
@@ -76,8 +76,7 @@ class BookColour:
 def _build_encoder(
     args: VisualizeDocumentsArgs, config: SynestheticConfig
 ) -> Tuple[EncodeDocumentUseCase, ColorCodebook]:
-    color_mapper = create_color_mapper(args.mapper_type, config)
-    color_mapper.load_weights(args.model_path)
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
     codebook = load_codebook(args.codebook_name)
     return EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook)), codebook
 

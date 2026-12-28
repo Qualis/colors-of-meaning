@@ -3,7 +3,9 @@ from unittest.mock import Mock, create_autospec, patch
 
 import numpy as np
 import pytest
+import tyro
 
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
 from colors_of_meaning.interface.cli.visualize_corpus import (
     VisualizeCorpusArgs,
@@ -31,6 +33,15 @@ class TestVisualizeCorpusArgs:
         args = VisualizeCorpusArgs()
 
         assert args.top_colors == 24
+
+    def test_should_default_to_the_unconstrained_mapper_type_when_no_mapper_type_is_given(self) -> None:
+        assert VisualizeCorpusArgs().mapper_type == "unconstrained"
+
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(VisualizeCorpusArgs, args=["--mapper-type", "plain"])
+
+        assert exited.value.code == 2
 
 
 class TestParseCorpusSpecs:
@@ -90,20 +101,37 @@ class TestBuildEncoder:
     @patch(f"{MODULE}.EncodeDocumentUseCase")
     @patch(f"{MODULE}.QuantizedColorMapper")
     @patch(f"{MODULE}.load_codebook")
-    @patch(f"{MODULE}.PyTorchColorMapper")
+    @patch(f"{MODULE}.load_color_mapper")
     def test_should_return_codebook_when_it_exists(
         self,
-        mock_mapper_class: Mock,
+        mock_load_color_mapper: Mock,
         mock_load_codebook: Mock,
         mock_quantized_class: Mock,
         mock_encode_class: Mock,
+        experiment_config: SynestheticConfig,
     ) -> None:
         sentinel_codebook = Mock()
         mock_load_codebook.return_value = sentinel_codebook
 
-        _use_case, codebook = _build_encoder(Mock(), "model.pth", "codebook_4096")
+        _use_case, codebook = _build_encoder(VisualizeCorpusArgs(), experiment_config)
 
         assert codebook is sentinel_codebook
+
+    @patch(f"{MODULE}.EncodeDocumentUseCase")
+    @patch(f"{MODULE}.load_codebook")
+    @patch(f"{MODULE}.load_color_mapper")
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path_when_building_the_encoder(
+        self,
+        mock_load_color_mapper: Mock,
+        _mock_load_codebook: Mock,
+        _mock_encode_class: Mock,
+        experiment_config: SynestheticConfig,
+    ) -> None:
+        mock_load_color_mapper.return_value = create_autospec(ColorMapper, instance=True)
+
+        _build_encoder(VisualizeCorpusArgs(model_path="structured.pth", mapper_type="structured"), experiment_config)
+
+        mock_load_color_mapper.assert_called_once_with("structured", experiment_config, "structured.pth")
 
 
 class TestEncodeCorpora:

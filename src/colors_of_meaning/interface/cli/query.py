@@ -1,10 +1,7 @@
 import json
-import pickle  # nosec B403
 from dataclasses import dataclass
-from typing import List
 
 from colors_of_meaning.domain.model.lab_color import LabColor
-from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.application.use_case.compare_documents_use_case import (
     CompareDocumentsUseCase,
@@ -12,8 +9,9 @@ from colors_of_meaning.application.use_case.compare_documents_use_case import (
 from colors_of_meaning.application.use_case.query_by_palette_use_case import (
     QueryByPaletteUseCase,
 )
-from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.codebook_loading import load_codebook, load_encoded_documents
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_CORPUS_PATH
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 
@@ -21,8 +19,8 @@ from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 class QueryArgs:
     config: str = "configs/base.yaml"
     palette_json: str = '[{"l": 50, "a": 0, "b": 0, "weight": 1.0}]'
-    encoded_documents: str = "artifacts/encoded/test_documents.pkl"
-    codebook_name: str = "codebook_4096"
+    encoded_documents: str = DEFAULT_CORPUS_PATH
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     k: int = 5
 
 
@@ -42,8 +40,7 @@ def _parse_palette(palette_json: str) -> list:
 
 def main(args: QueryArgs) -> None:
     print(f"Loading encoded documents from {args.encoded_documents}...")
-    with open(args.encoded_documents, "rb") as f:
-        documents: List[ColoredDocument] = pickle.load(f)  # nosec B301  # nosemgrep
+    documents = load_encoded_documents(args.encoded_documents)
 
     print(f"Loading codebook {args.codebook_name}...")
     codebook = load_codebook(args.codebook_name)

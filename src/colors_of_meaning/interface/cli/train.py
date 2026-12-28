@@ -4,7 +4,8 @@ import numpy.typing as npt
 from dataclasses import dataclass
 from typing import Annotated, Literal, Optional
 
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import MapperType, SynestheticConfig
 from colors_of_meaning.shared.determinism import seed_everything
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
@@ -46,6 +47,7 @@ from colors_of_meaning.infrastructure.dataset.dataset_registry import (
 )
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.interface.cli.codebook_loading import load_text_lines
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
 
@@ -55,10 +57,10 @@ logger = logging.getLogger(__name__)
 @dataclass
 class TrainArgs:
     config: str = "configs/base.yaml"
-    dataset_path: str = "data/train.txt"
-    output_model: str = "artifacts/models/projector.pth"
-    output_codebook: str = "codebook_4096"
-    mapper_type: str = "unconstrained"
+    dataset_path: str = "data/sample_train.txt"
+    output_model: str = DEFAULT_MODEL_PATH
+    output_codebook: str = DEFAULT_CODEBOOK_NAME
+    mapper_type: MapperType = "unconstrained"
     codebook_mode: str = "uniform"
     deterministic: bool = False
     source: Literal["dataset", "documents"] = "dataset"
@@ -107,11 +109,6 @@ def _load_supervised_data(config: SynestheticConfig) -> tuple:
     texts = [sample.text for sample in samples]
     labels = np.array([sample.label for sample in samples])
     return texts, labels
-
-
-def _load_texts_from_file(dataset_path: str) -> list:
-    with open(dataset_path, "r") as f:
-        return [line.strip() for line in f if line.strip()]
 
 
 def _configure_supervised_mapper(
@@ -172,7 +169,7 @@ def _load_training_data(args: TrainArgs, config: SynestheticConfig) -> tuple:
     if args.mapper_type == "structured":
         return _load_structured_data(args, config)
     print(f"Loading dataset from {args.dataset_path}...")
-    return _load_texts_from_file(args.dataset_path), None, None
+    return load_text_lines(args.dataset_path), None, None
 
 
 def _load_structured_data(args: TrainArgs, config: SynestheticConfig) -> tuple:

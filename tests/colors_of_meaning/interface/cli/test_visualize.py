@@ -3,12 +3,15 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, create_autospec, patch
 
 import pytest
+import tyro
 
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.repository.color_codebook_repository import ColorCodebookRepository
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.classifier import Classifier
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
 from colors_of_meaning.interface.cli.visualize import VisualizeArgs, main
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
@@ -131,12 +134,12 @@ class TestVisualizeCLICodebook:
 
 class TestVisualizeCLIHistograms:
     def test_should_encode_the_test_split_with_the_named_model_and_codebook_when_type_is_histograms(self) -> None:
-        patched = _run_document_visualization(
-            VisualizeArgs(visualization_type="histograms", model_path="model.pth", codebook_name="codebook_64")
-        )
+        args = VisualizeArgs(visualization_type="histograms", model_path="model.pth", codebook_name="codebook_64")
+
+        patched = _run_document_visualization(args)
 
         patched.encode_samples.assert_called_once_with(
-            SAMPLES_BY_SPLIT["test"], patched.config_class.from_yaml.return_value, "model.pth", "codebook_64"
+            SAMPLES_BY_SPLIT["test"], resolve_flags(args, DEFAULT_CONFIG).args, DEFAULT_CONFIG
         )
 
     def test_should_render_the_encoded_documents_under_their_labels_when_type_is_histograms(self) -> None:
@@ -262,7 +265,7 @@ class TestEncodeSamples:
     @patch("colors_of_meaning.interface.cli.visualize.EncodeDocumentUseCase")
     @patch("colors_of_meaning.interface.cli.visualize.QuantizedColorMapper")
     @patch("colors_of_meaning.interface.cli.visualize.load_codebook")
-    @patch("colors_of_meaning.interface.cli.visualize.PyTorchColorMapper")
+    @patch("colors_of_meaning.interface.cli.visualize.load_color_mapper")
     @patch("colors_of_meaning.interface.cli.visualize.SentenceEmbeddingAdapter")
     @patch("builtins.print")
     def test_should_encode_samples_to_colored_documents(
@@ -296,14 +299,14 @@ class TestEncodeSamples:
         mock_sample = Mock()
         mock_sample.text = "test text"
 
-        result = _encode_samples([mock_sample], mock_config, "model.pth", "codebook")
+        result = _encode_samples([mock_sample], VisualizeArgs(), mock_config)
 
         assert len(result) == 1
 
     @patch("colors_of_meaning.interface.cli.visualize.EncodeDocumentUseCase")
     @patch("colors_of_meaning.interface.cli.visualize.QuantizedColorMapper")
     @patch("colors_of_meaning.interface.cli.visualize.load_codebook")
-    @patch("colors_of_meaning.interface.cli.visualize.PyTorchColorMapper")
+    @patch("colors_of_meaning.interface.cli.visualize.load_color_mapper")
     @patch("colors_of_meaning.interface.cli.visualize.SentenceEmbeddingAdapter")
     @patch("builtins.print")
     def test_should_print_progress_every_100_samples(
@@ -330,9 +333,52 @@ class TestEncodeSamples:
         mock_encode_class.return_value = mock_encode
 
         samples = [Mock(text=f"text {i}") for i in range(100)]
-        _encode_samples(samples, mock_config, "model.pth", "codebook")
+        _encode_samples(samples, VisualizeArgs(), mock_config)
 
         mock_print.assert_called_once_with("  Encoded 100/100 documents")
+
+
+class TestVisualizeMapperType:
+    def test_should_default_to_the_unconstrained_mapper_type_when_no_mapper_type_is_given(self) -> None:
+        assert VisualizeArgs().mapper_type == "unconstrained"
+
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(VisualizeArgs, args=["--mapper-type", "plain"])
+
+        assert exited.value.code == 2
+
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path_when_building_the_color_classifier(
+        self, experiment_config: SynestheticConfig
+    ) -> None:
+        from colors_of_meaning.interface.cli.visualize import _create_classifier
+
+        with ExitStack() as stack:
+            load_color_mapper = stack.enter_context(
+                patch(f"{VISUALIZE}.load_color_mapper", return_value=create_autospec(ColorMapper, instance=True))
+            )
+            for collaborator in ("load_codebook", "create_distance_calculator", "SentenceEmbeddingAdapter"):
+                stack.enter_context(patch(f"{VISUALIZE}.{collaborator}"))
+            _create_classifier(
+                VisualizeArgs(method="color", model_path="structured.pth", mapper_type="structured"), experiment_config
+            )
+
+        load_color_mapper.assert_called_once_with("structured", experiment_config, "structured.pth")
+
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path_when_encoding_samples(
+        self, experiment_config: SynestheticConfig
+    ) -> None:
+        from colors_of_meaning.interface.cli.visualize import _encode_samples
+
+        with ExitStack() as stack:
+            load_color_mapper = stack.enter_context(
+                patch(f"{VISUALIZE}.load_color_mapper", return_value=create_autospec(ColorMapper, instance=True))
+            )
+            for collaborator in ("load_codebook", "EncodeDocumentUseCase", "SentenceEmbeddingAdapter"):
+                stack.enter_context(patch(f"{VISUALIZE}.{collaborator}"))
+            _encode_samples([], VisualizeArgs(model_path="structured.pth", mapper_type="structured"), experiment_config)
+
+        load_color_mapper.assert_called_once_with("structured", experiment_config, "structured.pth")
 
 
 class TestCreateClassifier:
@@ -368,7 +414,7 @@ class TestCreateClassifier:
     @patch("colors_of_meaning.interface.cli.visualize.EncodeDocumentUseCase")
     @patch("colors_of_meaning.interface.cli.visualize.QuantizedColorMapper")
     @patch("colors_of_meaning.interface.cli.visualize.load_codebook")
-    @patch("colors_of_meaning.interface.cli.visualize.PyTorchColorMapper")
+    @patch("colors_of_meaning.interface.cli.visualize.load_color_mapper")
     @patch("colors_of_meaning.interface.cli.visualize.SentenceEmbeddingAdapter")
     @patch("colors_of_meaning.interface.cli.visualize.ColorHistogramClassifier")
     @patch("colors_of_meaning.interface.cli.visualize.create_distance_calculator")

@@ -1,11 +1,11 @@
 from dataclasses import dataclass
-from typing import List
 
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import MapperType, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
-from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.visualization.pillow_document_image_renderer import (
     PillowDocumentImageRenderer,
 )
@@ -17,7 +17,7 @@ from colors_of_meaning.application.use_case.encode_document_use_case import (
 from colors_of_meaning.application.use_case.encode_document_to_image_use_case import (
     EncodeDocumentToImageUseCase,
 )
-from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.codebook_loading import load_codebook, load_text_lines
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
 
@@ -29,31 +29,21 @@ class EncodeImageArgs:
     layout: DocumentImageLayout = "score"
     dpi: int = 300
     config: str = "configs/base.yaml"
-    model_path: str = "artifacts/models/projector.pth"
-    codebook_name: str = "codebook_4096"
+    model_path: str = DEFAULT_MODEL_PATH
+    mapper_type: MapperType = "unconstrained"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     output_path: str = "reports/figures/document_a4.png"
-
-
-def _load_documents(dataset_path: str) -> List[str]:
-    with open(dataset_path, "r") as f:
-        return [line.strip() for line in f if line.strip()]
 
 
 def _resolve_text(args: EncodeImageArgs) -> str:
     if args.text:
         return args.text
-    return _load_documents(args.dataset_path)[args.index]
+    return load_text_lines(args.dataset_path)[args.index]
 
 
-def _build_encode_use_case(config: SynestheticConfig, model_path: str, codebook_name: str) -> EncodeDocumentUseCase:
-    color_mapper = PyTorchColorMapper(
-        input_dim=config.projector.embedding_dim,
-        hidden_dim_1=config.projector.hidden_dim_1,
-        hidden_dim_2=config.projector.hidden_dim_2,
-        device=config.training.device,
-    )
-    color_mapper.load_weights(model_path)
-    codebook = load_codebook(codebook_name)
+def _build_encode_use_case(args: EncodeImageArgs, config: SynestheticConfig) -> EncodeDocumentUseCase:
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
+    codebook = load_codebook(args.codebook_name)
     return EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook))
 
 
@@ -61,7 +51,7 @@ def main(args: EncodeImageArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
     document_text = _resolve_text(args)
 
-    encode_use_case = _build_encode_use_case(config, args.model_path, args.codebook_name)
+    encode_use_case = _build_encode_use_case(args, config)
     use_case = EncodeDocumentToImageUseCase(encode_use_case, PillowDocumentImageRenderer())
 
     embeddings = SentenceEmbeddingAdapter().encode_document_sentences(document_text)
