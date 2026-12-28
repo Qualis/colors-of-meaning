@@ -530,8 +530,10 @@ class TestInversionVerdict:
     def test_should_attribute_the_drop_to_the_bit_budget_when_every_distance_inverts(self) -> None:
         assert "property of the bit budget" in _inversion_summary({"jensen_shannon": True, "wasserstein": True})
 
-    def test_should_report_no_inversion_when_accuracy_peaks_at_the_widest_budget(self) -> None:
-        assert "No distance inverts" in _inversion_summary({"jensen_shannon": False, "wasserstein": False})
+    def test_should_state_only_what_the_run_shows_when_accuracy_peaks_at_the_widest_budget(self) -> None:
+        assert _inversion_summary({"jensen_shannon": False, "wasserstein": False}) == (
+            "No distance inverts: accuracy is highest at the widest budget under every distance."
+        )
 
     def test_should_write_the_metric_artifact_verdict_when_one_distance_peaks_early(self) -> None:
         runs = [

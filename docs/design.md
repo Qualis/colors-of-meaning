@@ -242,7 +242,9 @@ build, deterministic forward pass, exact EMD. Reported figures carry a stated to
   temporal statistics, exhaustive exact Earth-Mover search without the cosine shortlist, and a
   quantizer of the embedding at the same size, such as a 4,096-centroid k-means code, scored on
   task accuracy. The distance ablation (Wasserstein against Jensen-Shannon against cosine) and the
-  codebook ablation are implemented in `ablate`.
+  codebook ablation (a uniform grid against a k-means palette at matched 1,000 and 4,096 colours)
+  are implemented in `ablate`. Its default run re-embeds every document in every one of its 12
+  cells and took 1 h 48 min on an 8-core CPU; `docs/cli.md` gives the measurement.
 - Other perceptual modalities: sound, touch, taste.
 - Hierarchical color spaces for variable-resolution encoding.
 - Integration with a vector database for large-scale retrieval.

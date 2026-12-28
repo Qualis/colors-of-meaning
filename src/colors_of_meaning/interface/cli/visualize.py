@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Annotated, List, Literal, Tuple
+from typing import Annotated, List, Literal, Optional, Tuple
 
 from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
 from colors_of_meaning.shared.synesthetic_config import DatasetName, MapperType, SynestheticConfig
@@ -58,12 +58,18 @@ class VisualizeArgs:
     codebook_name: str = DEFAULT_CODEBOOK_NAME
     k_neighbors: int = 5
     output_dir: str = "reports/figures"
-    max_samples: int = 500
+    figure_samples: int = 500
 
 
 def _setup_dataset(dataset_name: DatasetName) -> DatasetRepository:
     print(f"Loading {DATASET_DISPLAY_NAMES[dataset_name]} dataset...")
     return create_dataset_repository(dataset_name)
+
+
+def _draw_figure_samples(
+    dataset_repo: DatasetRepository, split: str, args: VisualizeArgs, config: SynestheticConfig
+) -> List[EvaluationSample]:
+    return dataset_repo.get_samples(split=split, max_samples=args.figure_samples, seed=config.training.seed)
 
 
 def _build_encode_use_case(
@@ -74,22 +80,36 @@ def _build_encode_use_case(
     return EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook)), codebook
 
 
+def _encode_sample(
+    sample: EvaluationSample,
+    index: int,
+    encode_use_case: EncodeDocumentUseCase,
+    embedding_adapter: SentenceEmbeddingAdapter,
+) -> Optional[ColoredDocument]:
+    embeddings = embedding_adapter.encode_document_sentences(sample.text)
+    if embeddings.shape[0] == 0:
+        return None
+    return encode_use_case.execute(embeddings, document_id=f"viz_{index}")
+
+
 def _encode_samples(
     samples: List[EvaluationSample],
     args: VisualizeArgs,
     config: SynestheticConfig,
-) -> List[ColoredDocument]:
+) -> Tuple[List[ColoredDocument], List[int]]:
     embedding_adapter = SentenceEmbeddingAdapter()
     encode_use_case, _ = _build_encode_use_case(args, config)
 
     documents: List[ColoredDocument] = []
+    labels: List[int] = []
     for i, sample in enumerate(samples):
-        embeddings = embedding_adapter.encode_document_sentences(sample.text)
-        doc = encode_use_case.execute(embeddings, document_id=f"viz_{i}")
-        documents.append(doc)
+        document = _encode_sample(sample, i, encode_use_case, embedding_adapter)
+        if document is not None:
+            documents.append(document)
+            labels.append(sample.label)
         if (i + 1) % 100 == 0:
             print(f"  Encoded {i + 1}/{len(samples)} documents")
-    return documents
+    return documents, labels
 
 
 def _run_codebook_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
@@ -104,12 +124,11 @@ def _run_codebook_visualization(args: VisualizeArgs, config: SynestheticConfig) 
 
 def _run_histograms_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
     dataset_repo = _setup_dataset(config.dataset.name)
-    samples = dataset_repo.get_samples(split=config.dataset.test_split, max_samples=args.max_samples)
+    samples = _draw_figure_samples(dataset_repo, config.dataset.test_split, args, config)
     label_names = dataset_repo.get_label_names()
 
     print(f"Encoding {len(samples)} documents...")
-    documents = _encode_samples(samples, args, config)
-    labels = [s.label for s in samples]
+    documents, labels = _encode_samples(samples, args, config)
 
     renderer = MatplotlibFigureRenderer()
     use_case = VisualizeDocumentsUseCase(renderer)
@@ -121,12 +140,11 @@ def _run_histograms_visualization(args: VisualizeArgs, config: SynestheticConfig
 
 def _run_projection_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
     dataset_repo = _setup_dataset(config.dataset.name)
-    samples = dataset_repo.get_samples(split=config.dataset.test_split, max_samples=args.max_samples)
+    samples = _draw_figure_samples(dataset_repo, config.dataset.test_split, args, config)
     label_names = dataset_repo.get_label_names()
 
     print(f"Encoding {len(samples)} documents...")
-    documents = _encode_samples(samples, args, config)
-    labels = [s.label for s in samples]
+    documents, labels = _encode_samples(samples, args, config)
 
     renderer = MatplotlibFigureRenderer()
     use_case = VisualizeDocumentsUseCase(renderer)
@@ -140,8 +158,8 @@ def _run_confusion_matrix_visualization(args: VisualizeArgs, config: Synesthetic
     dataset_repo = _setup_dataset(config.dataset.name)
     label_names = dataset_repo.get_label_names()
 
-    train_samples = dataset_repo.get_samples(split=config.dataset.train_split, max_samples=args.max_samples)
-    test_samples = dataset_repo.get_samples(split=config.dataset.test_split, max_samples=args.max_samples)
+    train_samples = _draw_figure_samples(dataset_repo, config.dataset.train_split, args, config)
+    test_samples = _draw_figure_samples(dataset_repo, config.dataset.test_split, args, config)
 
     classifier = _create_classifier(args, config)
     print(f"Fitting {args.method} classifier on {len(train_samples)} samples...")

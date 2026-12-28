@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass, field
 from typing import Annotated, List, Literal
 
@@ -108,21 +109,21 @@ def _build_color_components(args: EvalArgs, config: SynestheticConfig) -> tuple:
     quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
     encode_use_case = EncodeDocumentUseCase(quantized_mapper)
     distance_calculator = create_distance_calculator(config.distance.metric, codebook, config.distance)
-    return embedding_adapter, encode_use_case, distance_calculator
+    return embedding_adapter, encode_use_case, distance_calculator, math.log2(codebook.num_bins)
 
 
 def _create_color_classifier(args: EvalArgs, config: SynestheticConfig) -> tuple:
     print("Using color histogram classifier...")
-    embedding_adapter, encode_use_case, distance_calculator = _build_color_components(args, config)
+    embedding_adapter, encode_use_case, distance_calculator, bits_per_token = _build_color_components(args, config)
     classifier = ColorHistogramClassifier(embedding_adapter, encode_use_case, distance_calculator, k=args.k_neighbors)
-    return classifier, 12.0
+    return classifier, bits_per_token
 
 
 def _create_color_retriever(args: EvalArgs, config: SynestheticConfig) -> tuple:
     print("Using color histogram retriever...")
-    embedding_adapter, encode_use_case, distance_calculator = _build_color_components(args, config)
+    embedding_adapter, encode_use_case, distance_calculator, bits_per_token = _build_color_components(args, config)
     retriever = ColorHistogramRetriever(embedding_adapter, encode_use_case, distance_calculator)
-    return retriever, 12.0
+    return retriever, bits_per_token
 
 
 def _create_classifier(args: EvalArgs, config: SynestheticConfig) -> tuple:

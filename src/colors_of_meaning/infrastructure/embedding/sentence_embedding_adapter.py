@@ -42,6 +42,10 @@ class SentenceEmbeddingAdapter:
         sentences = self._split_into_sentences(document)
         return self.encode_batch(sentences, batch_size=batch_size)
 
+    def encode_corpus_sentences(self, documents: List[str], batch_size: int = 32) -> npt.NDArray:
+        sentences = [sentence for document in documents for sentence in self._split_into_sentences(document)]
+        return self.encode_batch(sentences, batch_size=batch_size)
+
     @staticmethod
     def _split_into_sentences(document: str) -> List[str]:
         pattern = r"[^.!?]*[.!?]"

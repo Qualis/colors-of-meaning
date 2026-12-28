@@ -1,3 +1,4 @@
+import math
 from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import Optional
@@ -16,6 +17,7 @@ from colors_of_meaning.interface.cli.eval import (
     _print_retrieval_results,
 )
 from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
+from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.retrieval_evaluation import RetrievalEvaluation
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
@@ -72,6 +74,7 @@ DOCUMENTS_ARGS = EvalArgs(
 
 
 OTHER_SPLITS = {"dataset.train_split": "validation", "dataset.test_split": "train"}
+FULL_PALETTE = ColorCodebook.create_uniform_grid(bins_per_dimension=16)
 
 
 def _configured(**overrides: object) -> SynestheticConfig:
@@ -143,7 +146,10 @@ def _evaluation_result(recall_at_k: dict, bits_per_token=None) -> EvaluationResu
 
 
 def _run_classification(
-    args: EvalArgs, result: EvaluationResult, config: Optional[SynestheticConfig] = None
+    args: EvalArgs,
+    result: EvaluationResult,
+    config: Optional[SynestheticConfig] = None,
+    codebook: ColorCodebook = FULL_PALETTE,
 ) -> SimpleNamespace:
     with ExitStack() as stack:
         patched = SimpleNamespace(
@@ -158,6 +164,7 @@ def _run_classification(
             getattr(patched, name).return_value = create_autospec(port, instance=True)
         patched.SynestheticConfig.from_yaml.return_value = _evaluation_config() if config is None else config
         patched.load_color_mapper.return_value = create_autospec(ColorMapper, instance=True)
+        patched.load_codebook.return_value = codebook
         patched.EvaluateUseCase.return_value.execute.return_value = result
         main(args)
     return patched
@@ -290,11 +297,16 @@ class TestEvalCLI:
         )
         patched.EncodeDocumentUseCase.assert_called_once_with(patched.QuantizedColorMapper.return_value)
 
-    def test_should_evaluate_at_twelve_bits_per_token_when_method_is_color(self) -> None:
-        patched = _run_classification(EvalArgs(method="color"), _evaluation_result({}, bits_per_token=12.0))
+    @pytest.mark.parametrize("bins_per_dimension, bits_per_token", [(16, 12.0), (10, math.log2(1000))])
+    def test_should_evaluate_at_the_log2_of_the_palette_size_bits_per_token_when_method_is_color(
+        self, bins_per_dimension: int, bits_per_token: float
+    ) -> None:
+        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=bins_per_dimension)
+
+        patched = _run_classification(EvalArgs(method="color"), _evaluation_result({}), codebook=codebook)
 
         patched.EvaluateUseCase.return_value.execute.assert_called_once_with(
-            bits_per_token=12.0, max_samples=400, seed=7
+            bits_per_token=bits_per_token, max_samples=400, seed=7
         )
 
     def test_should_print_bits_per_token_when_method_is_color(self) -> None:
@@ -384,11 +396,11 @@ class TestEvalDistanceSelection:
         assert patched.create_document_corpus.call_args.args[0].paragraphs_per_work == 300
 
 
-def _create_color_retriever_with_mocked_factory() -> tuple:
+def _create_color_retriever_with_mocked_factory(codebook: ColorCodebook = FULL_PALETTE) -> tuple:
     with ExitStack() as stack:
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_color_mapper"))
-        stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_codebook"))
+        stack.enter_context(patch("colors_of_meaning.interface.cli.eval.load_codebook", return_value=codebook))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.create_distance_calculator"))
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.EncodeDocumentUseCase"))
         retriever_class = stack.enter_context(patch("colors_of_meaning.interface.cli.eval.ColorHistogramRetriever"))
@@ -410,10 +422,15 @@ class TestEvalRetrieverSelection:
 
         assert retriever is retriever_class.return_value
 
-    def test_should_report_color_retriever_bits_per_token(self) -> None:
-        _, bits, _ = _create_color_retriever_with_mocked_factory()
+    @pytest.mark.parametrize("bins_per_dimension, bits_per_token", [(16, 12.0), (10, math.log2(1000))])
+    def test_should_report_the_log2_of_the_palette_size_as_the_color_retriever_bits_per_token(
+        self, bins_per_dimension: int, bits_per_token: float
+    ) -> None:
+        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=bins_per_dimension)
 
-        assert bits == 12.0
+        _, bits, _ = _create_color_retriever_with_mocked_factory(codebook)
+
+        assert bits == bits_per_token
 
     def test_should_build_embedding_retriever_when_method_is_hnsw(self) -> None:
         with ExitStack() as stack:

@@ -44,7 +44,9 @@ tox -e train -- --config configs/interpretability.yaml --mapper-type structured 
   dataset (`dataset.name`) instead, and the structured mapper uses its labels as sentiment only
   when `structured_mapper.sentiment_source: labels` is set
 - `--output-model` (`artifacts/models/projector.pth`), `--output-codebook` (`codebook_4096`)
-- `--codebook-mode` (`uniform`) — `uniform` fixed Lab grid, or a learned k-means palette
+- `--codebook-mode` (`uniform`) — `uniform` fixed Lab grid, or `learned` k-means palette; any other
+  value is refused when the flags are parsed. `--select-on validation` cannot be combined with
+  `learned`, because the palette is fitted only after the checkpoint is chosen
 - `--deterministic` (off) — `torch.use_deterministic_algorithms(True)` for stricter cross-run
   reproducibility, at some cost in speed
 - `--select-on` (`structure`) — select the checkpoint on the structure metric or on `validation`
@@ -53,7 +55,8 @@ tox -e train -- --config configs/interpretability.yaml --mapper-type structured 
   `--paragraphs-per-work` (the configured `dataset.paragraphs_per_work`), `--split-strategy` (`work`),
   `--validation-fraction` (`0.2`),
   `--test-fraction` (`0.2`) — the authored-corpus source, shared with `eval`, `rate_distortion`,
-  `authorship`, and `visualize_documents`
+  `authorship`, and `visualize_documents`. With `--source documents` the structured mapper refuses
+  `structured_mapper.sentiment_source: labels`, because the corpus labels are authors, not sentiment
 
 The structured mapper trains a multi-objective loss: angular hue loss, MSE lightness, MSE chroma,
 weighted by alpha/beta/gamma from the config. Hue targets are k-means clusters placed around the
@@ -189,7 +192,8 @@ tox -e eval_suite -- --datasets ag_news imdb newsgroups \
 ```
 
 - `--datasets` (`ag_news imdb newsgroups`), `--methods` (`color document_color document_code tfidf
-  hnsw`)
+  hnsw`) — an unknown name is refused when the flags are parsed. The projector and codebook are
+  loaded only when `color`, `document_color` or `document_code` runs
 - `--budget` (`4000`) — uniform sample budget; `--budgets` sets one per dataset instead
 - `--task` (`classification`) — or `both`, which adds in-suite retrieval metrics
 - `--distance` (the configured `distance.metric`) — `wasserstein`, `sinkhorn`, `jensen_shannon`,
@@ -208,12 +212,30 @@ codebook-specific, so a distance calculator is built per cell.
 tox -e ablate -- --dataset ag_news --distance wasserstein jensen_shannon cosine
 ```
 
-- `--codebooks` (`grid1024=codebook_1024 grid4096=codebook_4096 learned=codebook_learned`) —
-  `label=codebook_name` pairs
+- `--codebooks` (`grid1000=grid:10 learned1000=learned:1000 grid4096=grid:16
+  learned4096=learned:4096`) — each spec is `label=grid:<bins per axis>` (a uniform Lab grid:
+  `grid:10` has 1,000 colours, `grid:16` has 4,096), `label=learned:<palette size>` (a k-means
+  palette) or `label=<artifact name>` (a codebook saved under `artifacts/codebooks/`). The default
+  compares a uniform grid with a learned palette at matched 1,000 and 4,096 colours, and needs no
+  saved codebook. A learned palette is fitted on the sentence colours of the training draw the
+  evaluation uses (`dataset.train_split`, `dataset.max_samples`, `training.seed`), embedded once;
+  when it is larger than the distinct training colours, a warning is logged and its spare entries
+  repeat colours. A malformed spec, a repeated label, a grid below 2 bins per axis or a missing
+  artifact is refused before any text is embedded
 - `--distance` (`wasserstein jensen_shannon cosine`) — any of `wasserstein`, `sinkhorn`,
   `jensen_shannon`, `cosine`; `--k-neighbors` (`5`)
 - `--dataset` (the configured `dataset.name`), `--model-path` (`artifacts/models/projector.pth`),
   `--mapper-type` (`unconstrained`), `--output-path` (`artifacts/ablations/sweep.json`)
+
+Each row of the table and the JSON gives the codebook, the distance, `bits_per_token`
+(`log2` of the palette size), `distinct_colours` (the distinct colours in the palette, which a
+learned palette can fall short of), accuracy, macro F1 and the structure correlation.
+
+The default run is slow, because nothing caches the sentence embeddings: every cell re-embeds
+its whole training and test draw. On `configs/base.yaml` (12,000 training and 7,600 test AG News
+documents) the 12 default cells ran end to end in 1 h 48 min (measured once on a shared 8-core
+CPU VM, load average 1 to 14), 5 to 13 minutes a cell. A copy of the config with a smaller
+`dataset.max_samples` shortens it: at 200 documents a split the same 12 cells took 94 s.
 
 ### `rate_distortion`
 
@@ -370,15 +392,17 @@ Render pipeline figures to `--output-dir`.
 
 ```bash
 tox -e visualize -- --visualization-type codebook
-tox -e visualize -- --visualization-type histograms --dataset ag_news --max-samples 50
-tox -e visualize -- --visualization-type projection --dataset ag_news --max-samples 200
+tox -e visualize -- --visualization-type histograms --dataset ag_news --figure-samples 50
+tox -e visualize -- --visualization-type projection --dataset ag_news --figure-samples 200
 tox -e visualize -- --visualization-type confusion_matrix --dataset ag_news --method color
 ```
 
 - `--visualization-type` (`codebook`) — `codebook`, `histograms`, `projection`,
   `confusion_matrix`
-- `--dataset` (the configured `dataset.name`), `--method` (`color`), `--k-neighbors` (`5`),
-  `--max-samples` (`500`)
+- `--dataset` (the configured `dataset.name`), `--method` (`color`), `--k-neighbors` (`5`)
+- `--figure-samples` (`500`) — documents drawn from each split the figure uses (the configured
+  `dataset.test_split`, and `dataset.train_split` for the confusion matrix), seeded by
+  `training.seed`. Histograms and projections skip a document with no sentences
 - `--model-path` (`artifacts/models/projector.pth`), `--mapper-type` (`unconstrained`),
   `--codebook-name` (`codebook_4096`), `--output-dir` (`reports/figures`)
 

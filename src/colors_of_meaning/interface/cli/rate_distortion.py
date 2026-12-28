@@ -71,9 +71,7 @@ GZIP = "gzip"
 PQ = "pq"
 DEFAULT_BUDGETS = [2, 4, 8, 16]
 DEFAULT_METHODS = [COLOR_VQ, GZIP, PQ]
-NO_INVERSION_SUMMARY = (
-    "No distance inverts: accuracy is highest at the widest budget, so the earlier inversion was a metric artifact."
-)
+NO_INVERSION_SUMMARY = "No distance inverts: accuracy is highest at the widest budget under every distance."
 UNIVERSAL_INVERSION_SUMMARY = (
     "Every distance inverts, so the drop past the peak budget is a property of the bit budget, not of the metric."
 )

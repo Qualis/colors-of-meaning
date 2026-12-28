@@ -61,7 +61,7 @@ class TrainArgs:
     output_model: str = DEFAULT_MODEL_PATH
     output_codebook: str = DEFAULT_CODEBOOK_NAME
     mapper_type: MapperType = "unconstrained"
-    codebook_mode: str = "uniform"
+    codebook_mode: Literal["uniform", "learned"] = "uniform"
     deterministic: bool = False
     source: Literal["dataset", "documents"] = "dataset"
     documents_dir: str = "./documents"
@@ -210,9 +210,18 @@ def _reject_selection_on_a_learned_codebook(args: TrainArgs) -> None:
         )
 
 
+def _reject_label_sentiment_on_the_document_corpus(args: TrainArgs, config: SynestheticConfig) -> None:
+    if args.source == "documents" and _uses_label_sentiment(args, config):
+        raise ValueError(
+            "--source documents cannot train the structured mapper with structured_mapper.sentiment_source: "
+            "labels: the corpus labels are authors, and author labels are not sentiment"
+        )
+
+
 def main(args: TrainArgs) -> None:
     _reject_selection_on_a_learned_codebook(args)
     run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _reject_label_sentiment_on_the_document_corpus(run.args, run.config)
     _train(run.args, run.config)
 
 
