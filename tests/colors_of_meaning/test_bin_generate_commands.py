@@ -1,4 +1,6 @@
 import os
+import shlex
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +26,8 @@ from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 AGNEWS_MODEL_PATH = DEFAULT_MODEL_PATH
 GENERATE_SCRIPT_PATH = REPOSITORY_ROOT / "bin" / "generate"
+README_PATH = REPOSITORY_ROOT / "README.MD"
+CLI_DOC_PATH = REPOSITORY_ROOT / "docs" / "cli.md"
 TRACE_VARIABLE = "GENERATE_TRACE_FILE"
 TRACE_PATH_FROM_SCRATCH = Path("caller-trace") / "calls"
 ARGUMENT_TERMINATOR = "\0"
@@ -40,6 +44,11 @@ EVERY_STAGE_OPTIONS = ("--with-book", "--retrain")
 REFRESHED_AUTHORSHIP_OPTIONS = ("--only", "authorship", "--refresh-scaling", "--scaling-workers", "2")
 REFRESHED_SCALING = (True, 2)
 ONLY_EVAL_SUITE_OPTIONS = ("--only", "eval-suite")
+ONLY_DOCUMENTS_RATE_DISTORTION_OPTIONS = ("--only", "documents-rate-distortion")
+DEFAULT_DOCUMENTS_DIRECTORY = "documents"
+DOCUMENTED_COMMAND_PREFIX = "tox -e "
+SHELL_LINE_CONTINUATION = "\\\n"
+DOCUMENTS_SOURCE = ["--source", "documents"]
 
 RETRAINED_PROJECTOR_CALLS = 5
 SINGLE_CALL_REPORT_STAGES = 9
@@ -67,6 +76,8 @@ BOOK_RESOLUTIONS = [("claude-opus-4-8", "high", 6, 500, 2, 25.0)]
 AGNEWS_PROJECTOR_TYPE = "supervised"
 AGNEWS_PROJECTOR_READERS = ("eval_suite", "rate_distortion", "grounding")
 AGNEWS_PROJECTOR_READER_TYPES = [AGNEWS_PROJECTOR_TYPE] * len(AGNEWS_PROJECTOR_READERS)
+DOCUMENTS_PROJECTOR = ("artifacts/models/projector_documents_valsel.pth", "supervised")
+DOCUMENTS_TRAINING_PARAGRAPH_CAPS = (300, 300)
 
 ToxCall = Tuple[str, List[str]]
 
@@ -122,9 +133,43 @@ def _agnews_projector_reader_types(dry_run: DryRun) -> List[str]:
     return [_resolved_calls(dry_run, environment)[0].args.mapper_type for environment in AGNEWS_PROJECTOR_READERS]
 
 
+def _parsed_trainings(dry_run: DryRun) -> List[TrainArgs]:
+    return [tyro.cli(TrainArgs, args=flags) for environment, flags in dry_run.tox_calls if environment == "train"]
+
+
 def _agnews_projector_training_type(dry_run: DryRun) -> str:
-    trainings = [tyro.cli(TrainArgs, args=flags) for environment, flags in dry_run.tox_calls if environment == "train"]
+    trainings = _parsed_trainings(dry_run)
     return next(training.mapper_type for training in trainings if training.output_model == AGNEWS_MODEL_PATH)
+
+
+def _parsed_documents_training(dry_run: DryRun) -> TrainArgs:
+    return next(training for training in _parsed_trainings(dry_run) if training.source == "documents")
+
+
+def _resolved_documents_training(dry_run: DryRun) -> ResolvedRun[TrainArgs]:
+    return next(run for run in _resolved_calls(dry_run, "train") if run.args.source == "documents")
+
+
+def _resolved_documents_rate_distortion(dry_run: DryRun) -> ResolvedRun[RateDistortionArgs]:
+    return next(run for run in _resolved_rate_distortion_calls(dry_run) if run.args.source == "documents")
+
+
+def _reads_the_documents_corpus(command: List[str]) -> bool:
+    return any(command[index : index + len(DOCUMENTS_SOURCE)] == DOCUMENTS_SOURCE for index in range(len(command)))
+
+
+def _documented_tox_commands(document_path: Path) -> List[List[str]]:
+    joined_lines = document_path.read_text(encoding="utf-8").replace(SHELL_LINE_CONTINUATION, " ").splitlines()
+    return [shlex.split(line, comments=True) for line in joined_lines if line.startswith(DOCUMENTED_COMMAND_PREFIX)]
+
+
+def _is_documents_rate_distortion(command: List[str]) -> bool:
+    return command[2:3] == ["rate_distortion"] and _reads_the_documents_corpus(command)
+
+
+def _documented_documents_rate_distortion_commands(document_path: Path) -> List[List[str]]:
+    commands = _documented_tox_commands(document_path)
+    return [command for command in commands if _is_documents_rate_distortion(command)]
 
 
 def _rate_distortion_resolution(run: ResolvedRun[RateDistortionArgs]) -> Tuple[object, ...]:
@@ -187,8 +232,12 @@ def _absolute_trace(scratch_directory: Path) -> Dict[str, str]:
     return {TRACE_VARIABLE: str(scratch_directory / TRACE_PATH_FROM_SCRATCH)}
 
 
+def _corpus_options(documents_dir: Path) -> Tuple[str, ...]:
+    return ("--documents-dir", str(documents_dir))
+
+
 def _dry_run(
-    scratch_directory: Path, documents_dir: Path, options: Tuple[str, ...], trace_variables: Mapping[str, str]
+    scratch_directory: Path, generate_script: Path, options: Tuple[str, ...], trace_variables: Mapping[str, str]
 ) -> DryRun:
     stub_calls = scratch_directory / "stub-calls"
     (scratch_directory / TRACE_PATH_FROM_SCRATCH).parent.mkdir()
@@ -201,7 +250,7 @@ def _dry_run(
     }
     checkout_before = _checkout_status()
     completed = subprocess.run(
-        ["bash", str(GENERATE_SCRIPT_PATH), "--dry-run", "--documents-dir", str(documents_dir), *options],
+        ["bash", str(generate_script), "--dry-run", *options],
         cwd=scratch_directory,
         env=environment,
         check=True,
@@ -230,26 +279,41 @@ def documents_corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="module")
 def every_stage_dry_run(tmp_path_factory: pytest.TempPathFactory, documents_corpus: Path) -> DryRun:
     scratch_directory = tmp_path_factory.mktemp("every_stage")
-    return _dry_run(scratch_directory, documents_corpus, EVERY_STAGE_OPTIONS, _absolute_trace(scratch_directory))
+    options = _corpus_options(documents_corpus) + EVERY_STAGE_OPTIONS
+    return _dry_run(scratch_directory, GENERATE_SCRIPT_PATH, options, _absolute_trace(scratch_directory))
 
 
 @pytest.fixture(scope="module")
 def refreshed_authorship_dry_run(tmp_path_factory: pytest.TempPathFactory, documents_corpus: Path) -> DryRun:
     scratch_directory = tmp_path_factory.mktemp("refreshed_authorship")
-    options = EVERY_STAGE_OPTIONS + REFRESHED_AUTHORSHIP_OPTIONS
-    return _dry_run(scratch_directory, documents_corpus, options, _absolute_trace(scratch_directory))
+    options = _corpus_options(documents_corpus) + EVERY_STAGE_OPTIONS + REFRESHED_AUTHORSHIP_OPTIONS
+    return _dry_run(scratch_directory, GENERATE_SCRIPT_PATH, options, _absolute_trace(scratch_directory))
 
 
 @pytest.fixture(scope="module")
 def untraced_every_stage_dry_run(tmp_path_factory: pytest.TempPathFactory, documents_corpus: Path) -> DryRun:
-    return _dry_run(tmp_path_factory.mktemp("untraced_every_stage"), documents_corpus, EVERY_STAGE_OPTIONS, {})
+    options = _corpus_options(documents_corpus) + EVERY_STAGE_OPTIONS
+    return _dry_run(tmp_path_factory.mktemp("untraced_every_stage"), GENERATE_SCRIPT_PATH, options, {})
 
 
 @pytest.fixture(scope="module")
 def caller_relative_trace_dry_run(tmp_path_factory: pytest.TempPathFactory, documents_corpus: Path) -> DryRun:
     trace_variables = {TRACE_VARIABLE: str(TRACE_PATH_FROM_SCRATCH)}
     scratch_directory = tmp_path_factory.mktemp("caller_relative_trace")
-    return _dry_run(scratch_directory, documents_corpus, ONLY_EVAL_SUITE_OPTIONS, trace_variables)
+    options = _corpus_options(documents_corpus) + ONLY_EVAL_SUITE_OPTIONS
+    return _dry_run(scratch_directory, GENERATE_SCRIPT_PATH, options, trace_variables)
+
+
+@pytest.fixture(scope="module")
+def default_corpus_documents_rate_distortion_dry_run(tmp_path_factory: pytest.TempPathFactory) -> DryRun:
+    checkout_copy = tmp_path_factory.mktemp("checkout_copy")
+    copied_script = checkout_copy / GENERATE_SCRIPT_PATH.relative_to(REPOSITORY_ROOT)
+    copied_script.parent.mkdir()
+    shutil.copy(GENERATE_SCRIPT_PATH, copied_script)
+    (checkout_copy / DEFAULT_DOCUMENTS_DIRECTORY).mkdir()
+    return _dry_run(
+        checkout_copy, copied_script, ONLY_DOCUMENTS_RATE_DISTORTION_OPTIONS, _absolute_trace(checkout_copy)
+    )
 
 
 class TestBinGenerateCommands:
@@ -262,6 +326,42 @@ class TestBinGenerateCommands:
         self, every_stage_dry_run: DryRun
     ) -> None:
         assert _agnews_projector_reader_types(every_stage_dry_run) == AGNEWS_PROJECTOR_READER_TYPES
+
+    def test_should_leave_the_paragraph_cap_to_the_config_when_every_stage_retrains_the_documents_projector(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        assert _parsed_documents_training(every_stage_dry_run).paragraphs_per_work is None
+
+    def test_should_resolve_the_documents_config_cap_of_300_paragraphs_when_reading_the_documents_training_call(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        run = _resolved_documents_training(every_stage_dry_run)
+        caps = (run.config.dataset.paragraphs_per_work, run.args.paragraphs_per_work)
+        assert caps == DOCUMENTS_TRAINING_PARAGRAPH_CAPS
+
+    def test_should_write_the_documents_projector_as_the_supervised_type_when_every_stage_retrains(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        training = _parsed_documents_training(every_stage_dry_run)
+        assert (training.output_model, training.mapper_type) == DOCUMENTS_PROJECTOR
+
+    def test_should_measure_the_documents_projector_as_its_trained_type_when_reading_the_documents_rate_distortion_call(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        args = _resolved_documents_rate_distortion(every_stage_dry_run).args
+        assert (args.model_path, args.mapper_type) == DOCUMENTS_PROJECTOR
+
+    def test_should_show_the_command_bin_generate_runs_when_the_readme_documents_the_documents_rate_distortion_run(
+        self, default_corpus_documents_rate_distortion_dry_run: DryRun
+    ) -> None:
+        documented = _documented_documents_rate_distortion_commands(README_PATH)
+        assert documented == default_corpus_documents_rate_distortion_dry_run.recorded_calls
+
+    def test_should_show_the_command_bin_generate_runs_when_the_cli_doc_documents_the_documents_rate_distortion_run(
+        self, default_corpus_documents_rate_distortion_dry_run: DryRun
+    ) -> None:
+        documented = _documented_documents_rate_distortion_commands(CLI_DOC_PATH)
+        assert documented == default_corpus_documents_rate_distortion_dry_run.recorded_calls
 
     def test_should_record_one_call_per_retrained_projector_report_stage_lossless_step_and_book_when_every_stage_runs(
         self, every_stage_dry_run: DryRun

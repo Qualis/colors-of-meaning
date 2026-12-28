@@ -100,7 +100,7 @@ author, so an author's works sit together (the per-book sheets are the `figures/
 These figures regenerate deterministically (byte-identical across runs) with:
 
 ```bash
-tox -e visualize_documents -- --config configs/documents.yaml --model-path artifacts/models/projector_documents_valsel.pth --codebook-name codebook_documents_valsel --mapper-type supervised
+tox -e visualize_documents -- --config configs/documents.yaml --model-path artifacts/models/projector_documents_valsel.pth --codebook-name codebook_documents_valsel --mapper-type supervised --documents-dir ./documents --min-paragraph-chars 200 --paragraphs-per-work 300 --split-strategy work --validation-fraction 0.2 --test-fraction 0.2 --figure-split train --max-figure-samples 2000 --leading-paragraphs 40 --output-dir reports/figures --dpi 150 --columns 12 --top-colors 24
 ```
 
 ### Lossless A4 colour-barcode representation
@@ -115,7 +115,7 @@ are **not** committed — they are git-ignored, regenerable local artifacts.
 The `paragraphs_per_work` cap controls how much of each book enters training. Training the
 val-selected supervised projector at increasing caps and measuring held-out authorship accuracy
 on the same fixed test set (multiple seeds each; mean ± population std). The sweep and its manifest
-use Jensen-Shannon distance whatever `--distance` says:
+use Jensen-Shannon distance:
 
 | paragraphs_per_work | train paragraphs | test accuracy (mean ± std) | × chance |
 |---|---|---|---|
@@ -126,5 +126,5 @@ use Jensen-Shannon distance whatever `--distance` says:
 ## Reproduce (local; requires `./documents/`)
 
 ```bash
-tox -e authorship -- --config configs/documents.yaml --model-path artifacts/models/projector_documents_valsel.pth --codebook-name codebook_documents_valsel --mapper-type supervised --documents-dir ./documents --paragraphs-per-work 60 --distance jensen_shannon --methods color document_color document_code tfidf hnsw --k-neighbors 5 --split-strategy work
+tox -e authorship -- --config configs/documents.yaml --model-path artifacts/models/projector_documents_valsel.pth --codebook-name codebook_documents_valsel --mapper-type supervised --documents-dir ./documents --min-paragraph-chars 200 --paragraphs-per-work 60 --split-strategy work --validation-fraction 0.2 --test-fraction 0.2 --distance jensen_shannon --k-neighbors 5 --methods color document_color document_code tfidf hnsw --scaling-seeds 8 --scaling-caps 60 150 300 --scaling-scratch-dir artifacts/scaling_sweep --scaling-manifest reports/data/authorship_scaling.json --output-path reports/documents_authorship.md
 ```

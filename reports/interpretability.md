@@ -83,5 +83,5 @@ Spread on the IMDB test documents: lightness SD 7.0 (p5-p95 36.6-58.8); chroma S
 ## Reproduce
 
 ```bash
-tox -e interpretability -- --config configs/interpretability.yaml --structured-model artifacts/models/structured_projector.pth --topic-datasets ag_news newsgroups --topic-models artifacts/models/structured_ag_news.pth artifacts/models/structured_newsgroups.pth --concreteness-norms artifacts/lexicons/glasgow_norms.csv --max-samples 4000 --null-seeds 50 --bootstrap-resamples 1000
+tox -e interpretability -- --config configs/interpretability.yaml --structured-model artifacts/models/structured_projector.pth --topic-datasets ag_news newsgroups --topic-models artifacts/models/structured_ag_news.pth artifacts/models/structured_newsgroups.pth --concreteness-norms artifacts/lexicons/glasgow_norms.csv --max-samples 4000 --null-seeds 50 --bootstrap-resamples 1000 --output-path reports/interpretability.md
 ```

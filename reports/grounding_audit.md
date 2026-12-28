@@ -3,7 +3,7 @@
 Each candidate answer is encoded to a colour distribution over the 4,096-colour codebook and
 measured against the uniform **mixture** of the retrieved passages' colour distributions (never a
 chroma-cancelling mean of Lab colours). The grounding divergence is the perceptual distance between
-the answer's colour mass and the retrieved evidence (exact); answers above the threshold
+the answer's colour mass and the retrieved evidence (wasserstein); answers above the threshold
 (25) are flagged as off-context.
 
 **This is a distributional off-context signal, not a factuality or citation checker.** A large
@@ -28,5 +28,5 @@ Retrieved passages: 3. Candidate answers: 2. Flagged off-context: 1.
 ## Reproduce
 
 ```bash
-tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml --model-path artifacts/models/projector.pth --codebook-name codebook_4096 --mapper plain --metric exact --threshold 25.0
+tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml --model-path artifacts/models/projector.pth --codebook-name codebook_4096 --mapper-type supervised --threshold 25.0 --distance wasserstein --output-path reports/grounding_audit.md
 ```

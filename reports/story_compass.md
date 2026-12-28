@@ -5,7 +5,7 @@ whole-text (document-level) embedding through the structured mapper -- never the
 sentence colours, which would cancel chroma. What each axis is shown to carry is measured in
 `reports/interpretability.md`. Drift is the perceptual distance between consecutive beat
 colour histograms; coherence is each beat's distance to the whole-book palette. Beats whose
-coherence exceeds the threshold (48.2, metric: exact) are flagged.
+coherence exceeds the threshold (48.2, metric: wasserstein) are flagged.
 
 Library versions: numpy 2.4.6.
 
@@ -26,5 +26,5 @@ Beats: 7. Flagged: 1.
 ## Reproduce
 
 ```bash
-tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --codebook-name codebook_4096 --mapper structured --metric exact --min-beat-chars 200 --drift-threshold 48.2
+tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --codebook-name codebook_4096 --min-beat-chars 200 --drift-threshold 48.2 --mapper-type structured --distance wasserstein --output-path reports/story_compass.md --figure-path reports/figures/story_compass.png
 ```
