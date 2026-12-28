@@ -1,11 +1,17 @@
 from contextlib import ExitStack
 from types import SimpleNamespace
+from typing import List, Tuple
 from unittest.mock import Mock, call, create_autospec, patch
 
+import numpy as np
+import numpy.typing as npt
 import pytest
 import tyro
 
+from colors_of_meaning.domain.model.color_codebook import ColorCodebook
+from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
+from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.repository.color_codebook_repository import ColorCodebookRepository
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.classifier import Classifier
@@ -46,6 +52,13 @@ def _configured(**overrides: object) -> SynestheticConfig:
 
 DEFAULT_CONFIG = SynestheticConfig()
 OTHER_SPLITS_CONFIG = _configured(**{"dataset.train_split": "validation", "dataset.test_split": "train"})
+ENCODED_LABELS = [1, 0]
+
+
+ENCODED_DOCUMENTS = [
+    ColoredDocument.from_color_sequence([0, 1], num_bins=8, document_id="viz_0"),
+    ColoredDocument.from_color_sequence([2], num_bins=8, document_id="viz_1"),
+]
 
 
 def _run_document_visualization(args: VisualizeArgs, config: SynestheticConfig = DEFAULT_CONFIG) -> SimpleNamespace:
@@ -61,6 +74,7 @@ def _run_document_visualization(args: VisualizeArgs, config: SynestheticConfig =
         patched.print = stack.enter_context(patch("builtins.print"))
         patched.config_class.from_yaml.return_value = config
         patched.dataset_class.return_value = _dataset()
+        patched.encode_samples.return_value = (ENCODED_DOCUMENTS, ENCODED_LABELS)
         patched.renderer_class.return_value = create_autospec(FigureRenderer, instance=True)
         patched.create_classifier.return_value = create_autospec(Classifier, instance=True)
         patched.create_classifier.return_value.predict.return_value = [1, 1]
@@ -84,10 +98,19 @@ class TestVisualizeArgs:
 
         assert args.output_dir == "reports/figures"
 
-    def test_should_have_default_max_samples(self) -> None:
+    def test_should_draw_500_figure_samples_by_default(self) -> None:
         args = VisualizeArgs()
 
-        assert args.max_samples == 500
+        assert args.figure_samples == 500
+
+    def test_should_read_the_figure_sample_cap_when_parsing_the_figure_samples_flag(self) -> None:
+        assert tyro.cli(VisualizeArgs, args=["--figure-samples", "40"]).figure_samples == 40
+
+    def test_should_exit_with_a_usage_error_when_the_retired_max_samples_flag_is_given(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(VisualizeArgs, args=["--max-samples", "40"])
+
+        assert exited.value.code == 2
 
 
 class TestVisualizeCLICodebook:
@@ -146,7 +169,7 @@ class TestVisualizeCLIHistograms:
         patched = _run_document_visualization(VisualizeArgs(visualization_type="histograms", output_dir="out"))
 
         patched.use_case_class.return_value.execute_histograms.assert_called_once_with(
-            patched.encode_samples.return_value, [0, 1], LABEL_NAMES, "out/document_histograms.png"
+            ENCODED_DOCUMENTS, ENCODED_LABELS, LABEL_NAMES, "out/document_histograms.png"
         )
 
     @patch("colors_of_meaning.interface.cli.visualize._encode_samples")
@@ -171,14 +194,14 @@ class TestVisualizeCLIHistograms:
         mock_dataset.get_samples.return_value = [mock_sample]
         mock_dataset.get_label_names.return_value = ["Class A"]
         mock_dataset_class.return_value = mock_dataset
-        mock_encode_samples.return_value = [Mock()]
+        mock_encode_samples.return_value = ([Mock()], [0])
         mock_use_case = Mock()
         mock_use_case_class.return_value = mock_use_case
 
-        args = VisualizeArgs(visualization_type="histograms", max_samples=100)
+        args = VisualizeArgs(visualization_type="histograms", figure_samples=100)
         main(args)
 
-        mock_dataset.get_samples.assert_called_once_with(split="test", max_samples=100)
+        mock_dataset.get_samples.assert_called_once_with(split="test", max_samples=100, seed=42)
 
 
 class TestVisualizeDatasetSetup:
@@ -204,6 +227,30 @@ class TestVisualizeDatasetSetup:
         assert patched.print.call_args_list[0] == call("Loading IMDB dataset...")
 
 
+class TestVisualizeSeededDraws:
+    @pytest.mark.parametrize("visualization_type", ["histograms", "projection"])
+    def test_should_draw_the_figure_samples_with_the_configured_seed_when_drawing_documents(
+        self, visualization_type: str
+    ) -> None:
+        patched = _run_document_visualization(
+            VisualizeArgs(visualization_type=visualization_type, figure_samples=30), _configured(**{"training.seed": 7})
+        )
+
+        assert patched.dataset_class.return_value.get_samples.call_args_list == [
+            call(split="test", max_samples=30, seed=7)
+        ]
+
+    def test_should_draw_both_splits_with_the_configured_seed_when_type_is_confusion_matrix(self) -> None:
+        patched = _run_document_visualization(
+            VisualizeArgs(visualization_type="confusion_matrix", figure_samples=30), _configured(**{"training.seed": 7})
+        )
+
+        assert patched.dataset_class.return_value.get_samples.call_args_list == [
+            call(split="train", max_samples=30, seed=7),
+            call(split="test", max_samples=30, seed=7),
+        ]
+
+
 class TestVisualizeConfiguredSplits:
     @pytest.mark.parametrize("visualization_type", ["histograms", "projection"])
     def test_should_encode_the_configured_test_split_when_drawing_documents(self, visualization_type: str) -> None:
@@ -227,7 +274,7 @@ class TestVisualizeCLIProjection:
         patched = _run_document_visualization(VisualizeArgs(visualization_type="projection", output_dir="out"))
 
         patched.use_case_class.return_value.execute_projection.assert_called_once_with(
-            patched.encode_samples.return_value, [0, 1], LABEL_NAMES, "out/tsne_projection.png"
+            ENCODED_DOCUMENTS, ENCODED_LABELS, LABEL_NAMES, "out/tsne_projection.png"
         )
 
 
@@ -282,7 +329,7 @@ class TestEncodeSamples:
         mock_config = SynestheticConfig()
 
         mock_embedding = Mock()
-        mock_embedding.encode_document_sentences.return_value = Mock()
+        mock_embedding.encode_document_sentences.return_value = np.zeros((2, 1), dtype=np.float32)
         mock_embedding_class.return_value = mock_embedding
 
         mock_mapper = Mock()
@@ -299,9 +346,9 @@ class TestEncodeSamples:
         mock_sample = Mock()
         mock_sample.text = "test text"
 
-        result = _encode_samples([mock_sample], VisualizeArgs(), mock_config)
+        documents, _ = _encode_samples([mock_sample], VisualizeArgs(), mock_config)
 
-        assert len(result) == 1
+        assert len(documents) == 1
 
     @patch("colors_of_meaning.interface.cli.visualize.EncodeDocumentUseCase")
     @patch("colors_of_meaning.interface.cli.visualize.QuantizedColorMapper")
@@ -323,7 +370,7 @@ class TestEncodeSamples:
         mock_config = SynestheticConfig()
 
         mock_embedding = Mock()
-        mock_embedding.encode_document_sentences.return_value = Mock()
+        mock_embedding.encode_document_sentences.return_value = np.zeros((2, 1), dtype=np.float32)
         mock_embedding_class.return_value = mock_embedding
 
         mock_load_codebook.return_value = Mock()
@@ -336,6 +383,49 @@ class TestEncodeSamples:
         _encode_samples(samples, VisualizeArgs(), mock_config)
 
         mock_print.assert_called_once_with("  Encoded 100/100 documents")
+
+
+def _sentences_of(text: str) -> npt.NDArray:
+    sentence_count = len([sentence for sentence in text.split(".") if sentence.strip()])
+    return np.full((sentence_count, 1), 50.0, dtype=np.float32)
+
+
+def _encode_with_real_quantisation(samples: List[EvaluationSample]) -> Tuple[List[ColoredDocument], List[int]]:
+    from colors_of_meaning.interface.cli.visualize import _encode_samples
+
+    projector = create_autospec(ColorMapper, instance=True)
+    projector.embed_batch_to_lab.side_effect = lambda embeddings: [LabColor(l=50.0, a=0.0, b=0.0) for _ in embeddings]
+    with ExitStack() as stack:
+        embedder_class = stack.enter_context(patch(f"{VISUALIZE}.SentenceEmbeddingAdapter"))
+        embedder_class.return_value.encode_document_sentences.side_effect = _sentences_of
+        stack.enter_context(patch(f"{VISUALIZE}.load_color_mapper", return_value=projector))
+        stack.enter_context(
+            patch(f"{VISUALIZE}.load_codebook", return_value=ColorCodebook.create_uniform_grid(bins_per_dimension=2))
+        )
+        stack.enter_context(patch("builtins.print"))
+        return _encode_samples(samples, VisualizeArgs(), SynestheticConfig())
+
+
+SAMPLES_WITH_A_SENTENCELESS_DOCUMENT = [
+    EvaluationSample(text="One. Two.", label=3, split="test"),
+    EvaluationSample(text="   ", label=0, split="test"),
+    EvaluationSample(text="Three.", label=1, split="test"),
+]
+
+
+class TestEncodeSamplesWithoutSentences:
+    def test_should_keep_the_labels_of_only_the_documents_with_sentences_when_encoding_samples(self) -> None:
+        _, labels = _encode_with_real_quantisation(SAMPLES_WITH_A_SENTENCELESS_DOCUMENT)
+
+        assert labels == [3, 1]
+
+    def test_should_encode_each_document_with_sentences_under_its_sample_index_when_one_has_none(self) -> None:
+        documents, _ = _encode_with_real_quantisation(SAMPLES_WITH_A_SENTENCELESS_DOCUMENT)
+
+        assert [(document.document_id, float(document.histogram.sum())) for document in documents] == [
+            ("viz_0", 1.0),
+            ("viz_2", 1.0),
+        ]
 
 
 class TestVisualizeMapperType:

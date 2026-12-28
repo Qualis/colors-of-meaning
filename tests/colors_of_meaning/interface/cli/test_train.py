@@ -273,6 +273,36 @@ class TestValidationSelection:
         metric, codebook, distance_config = distance_factory.call_args.args
         assert (metric, codebook.num_bins, distance_config) == ("cosine", 8, config.distance)
 
+    def test_should_refuse_label_sentiment_on_the_document_corpus_before_loading_any_data(self) -> None:
+        config = _training_config().with_overrides({"structured_mapper.sentiment_source": "labels"})
+        with ExitStack() as stack:
+            config_class = stack.enter_context(patch(f"{TRAIN}.SynestheticConfig"))
+            config_class.from_yaml.return_value = config
+            corpus_builder = stack.enter_context(patch(f"{TRAIN}.create_document_corpus"))
+            with pytest.raises(ValueError, match="author labels are not sentiment"):
+                main(TrainArgs(source="documents", mapper_type="structured"))
+
+        assert corpus_builder.mock_calls == []
+
+    @pytest.mark.parametrize("mapper_type", ["supervised", "unconstrained"])
+    def test_should_train_on_the_document_corpus_when_the_mapper_reads_no_sentiment(self, mapper_type: str) -> None:
+        config = _training_config().with_overrides({"structured_mapper.sentiment_source": "labels"})
+
+        patched = _run_training_main(TrainArgs(source="documents", mapper_type=mapper_type), config)
+
+        assert patched.use_case_class.return_value.execute.call_args.kwargs["embeddings"] is (
+            patched.adapter_class.return_value.encode_batch.return_value
+        )
+
+    def test_should_train_the_structured_mapper_on_the_document_corpus_when_sentiment_is_not_from_labels(
+        self,
+    ) -> None:
+        config = _training_config().with_overrides({"structured_mapper.sentiment_source": "none"})
+
+        patched = _run_training_main(TrainArgs(source="documents", mapper_type="structured"), config)
+
+        assert patched.corpus_builder.return_value.get_samples.call_args.kwargs["split"] == "train"
+
     def test_should_refuse_validation_selection_on_a_learned_codebook_before_loading_any_data(self) -> None:
         args = TrainArgs(select_on="validation", source="documents", mapper_type="supervised", codebook_mode="learned")
         with patch(f"{TRAIN}._load_training_data") as load_training_data:
@@ -467,6 +497,18 @@ class TestExecuteTraining:
 class TestCreateCodebookFactory:
     def test_should_default_codebook_mode_to_uniform_when_not_specified(self) -> None:
         assert TrainArgs().codebook_mode == "uniform"
+
+    @pytest.mark.parametrize("codebook_mode", ["uniform", "learned"])
+    def test_should_accept_each_codebook_mode_the_training_use_case_builds_when_parsing_the_flag(
+        self, codebook_mode: str
+    ) -> None:
+        assert tyro.cli(TrainArgs, args=["--codebook-mode", codebook_mode]).codebook_mode == codebook_mode
+
+    def test_should_exit_with_a_usage_error_when_the_codebook_mode_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(TrainArgs, args=["--codebook-mode", "lerned"])
+
+        assert exited.value.code == 2
 
     def test_should_create_learned_codebook_factory_for_mapper(self) -> None:
         factory = _create_codebook_factory(Mock())

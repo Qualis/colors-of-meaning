@@ -2,7 +2,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Annotated, Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Tuple
 
 from colors_of_meaning.application.use_case.chance_floor_use_case import ChanceFloorUseCase
 from colors_of_meaning.application.use_case.encode_document_use_case import (
@@ -60,17 +60,19 @@ from colors_of_meaning.infrastructure.ml.distance_calculator_factory import (
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, MapperType, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DATASETS = ["ag_news", "imdb", "newsgroups"]
-DEFAULT_METHODS = ["color", "document_color", "document_code", "tfidf", "hnsw"]
+SuiteMethod = Literal["color", "document_color", "document_code", "tfidf", "hnsw"]
+DEFAULT_DATASETS: List[DatasetName] = ["ag_news", "imdb", "newsgroups"]
+DEFAULT_METHODS: List[SuiteMethod] = ["color", "document_color", "document_code", "tfidf", "hnsw"]
 _RETRIEVAL_CAPABLE = frozenset({"color", "document_color", "hnsw"})
 _DOCUMENT_COLOR_METHODS = frozenset({"document_color", "document_code"})
+_COLOUR_METHODS = _DOCUMENT_COLOR_METHODS | {"color"}
 _WHOLE_TEXT_METHODS = _DOCUMENT_COLOR_METHODS | {"hnsw"}
 _FIXED_DISTANCES = {"document_color": "euclidean", "document_code": "euclidean", "hnsw": "cosine"}
 _SHORTLIST = (
@@ -158,8 +160,8 @@ _DOCUMENT_CODE_RETRIEVAL_REASON = (
 @dataclass
 class EvalSuiteArgs:
     config: str = "configs/agnews_full.yaml"
-    datasets: List[str] = field(default_factory=lambda: list(DEFAULT_DATASETS))
-    methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
+    datasets: List[DatasetName] = field(default_factory=lambda: list(DEFAULT_DATASETS))
+    methods: List[SuiteMethod] = field(default_factory=lambda: list(DEFAULT_METHODS))
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     task: Literal["classification", "both"] = "classification"
     budget: int = 4000
@@ -170,6 +172,22 @@ class EvalSuiteArgs:
     mapper_type: MapperType = "unconstrained"
     k_neighbors: int = 5
     output_path: str = "reports/eval_results.md"
+
+
+def _load_colour_components(
+    args: EvalSuiteArgs, config: SynestheticConfig
+) -> Tuple[Optional[ColorMapper], Optional[ColorCodebook]]:
+    if _COLOUR_METHODS.isdisjoint(args.methods):
+        return None, None
+    return load_color_mapper(args.mapper_type, config, args.model_path), load_codebook(args.codebook_name)
+
+
+def _loaded(
+    color_mapper: Optional[ColorMapper], codebook: Optional[ColorCodebook]
+) -> Tuple[ColorMapper, ColorCodebook]:
+    if color_mapper is None or codebook is None:
+        raise ValueError("A colour method needs the projector and the codebook, and they were not loaded")
+    return color_mapper, codebook
 
 
 def _build_color_components(
@@ -232,15 +250,19 @@ def _build_classifier(
     args: EvalSuiteArgs,
     config: SynestheticConfig,
     embedding_adapter: SentenceEmbeddingAdapter,
-    color_mapper: ColorMapper,
-    codebook: ColorCodebook,
+    color_mapper: Optional[ColorMapper],
+    codebook: Optional[ColorCodebook],
 ) -> Classifier:
     if cell.method == "color":
         return _build_color_classifier(
-            embedding_adapter, color_mapper, codebook, config, distance_metric_named(cell.distance), args.k_neighbors
+            embedding_adapter,
+            *_loaded(color_mapper, codebook),
+            config,
+            distance_metric_named(cell.distance),
+            args.k_neighbors,
         )
     if cell.method in _DOCUMENT_COLOR_METHODS:
-        core = _build_document_color_core(cell.method, embedding_adapter, color_mapper, codebook)
+        core = _build_document_color_core(cell.method, embedding_adapter, *_loaded(color_mapper, codebook))
         return DocumentColorClassifier(core, k=args.k_neighbors)
     if cell.method == "tfidf":
         return TFIDFClassifier()
@@ -254,16 +276,16 @@ def _build_retriever(
     args: EvalSuiteArgs,
     config: SynestheticConfig,
     embedding_adapter: SentenceEmbeddingAdapter,
-    color_mapper: ColorMapper,
-    codebook: ColorCodebook,
+    color_mapper: Optional[ColorMapper],
+    codebook: Optional[ColorCodebook],
 ) -> Retriever:
     if cell.method == "color":
         return _build_color_retriever(
-            embedding_adapter, color_mapper, codebook, config, distance_metric_named(cell.distance)
+            embedding_adapter, *_loaded(color_mapper, codebook), config, distance_metric_named(cell.distance)
         )
     if cell.method == "document_color":
         return DocumentColorRetriever(
-            _build_document_color_core(cell.method, embedding_adapter, color_mapper, codebook)
+            _build_document_color_core(cell.method, embedding_adapter, *_loaded(color_mapper, codebook))
         )
     if cell.method == "hnsw":
         return EmbeddingRetriever(embedding_adapter)
@@ -274,8 +296,8 @@ def _build_evaluate_use_case_factory(
     args: EvalSuiteArgs,
     config: SynestheticConfig,
     embedding_adapter: SentenceEmbeddingAdapter,
-    color_mapper: ColorMapper,
-    codebook: ColorCodebook,
+    color_mapper: Optional[ColorMapper],
+    codebook: Optional[ColorCodebook],
 ) -> Callable[[EvaluationCell], EvaluateUseCase]:
     def build(cell: EvaluationCell) -> EvaluateUseCase:
         dataset_repository = create_dataset_repository(dataset_name_named(cell.dataset))
@@ -295,8 +317,8 @@ def _build_retrieval_use_case_factory(
     args: EvalSuiteArgs,
     config: SynestheticConfig,
     embedding_adapter: SentenceEmbeddingAdapter,
-    color_mapper: ColorMapper,
-    codebook: ColorCodebook,
+    color_mapper: Optional[ColorMapper],
+    codebook: Optional[ColorCodebook],
 ) -> Callable[[EvaluationCell], RetrievalEvaluateUseCase]:
     def build(cell: EvaluationCell) -> RetrievalEvaluateUseCase:
         dataset_repository = create_dataset_repository(dataset_name_named(cell.dataset))
@@ -343,7 +365,7 @@ def _build_cells(args: EvalSuiteArgs) -> List[EvaluationCell]:
 def _chance_floors(args: EvalSuiteArgs, config: SynestheticConfig) -> Dict[str, ChanceFloor]:
     return {
         dataset_name: ChanceFloorUseCase(
-            create_dataset_repository(dataset_name_named(dataset_name)),
+            create_dataset_repository(dataset_name),
             train_split=config.dataset.train_split,
             test_split=config.dataset.test_split,
         ).execute(k_values=args.k_values, max_samples=budget, seed=config.training.seed)
@@ -522,21 +544,21 @@ def _ranking_statement(distance: str, palette_size: int) -> str:
     return f"{_SHORTLIST.format(bins=palette_size)} {distance} distance; ties keep their cosine order."
 
 
-def _color_ranking_lines(args: EvalSuiteArgs, palette_size: int) -> List[str]:
-    if "color" not in args.methods:
+def _color_ranking_lines(args: EvalSuiteArgs, palette_size: Optional[int]) -> List[str]:
+    if palette_size is None or "color" not in args.methods:
         return []
     return [_ranking_statement(filled(args.distance), palette_size)]
 
 
-def _code_bits(palette_size: int) -> str:
-    return _format_bits(math.log2(palette_size))
+def _code_bits(palette_size: Optional[int]) -> str:
+    return _format_bits(None if palette_size is None else math.log2(palette_size))
 
 
-def _owned_sentences(sentences: MethodSentences, methods: Set[str], facts: Dict[str, object]) -> str:
+def _owned_sentences(sentences: MethodSentences, methods: AbstractSet[str], facts: Dict[str, object]) -> str:
     return " ".join(sentence.format(**facts) for owners, sentence in sentences if owners & methods)
 
 
-def _method_definition_lines(args: EvalSuiteArgs, palette_size: int) -> List[str]:
+def _method_definition_lines(args: EvalSuiteArgs, palette_size: Optional[int]) -> List[str]:
     facts: Dict[str, object] = {"k": args.k_neighbors, "code_bits": _code_bits(palette_size)}
     paragraphs = [_owned_sentences(sentences, set(args.methods), facts) for sentences in _METHOD_DEFINITIONS]
     return [paragraph for paragraph in paragraphs if paragraph]
@@ -565,7 +587,7 @@ def _chance_definition_lines(args: EvalSuiteArgs, chance_reported: bool, retriev
     return [_CHANCE_ACCURACY_DEFINITION]
 
 
-def _bits_definition(methods: Sequence[str], palette_size: int) -> str:
+def _bits_definition(methods: Sequence[str], palette_size: Optional[int]) -> str:
     code_bits = _code_bits(palette_size)
     phrases = ", ".join(
         _BITS_PHRASES[method].format(code_bits=code_bits) for method in methods if method in _BITS_PHRASES
@@ -577,8 +599,10 @@ def _bits_definition(methods: Sequence[str], palette_size: int) -> str:
     return " ".join([definition, *_color_index_memory(methods, palette_size)])
 
 
-def _color_index_memory(methods: Sequence[str], palette_size: int) -> List[str]:
-    return [_COLOR_INDEX_MEMORY.format(bins=palette_size)] if "color" in methods else []
+def _color_index_memory(methods: Sequence[str], palette_size: Optional[int]) -> List[str]:
+    if palette_size is None or "color" not in methods:
+        return []
+    return [_COLOR_INDEX_MEMORY.format(bins=palette_size)]
 
 
 def _evidence_statement(methods: Sequence[str], chance_reported: bool) -> str:
@@ -590,7 +614,7 @@ def _evidence_statement(methods: Sequence[str], chance_reported: bool) -> str:
 
 
 def _definition_lines(
-    args: EvalSuiteArgs, palette_size: int, chance_reported: bool, retrieval_reported: bool
+    args: EvalSuiteArgs, palette_size: Optional[int], chance_reported: bool, retrieval_reported: bool
 ) -> List[str]:
     return [
         *_color_ranking_lines(args, palette_size),
@@ -605,7 +629,7 @@ def _report_lines(
     evaluated_cells: Sequence[EvaluatedCell],
     args: EvalSuiteArgs,
     chance_floors: Dict[str, ChanceFloor],
-    palette_size: int,
+    palette_size: Optional[int],
 ) -> List[str]:
     command = _reproduce_command(args)
     chance_reported = bool(chance_floors)
@@ -642,7 +666,7 @@ def _write_report(
     evaluated_cells: Sequence[EvaluatedCell],
     args: EvalSuiteArgs,
     chance_floors: Dict[str, ChanceFloor],
-    palette_size: int,
+    palette_size: Optional[int],
 ) -> None:
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -675,8 +699,8 @@ def _build_retrieval_factory_when_requested(
     args: EvalSuiteArgs,
     config: SynestheticConfig,
     embedding_adapter: SentenceEmbeddingAdapter,
-    color_mapper: ColorMapper,
-    codebook: ColorCodebook,
+    color_mapper: Optional[ColorMapper],
+    codebook: Optional[ColorCodebook],
 ) -> Optional[Callable[[EvaluationCell], RetrievalEvaluateUseCase]]:
     if args.task != "both":
         return None
@@ -690,8 +714,7 @@ def main(args: EvalSuiteArgs) -> None:
 
 def _evaluate_suite(args: EvalSuiteArgs, config: SynestheticConfig) -> None:
     embedding_adapter = SentenceEmbeddingAdapter()
-    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
-    codebook = load_codebook(args.codebook_name)
+    color_mapper, codebook = _load_colour_components(args, config)
     _log_startup(args, config)
     factory = _build_evaluate_use_case_factory(args, config, embedding_adapter, color_mapper, codebook)
     retrieval_factory = _build_retrieval_factory_when_requested(args, config, embedding_adapter, color_mapper, codebook)
@@ -699,7 +722,9 @@ def _evaluate_suite(args: EvalSuiteArgs, config: SynestheticConfig) -> None:
     evaluated_cells = suite.execute(_build_cells(args))
     chance_floors = _chance_floors(args, config)
     _print_table(evaluated_cells, chance_floors)
-    _write_report(args.output_path, evaluated_cells, args, chance_floors, codebook.num_bins)
+    _write_report(
+        args.output_path, evaluated_cells, args, chance_floors, None if codebook is None else codebook.num_bins
+    )
 
 
 if __name__ == "__main__":

@@ -70,6 +70,31 @@ class TestSentenceEmbeddingAdapter:
         )
         assert result.tolist() == [[1.0, 2.0], [3.0, 4.0]]
 
+    def test_should_encode_every_documents_sentences_in_one_batch_when_encoding_a_corpus(self) -> None:
+        adapter = SentenceEmbeddingAdapter()
+        mock_model = Mock()
+        mock_model.encode.return_value = np.array([[1.0], [2.0], [3.0]])
+        adapter._model = mock_model
+
+        adapter.encode_corpus_sentences(["First one. Second one!", "", "Third without a stop"], batch_size=8)
+
+        mock_model.encode.assert_called_once_with(
+            ["First one.", "Second one!", "Third without a stop"],
+            batch_size=8,
+            show_progress_bar=False,
+            convert_to_numpy=True,
+        )
+
+    def test_should_return_one_float32_row_per_sentence_when_encoding_a_corpus(self) -> None:
+        adapter = SentenceEmbeddingAdapter()
+        mock_model = Mock()
+        mock_model.encode.return_value = np.array([[1.0], [2.0], [3.0]])
+        adapter._model = mock_model
+
+        result = adapter.encode_corpus_sentences(["First one. Second one!", "Third."])
+
+        assert (result.dtype, result.tolist()) == (np.float32, [[1.0], [2.0], [3.0]])
+
     def test_should_split_at_terminal_punctuation_and_keep_the_remainder_when_splitting_into_sentences(
         self,
     ) -> None:

@@ -1,6 +1,6 @@
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence
 from unittest.mock import Mock, call, patch
 
 import pytest
@@ -293,6 +293,17 @@ class TestEvalSuiteHelpers:
             )
 
         assert classifier_class.call_args.kwargs["k"] == 7
+
+    @pytest.mark.parametrize("build", [_build_classifier, _build_retriever])
+    def test_should_refuse_a_color_cell_when_the_projector_and_codebook_were_not_loaded(
+        self, build: Callable[..., object]
+    ) -> None:
+        with pytest.raises(ValueError, match="needs the projector and the codebook"):
+            build(_method_cell("color"), EvalSuiteArgs(), SynestheticConfig(), Mock(), None, None)
+
+    def test_should_refuse_a_colour_control_when_the_codebook_was_not_loaded(self) -> None:
+        with pytest.raises(ValueError, match="needs the projector and the codebook"):
+            _build_classifier(_method_cell("document_code"), EvalSuiteArgs(), SynestheticConfig(), Mock(), Mock(), None)
 
     def test_should_raise_for_an_unknown_classifier_method(self) -> None:
         with pytest.raises(ValueError, match="Unknown method"):
@@ -868,19 +879,26 @@ class TestEvalSuiteChanceRows:
         assert floors["ag_news"] == ChanceFloor.from_labels([0, 1, 0, 1], [0, 1, 0, 1], [1])
 
 
+def _loaded_codebook() -> Mock:
+    return Mock(return_value=Mock(num_bins=4096))
+
+
 def _run_main(
     tmp_path: Path,
     evaluated: List[EvaluatedCell],
     task: str = "classification",
     config: Optional[SynestheticConfig] = None,
     load_color_mapper: Optional[Mock] = None,
+    methods: Sequence[str] = ("color",),
+    load_codebook: Optional[Mock] = None,
 ) -> Mock:
     output_path = tmp_path / "eval_results.md"
     args = EvalSuiteArgs(
         datasets=["ag_news"],
-        methods=["color"],
+        methods=list(methods),  # type: ignore[arg-type]
         task=task,  # type: ignore[arg-type]
         model_path="model.pth",
+        codebook_name="codebook_64",
         mapper_type="supervised",
         output_path=str(output_path),
     )
@@ -890,7 +908,7 @@ def _run_main(
         )
         stack.enter_context(patch(f"{SUITE_MODULE}.SentenceEmbeddingAdapter"))
         stack.enter_context(patch(f"{SUITE_MODULE}.load_color_mapper", load_color_mapper or Mock()))
-        stack.enter_context(patch(f"{SUITE_MODULE}.load_codebook")).return_value.num_bins = 4096
+        stack.enter_context(patch(f"{SUITE_MODULE}.load_codebook", load_codebook or _loaded_codebook()))
         stack.enter_context(patch(f"{SUITE_MODULE}._build_evaluate_use_case_factory"))
         stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()))
         suite_class = stack.enter_context(patch(f"{SUITE_MODULE}.EvaluationSuiteUseCase"))
@@ -915,6 +933,98 @@ class TestEvalSuiteMain:
             tyro.cli(EvalSuiteArgs, args=["--mapper-type", "plain"])
 
         assert exited.value.code == 2
+
+    @pytest.mark.parametrize(
+        "flags",
+        [
+            ["--datasets", "ag_news", "documents"],
+            ["--methods", "color", "colour"],
+            ["--distance", "exact"],
+        ],
+    )
+    def test_should_exit_with_a_usage_error_when_a_sweep_axis_names_an_unknown_value(self, flags: List[str]) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(EvalSuiteArgs, args=flags)
+
+        assert exited.value.code == 2
+
+    def test_should_read_every_listed_dataset_and_method_when_parsing_the_sweep_axes(self) -> None:
+        args = tyro.cli(EvalSuiteArgs, args=["--datasets", "newsgroups", "imdb", "--methods", "hnsw", "document_code"])
+
+        assert (args.datasets, args.methods) == (["newsgroups", "imdb"], ["hnsw", "document_code"])
+
+    def test_should_load_neither_the_projector_nor_the_codebook_when_only_tfidf_runs(self, tmp_path: Path) -> None:
+        load_color_mapper, load_codebook = Mock(), Mock()
+
+        _run_main(
+            tmp_path,
+            [_evaluated_method_cell("tfidf")],
+            methods=["tfidf"],
+            load_color_mapper=load_color_mapper,
+            load_codebook=load_codebook,
+        )
+
+        assert (load_color_mapper.mock_calls, load_codebook.mock_calls) == ([], [])
+
+    def test_should_write_the_tfidf_row_when_only_tfidf_runs(self, tmp_path: Path) -> None:
+        _run_main(tmp_path, [_evaluated_method_cell("tfidf")], methods=["tfidf"])
+
+        assert "| ag_news | tfidf | n/a | 4000 | 0.8200 | 0.8100 | n/a | 5.0 |" in (
+            (tmp_path / "eval_results.md").read_text().splitlines()
+        )
+
+    def test_should_define_only_the_tfidf_representation_when_only_tfidf_runs(self, tmp_path: Path) -> None:
+        _run_main(tmp_path, [_evaluated_method_cell("tfidf")], methods=["tfidf"])
+
+        assert (
+            "The bits/doc column is the size of the representation each method compares per training document, not "
+            "the memory of its evaluation index: none for tfidf (n/a)."
+        ) in (tmp_path / "eval_results.md").read_text().splitlines()
+
+    def test_should_load_neither_the_projector_nor_the_codebook_when_only_tfidf_and_hnsw_run(
+        self, tmp_path: Path
+    ) -> None:
+        load_color_mapper, load_codebook = Mock(), Mock()
+
+        _run_main(
+            tmp_path,
+            [_evaluated_method_cell("tfidf"), _evaluated_method_cell("hnsw")],
+            methods=["tfidf", "hnsw"],
+            load_color_mapper=load_color_mapper,
+            load_codebook=load_codebook,
+        )
+
+        assert (load_color_mapper.mock_calls, load_codebook.mock_calls) == ([], [])
+
+    @pytest.mark.parametrize("colour_method", ["color", "document_color", "document_code"])
+    def test_should_load_the_named_codebook_once_when_a_colour_method_runs_beside_tfidf(
+        self, tmp_path: Path, colour_method: str
+    ) -> None:
+        load_codebook = _loaded_codebook()
+
+        _run_main(
+            tmp_path,
+            [_evaluated_method_cell("tfidf"), _evaluated_method_cell(colour_method)],
+            methods=["tfidf", colour_method],
+            load_codebook=load_codebook,
+        )
+
+        load_codebook.assert_called_once_with("codebook_64")
+
+    @pytest.mark.parametrize("colour_method", ["color", "document_color", "document_code"])
+    def test_should_load_the_projector_once_when_a_colour_method_runs_beside_tfidf(
+        self, tmp_path: Path, colour_method: str
+    ) -> None:
+        load_color_mapper = Mock()
+
+        _run_main(
+            tmp_path,
+            [_evaluated_method_cell("tfidf"), _evaluated_method_cell(colour_method)],
+            methods=["tfidf", colour_method],
+            load_color_mapper=load_color_mapper,
+        )
+
+        load_color_mapper.assert_called_once_with("supervised", SynestheticConfig(), "model.pth")
 
     def test_should_exit_with_a_usage_error_when_the_retired_codebook_path_flag_is_given(self) -> None:
         with pytest.raises(SystemExit) as exited:

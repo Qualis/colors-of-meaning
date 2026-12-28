@@ -8,6 +8,15 @@ from colors_of_meaning.domain.repository.color_codebook_repository import (
 )
 
 
+CODEBOOK_FILE_SUFFIX = ".pkl"
+
+
+def codebook_file_path(base_path: Path, name: str) -> Path:
+    if not name.endswith(CODEBOOK_FILE_SUFFIX):
+        name = f"{name}{CODEBOOK_FILE_SUFFIX}"
+    return base_path / name
+
+
 class FileColorCodebookRepository(ColorCodebookRepository):
     def __init__(self, base_path: str = "artifacts/codebooks") -> None:
         self.base_path = Path(base_path)
@@ -35,6 +44,4 @@ class FileColorCodebookRepository(ColorCodebookRepository):
             file_path.unlink()
 
     def _get_file_path(self, name: str) -> Path:
-        if not name.endswith(".pkl"):
-            name = f"{name}.pkl"
-        return self.base_path / name
+        return codebook_file_path(self.base_path, name)
