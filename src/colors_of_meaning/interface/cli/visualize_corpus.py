@@ -2,7 +2,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Tuple
 
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import MapperType, SynestheticConfig
 from colors_of_meaning.shared.document_corpus import (
     extract_paragraphs as _extract_paragraphs,
     strip_gutenberg_boilerplate as _strip_gutenberg_boilerplate,
@@ -10,7 +11,7 @@ from colors_of_meaning.shared.document_corpus import (
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
-from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
@@ -31,8 +32,9 @@ from colors_of_meaning.interface.cli.entry_point import run_cli
 class VisualizeCorpusArgs:
     corpus_specs: str = "sample=data/sample_train.txt"
     config: str = "configs/base.yaml"
-    model_path: str = "artifacts/models/projector.pth"
-    codebook_name: str = "codebook_4096"
+    model_path: str = DEFAULT_MODEL_PATH
+    mapper_type: MapperType = "unconstrained"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     output_dir: str = "reports/figures"
     paragraphs_per_corpus: int = 60
     min_paragraph_chars: int = 200
@@ -54,17 +56,9 @@ def _load_corpus_paragraphs(path: str, min_chars: int, limit: int) -> List[str]:
     return paragraphs[start : start + limit]
 
 
-def _build_encoder(
-    config: SynestheticConfig, model_path: str, codebook_name: str
-) -> Tuple[EncodeDocumentUseCase, ColorCodebook]:
-    color_mapper = PyTorchColorMapper(
-        input_dim=config.projector.embedding_dim,
-        hidden_dim_1=config.projector.hidden_dim_1,
-        hidden_dim_2=config.projector.hidden_dim_2,
-        device=config.training.device,
-    )
-    color_mapper.load_weights(model_path)
-    codebook = load_codebook(codebook_name)
+def _build_encoder(args: VisualizeCorpusArgs, config: SynestheticConfig) -> Tuple[EncodeDocumentUseCase, ColorCodebook]:
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
+    codebook = load_codebook(args.codebook_name)
     return EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook)), codebook
 
 
@@ -86,7 +80,7 @@ def _encode_paragraphs(
 def _encode_corpora(
     args: VisualizeCorpusArgs, config: SynestheticConfig
 ) -> Tuple[List[ColoredDocument], List[int], List[str], ColorCodebook]:
-    use_case, codebook = _build_encoder(config, args.model_path, args.codebook_name)
+    use_case, codebook = _build_encoder(args, config)
     adapter = SentenceEmbeddingAdapter()
 
     documents: List[ColoredDocument] = []

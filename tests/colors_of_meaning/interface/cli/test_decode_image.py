@@ -73,7 +73,7 @@ class TestLoadCorpus:
         corpus_path = tmp_path / "corpus.pkl"
         corpus_path.write_bytes(pickle.dumps(corpus))  # nosemgrep
 
-        assert len(_load_corpus(str(corpus_path))) == 1
+        assert _load_corpus(str(corpus_path)) == corpus
 
 
 class TestPrintSummary:

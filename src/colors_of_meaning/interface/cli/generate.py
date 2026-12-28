@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, List, Literal, Set
+from typing import Annotated, List, Set
 
 from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case import (
     AnalyzeNarrativeArcUseCase,
@@ -16,20 +16,19 @@ from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter impor
 from colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapter import (
     AnthropicTextGeneratorAdapter,
 )
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, Effort, SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, Effort, MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
-
-_MAPPER_TYPES = {"structured": "structured", "plain": "unconstrained"}
 
 
 @dataclass
@@ -38,7 +37,7 @@ class GenerateArgs:
     summary_file: str = ""
     config: str = "configs/structured.yaml"
     model_path: str = "artifacts/models/structured_projector.pth"
-    codebook_name: str = "codebook_4096"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     num_beats: Annotated[FromConfig[int], ConfigPath("generation.num_beats")] = None
     words_per_beat: Annotated[FromConfig[int], ConfigPath("generation.words_per_beat")] = None
     tone: str = ""
@@ -46,7 +45,7 @@ class GenerateArgs:
     drift_threshold: Annotated[FromConfig[float], ConfigPath("generation.drift_threshold")] = None
     model: Annotated[FromConfig[str], ConfigPath("generation.model")] = None
     effort: Annotated[FromConfig[Effort], ConfigPath("generation.effort")] = None
-    mapper: Literal["structured", "plain"] = "structured"
+    mapper_type: MapperType = "structured"
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     output_dir: str = "reports/book"
     figure_path: str = "reports/figures/story_book.png"
@@ -70,9 +69,7 @@ def _build_specification(args: GenerateArgs) -> BookSpecification:
 
 
 def _build_mapper(args: GenerateArgs, config: SynestheticConfig) -> ColorMapper:
-    mapper = create_color_mapper(_MAPPER_TYPES[args.mapper], config)
-    mapper.load_weights(args.model_path)
-    return mapper
+    return load_color_mapper(args.mapper_type, config, args.model_path)
 
 
 def _build_narrative_arc_analyzer(args: GenerateArgs, config: SynestheticConfig) -> AnalyzeNarrativeArcUseCase:

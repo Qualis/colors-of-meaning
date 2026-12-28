@@ -4,6 +4,7 @@ from typing import Callable, Dict, List, Optional
 from unittest.mock import Mock, call, patch
 
 import pytest
+import tyro
 
 from colors_of_meaning.application.use_case.evaluation_suite_use_case import (
     EvaluatedCell,
@@ -516,7 +517,7 @@ class TestEvalSuiteReporting:
         assert command == (
             "tox -e eval_suite -- --datasets ag_news imdb --methods color tfidf --distance wasserstein "
             "--budgets 4000 600 --config configs/agnews_full.yaml --mapper-type unconstrained "
-            "--model-path artifacts/models/projector.pth --codebook-path codebook_4096 --k-neighbors 5"
+            "--model-path artifacts/models/projector.pth --codebook-name codebook_4096 --k-neighbors 5"
         )
 
     def test_should_report_no_distance_when_method_is_tfidf(self) -> None:
@@ -872,15 +873,23 @@ def _run_main(
     evaluated: List[EvaluatedCell],
     task: str = "classification",
     config: Optional[SynestheticConfig] = None,
+    load_color_mapper: Optional[Mock] = None,
 ) -> Mock:
     output_path = tmp_path / "eval_results.md"
-    args = EvalSuiteArgs(datasets=["ag_news"], methods=["color"], task=task, output_path=str(output_path))  # type: ignore[arg-type]
+    args = EvalSuiteArgs(
+        datasets=["ag_news"],
+        methods=["color"],
+        task=task,  # type: ignore[arg-type]
+        model_path="model.pth",
+        mapper_type="supervised",
+        output_path=str(output_path),
+    )
     with ExitStack() as stack:
         stack.enter_context(patch(f"{SUITE_MODULE}.SynestheticConfig")).from_yaml.return_value = (
             SynestheticConfig() if config is None else config
         )
         stack.enter_context(patch(f"{SUITE_MODULE}.SentenceEmbeddingAdapter"))
-        stack.enter_context(patch(f"{SUITE_MODULE}.create_color_mapper"))
+        stack.enter_context(patch(f"{SUITE_MODULE}.load_color_mapper", load_color_mapper or Mock()))
         stack.enter_context(patch(f"{SUITE_MODULE}.load_codebook")).return_value.num_bins = 4096
         stack.enter_context(patch(f"{SUITE_MODULE}._build_evaluate_use_case_factory"))
         stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()))
@@ -892,6 +901,27 @@ def _run_main(
 
 
 class TestEvalSuiteMain:
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path_when_main_runs(
+        self, tmp_path: Path
+    ) -> None:
+        load_color_mapper = Mock()
+
+        _run_main(tmp_path, [_evaluated_cell("ag_news")], load_color_mapper=load_color_mapper)
+
+        load_color_mapper.assert_called_once_with("supervised", SynestheticConfig(), "model.pth")
+
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(EvalSuiteArgs, args=["--mapper-type", "plain"])
+
+        assert exited.value.code == 2
+
+    def test_should_exit_with_a_usage_error_when_the_retired_codebook_path_flag_is_given(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(EvalSuiteArgs, args=["--codebook-path", "codebook_4096"])
+
+        assert exited.value.code == 2
+
     def test_should_write_report_when_cells_are_evaluated(self, tmp_path: Path) -> None:
         _run_main(tmp_path, [_evaluated_cell("ag_news")])
 

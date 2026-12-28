@@ -1,23 +1,20 @@
-import pickle  # nosec B403
 from dataclasses import dataclass
-from typing import List
 
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_CORPUS_PATH
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
-from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.application.use_case.compare_documents_use_case import (
     CompareDocumentsUseCase,
 )
-from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.codebook_loading import load_codebook, load_encoded_documents
 from colors_of_meaning.interface.cli.entry_point import run_cli
-
-DEFAULT_CODEBOOK_NAME = "codebook_4096"
 
 
 @dataclass
 class CompareArgs:
     config: str = "configs/base.yaml"
-    encoded_documents: str = "artifacts/encoded/test_documents.pkl"
+    encoded_documents: str = DEFAULT_CORPUS_PATH
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     k: int = 5
     query_index: int = 0
 
@@ -26,14 +23,13 @@ def main(args: CompareArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
 
     print(f"Loading encoded documents from {args.encoded_documents}...")
-    with open(args.encoded_documents, "rb") as f:
-        documents: List[ColoredDocument] = pickle.load(f)  # nosec B301  # nosemgrep
+    documents = load_encoded_documents(args.encoded_documents)
 
     if args.query_index >= len(documents):
         raise ValueError(f"Query index {args.query_index} out of range")
 
     distance_calculator = create_distance_calculator(
-        config.distance.metric, load_codebook(DEFAULT_CODEBOOK_NAME), config.distance
+        config.distance.metric, load_codebook(args.codebook_name), config.distance
     )
     use_case = CompareDocumentsUseCase(distance_calculator)
 

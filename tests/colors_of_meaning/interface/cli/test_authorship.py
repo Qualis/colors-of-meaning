@@ -4,6 +4,7 @@ from typing import List, Optional, Tuple
 from unittest.mock import Mock
 
 import pytest
+import tyro
 
 from colors_of_meaning.application.use_case.evaluate_use_case import EvaluateUseCase
 from colors_of_meaning.domain.model.authorship_report import (
@@ -213,12 +214,18 @@ class TestDocumentCorpusOptions:
 
 
 class TestBuildColorMapper:
-    def test_should_load_the_trained_weights_into_the_mapper(self, mocker) -> None:
-        create = mocker.patch(f"{MODULE}.create_color_mapper")
+    def test_should_load_the_projector_of_the_requested_type_from_the_model_path(self, mocker) -> None:
+        load_color_mapper = mocker.patch(f"{MODULE}.load_color_mapper")
 
-        _build_color_mapper(AuthorshipArgs(model_path="model.pth"), DOCUMENTS_CONFIG)
+        _build_color_mapper(AuthorshipArgs(model_path="model.pth", mapper_type="structured"), DOCUMENTS_CONFIG)
 
-        create.return_value.load_weights.assert_called_once_with("model.pth")
+        load_color_mapper.assert_called_once_with("structured", DOCUMENTS_CONFIG, "model.pth")
+
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(AuthorshipArgs, args=["--mapper-type", "plain"])
+
+        assert exited.value.code == 2
 
 
 class TestBuildClassifier:

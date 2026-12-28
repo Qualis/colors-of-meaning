@@ -146,6 +146,7 @@ also_copy = [
     "bin/",
     "configs/",
     "create-latest.sh",
+    "data/",
     "docs/",
     "infrastructure/",
     "reports/",

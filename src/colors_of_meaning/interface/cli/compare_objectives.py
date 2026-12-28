@@ -63,6 +63,7 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
 )
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
 from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
@@ -112,7 +113,7 @@ class CompareObjectivesArgs:
     downstream_seeds: List[int] = field(default_factory=lambda: list(DEFAULT_DOWNSTREAM_SEEDS))
     budget: int = 4000
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
-    codebook_path: str = "codebook_4096"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     k_neighbors: int = 5
     k_values: List[int] = field(default_factory=lambda: [1, 5, 10])
     train_samples: Annotated[SampleCap, ConfigPath("dataset.max_samples")] = None
@@ -121,7 +122,7 @@ class CompareObjectivesArgs:
     adoption_threshold_sigma: float = 2.0
     max_accuracy_drop: float = 0.01
     model_dir: str = "artifacts/objectives"
-    committed_model_path: str = "artifacts/models/projector.pth"
+    committed_model_path: str = DEFAULT_MODEL_PATH
     output_path: str = "reports/structure_objective.md"
     figure_path: str = "reports/figures/structure_objective.png"
 
@@ -446,7 +447,7 @@ def _reproduce_command(args: CompareObjectivesArgs) -> str:
         f"--k-values {' '.join(str(depth) for depth in args.k_values)} "
         f"--adoption-threshold-sigma {args.adoption_threshold_sigma} "
         f"--max-accuracy-drop {args.max_accuracy_drop} --config {args.config} "
-        f"--codebook-path {args.codebook_path} --committed-model-path {args.committed_model_path} "
+        f"--codebook-name {args.codebook_name} --committed-model-path {args.committed_model_path} "
         f"--selection-samples {args.selection_samples} --structure-samples {args.structure_samples} "
         f"--output-path {args.output_path} --figure-path {args.figure_path}"
     )
@@ -646,7 +647,7 @@ def _compare_objectives(args: CompareObjectivesArgs, config: SynestheticConfig) 
     _log_startup(args, correlation_id)
     dataset_repository = create_dataset_repository(config.dataset.name)
     embedding_adapter = SentenceEmbeddingAdapter()
-    codebook = load_codebook(args.codebook_path)
+    codebook = load_codebook(args.codebook_name)
     train_embeddings = _encode_split(
         dataset_repository,
         embedding_adapter,

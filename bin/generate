@@ -401,7 +401,7 @@ stage_eval_suite() {
     --distance wasserstein \
     --budgets 4000 4000 4000 \
     --config configs/agnews_full.yaml \
-    --mapper-type unconstrained \
+    --mapper-type supervised \
     --task both \
     --k-values 1 5 10
 }
@@ -437,6 +437,7 @@ stage_rate_distortion() {
     --seeds 42 43 44 \
     --max-samples 1000 \
     --config configs/base.yaml \
+    --mapper-type supervised \
     --output-path reports/rate_distortion.md \
     --figure-path reports/figures/rate_distortion.png
 }
@@ -453,7 +454,7 @@ stage_structure_objective() {
     --budget 4000 \
     --distance wasserstein \
     --config configs/agnews_run.yaml \
-    --codebook-path "${AGNEWS_CODEBOOK}" \
+    --codebook-name "${AGNEWS_CODEBOOK}" \
     --committed-model-path "${AGNEWS_MODEL}" \
     --selection-samples 256 \
     --structure-samples 256 \
@@ -467,7 +468,7 @@ stage_compass() {
     --config configs/structured.yaml \
     --model-path "${STRUCTURED_MODEL}" \
     --codebook-name "${AGNEWS_CODEBOOK}" \
-    --mapper structured \
+    --mapper-type structured \
     --distance wasserstein
 }
 
@@ -477,7 +478,7 @@ stage_grounding() {
     --config configs/base.yaml \
     --model-path "${AGNEWS_MODEL}" \
     --codebook-name "${AGNEWS_CODEBOOK}" \
-    --mapper plain \
+    --mapper-type supervised \
     --distance wasserstein \
     --threshold 25.0
 }

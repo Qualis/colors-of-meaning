@@ -5,6 +5,7 @@ from typing import Optional
 from unittest.mock import ANY, Mock, create_autospec, patch
 import numpy as np
 import pytest
+import tyro
 
 from colors_of_meaning.interface.cli.train import (
     main,
@@ -14,7 +15,6 @@ from colors_of_meaning.interface.cli.train import (
     _create_color_mapper,
     _create_codebook_factory,
     _load_supervised_data,
-    _load_texts_from_file,
     _load_training_data,
     _load_documents_data,
     _build_document_corpus,
@@ -43,6 +43,7 @@ from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 TRAIN = "colors_of_meaning.interface.cli.train"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 EMBEDDED_TEXTS = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
 
 
@@ -350,14 +351,15 @@ class TestLoadSupervisedData:
         assert mock_adapter.get_samples.call_args[1]["seed"] == 7
 
 
-class TestLoadTextsFromFile:
-    def test_should_load_texts_from_file(self, tmp_path: Path) -> None:
-        file_path = tmp_path / "texts.txt"
-        file_path.write_text("hello\nworld\n\nfoo\n")
+class TestTrainArgsDefaults:
+    def test_should_default_to_a_committed_sample_file_when_no_dataset_path_is_given(self) -> None:
+        assert (REPOSITORY_ROOT / TrainArgs().dataset_path).is_file()
 
-        texts = _load_texts_from_file(str(file_path))
+    def test_should_exit_with_a_usage_error_when_the_mapper_type_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(TrainArgs, args=["--mapper-type", "plain"])
 
-        assert texts == ["hello", "world", "foo"]
+        assert exited.value.code == 2
 
 
 class TestConfigureSupervisedMapper:

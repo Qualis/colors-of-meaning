@@ -1,11 +1,12 @@
 from dataclasses import dataclass
-from typing import Annotated, List, Literal
+from typing import Annotated, List, Literal, Tuple
 
-from colors_of_meaning.shared.synesthetic_config import DatasetName, SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import DatasetName, MapperType, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
-from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository import (
     FileColorCodebookRepository,
 )
@@ -36,6 +37,7 @@ from colors_of_meaning.application.use_case.visualize_codebook_use_case import (
 from colors_of_meaning.application.use_case.visualize_documents_use_case import (
     VisualizeDocumentsUseCase,
 )
+from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
@@ -51,8 +53,9 @@ class VisualizeArgs:
     config: str = "configs/base.yaml"
     dataset: Annotated[FromConfig[DatasetName], ConfigPath("dataset.name")] = None
     method: Literal["color", "tfidf", "hnsw"] = "color"
-    model_path: str = "artifacts/models/projector.pth"
-    codebook_name: str = "codebook_4096"
+    model_path: str = DEFAULT_MODEL_PATH
+    mapper_type: MapperType = "unconstrained"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     k_neighbors: int = 5
     output_dir: str = "reports/figures"
     max_samples: int = 500
@@ -63,24 +66,21 @@ def _setup_dataset(dataset_name: DatasetName) -> DatasetRepository:
     return create_dataset_repository(dataset_name)
 
 
+def _build_encode_use_case(
+    args: VisualizeArgs, config: SynestheticConfig
+) -> Tuple[EncodeDocumentUseCase, ColorCodebook]:
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
+    codebook = load_codebook(args.codebook_name)
+    return EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook)), codebook
+
+
 def _encode_samples(
     samples: List[EvaluationSample],
+    args: VisualizeArgs,
     config: SynestheticConfig,
-    model_path: str,
-    codebook_name: str,
 ) -> List[ColoredDocument]:
     embedding_adapter = SentenceEmbeddingAdapter()
-    color_mapper = PyTorchColorMapper(
-        input_dim=config.projector.embedding_dim,
-        hidden_dim_1=config.projector.hidden_dim_1,
-        hidden_dim_2=config.projector.hidden_dim_2,
-        dropout_rate=config.projector.dropout_rate,
-        device=config.training.device,
-    )
-    color_mapper.load_weights(model_path)
-    codebook = load_codebook(codebook_name)
-    quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
-    encode_use_case = EncodeDocumentUseCase(quantized_mapper)
+    encode_use_case, _ = _build_encode_use_case(args, config)
 
     documents: List[ColoredDocument] = []
     for i, sample in enumerate(samples):
@@ -108,7 +108,7 @@ def _run_histograms_visualization(args: VisualizeArgs, config: SynestheticConfig
     label_names = dataset_repo.get_label_names()
 
     print(f"Encoding {len(samples)} documents...")
-    documents = _encode_samples(samples, config, args.model_path, args.codebook_name)
+    documents = _encode_samples(samples, args, config)
     labels = [s.label for s in samples]
 
     renderer = MatplotlibFigureRenderer()
@@ -125,7 +125,7 @@ def _run_projection_visualization(args: VisualizeArgs, config: SynestheticConfig
     label_names = dataset_repo.get_label_names()
 
     print(f"Encoding {len(samples)} documents...")
-    documents = _encode_samples(samples, config, args.model_path, args.codebook_name)
+    documents = _encode_samples(samples, args, config)
     labels = [s.label for s in samples]
 
     renderer = MatplotlibFigureRenderer()
@@ -160,20 +160,11 @@ def _run_confusion_matrix_visualization(args: VisualizeArgs, config: Synesthetic
 
 def _create_classifier(args: VisualizeArgs, config: SynestheticConfig) -> Classifier:
     if args.method == "color":
-        embedding_adapter = SentenceEmbeddingAdapter()
-        color_mapper = PyTorchColorMapper(
-            input_dim=config.projector.embedding_dim,
-            hidden_dim_1=config.projector.hidden_dim_1,
-            hidden_dim_2=config.projector.hidden_dim_2,
-            dropout_rate=config.projector.dropout_rate,
-            device=config.training.device,
-        )
-        color_mapper.load_weights(args.model_path)
-        codebook = load_codebook(args.codebook_name)
-        quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
-        encode_use_case = EncodeDocumentUseCase(quantized_mapper)
+        encode_use_case, codebook = _build_encode_use_case(args, config)
         distance_calculator = create_distance_calculator(config.distance.metric, codebook, config.distance)
-        return ColorHistogramClassifier(embedding_adapter, encode_use_case, distance_calculator, k=args.k_neighbors)
+        return ColorHistogramClassifier(
+            SentenceEmbeddingAdapter(), encode_use_case, distance_calculator, k=args.k_neighbors
+        )
     elif args.method == "tfidf":
         return TFIDFClassifier()
     elif args.method == "hnsw":

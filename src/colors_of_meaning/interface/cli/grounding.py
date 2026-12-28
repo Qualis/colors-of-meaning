@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, List, Literal
+from typing import Annotated, List
 
 import yaml  # type: ignore
 
@@ -17,17 +17,16 @@ from colors_of_meaning.domain.service.color_mapper import ColorMapper, Quantized
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
-
-_MAPPER_TYPES = {"structured": "structured", "plain": "unconstrained"}
 
 
 @dataclass(frozen=True)
@@ -60,9 +59,9 @@ class GroundingPipeline:
 class GroundingArgs:
     sample: Annotated[FromConfig[str], ConfigPath("grounding.sample_path")] = None
     config: str = "configs/base.yaml"
-    model_path: str = "artifacts/models/projector.pth"
-    codebook_name: str = "codebook_4096"
-    mapper: Literal["structured", "plain"] = "plain"
+    model_path: str = DEFAULT_MODEL_PATH
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
+    mapper_type: MapperType = "unconstrained"
     threshold: Annotated[FromConfig[float], ConfigPath("grounding.threshold")] = None
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     output_path: Annotated[FromConfig[str], ConfigPath("grounding.report_path")] = None
@@ -75,9 +74,7 @@ def _load_sample(sample_path: str) -> RagSample:
 
 
 def _build_mapper(args: GroundingArgs, config: SynestheticConfig) -> ColorMapper:
-    mapper = create_color_mapper(_MAPPER_TYPES[args.mapper], config)
-    mapper.load_weights(args.model_path)
-    return mapper
+    return load_color_mapper(args.mapper_type, config, args.model_path)
 
 
 def _build_pipeline(args: GroundingArgs, config: SynestheticConfig) -> GroundingPipeline:
@@ -125,7 +122,7 @@ def _reproduce_command(args: GroundingArgs) -> str:
     return (
         f"tox -e grounding -- --sample {args.sample} --config {args.config} "
         f"--model-path {args.model_path} --codebook-name {args.codebook_name} "
-        f"--mapper {args.mapper} --distance {args.distance} --threshold {args.threshold}"
+        f"--mapper-type {args.mapper_type} --distance {args.distance} --threshold {args.threshold}"
     )
 
 

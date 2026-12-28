@@ -1,11 +1,12 @@
 from dataclasses import dataclass, field
 from typing import Annotated, List, Literal
 
-from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, MapperType, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.dataset.dataset_registry import (
     DATASET_DISPLAY_NAMES,
@@ -58,11 +59,11 @@ class EvalArgs:
     method: Literal["color", "tfidf", "hnsw"] = "color"
     task: Literal["classification", "retrieval"] = "classification"
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
-    model_path: str = "artifacts/models/projector.pth"
-    codebook_path: str = "codebook_4096"
+    model_path: str = DEFAULT_MODEL_PATH
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     k_neighbors: int = 5
     k_values: List[int] = field(default_factory=lambda: [1, 5, 10])
-    mapper_type: str = "unconstrained"
+    mapper_type: MapperType = "unconstrained"
     max_samples: Annotated[SampleCap, ConfigPath("dataset.max_samples")] = None
     source: Literal["dataset", "documents"] = "dataset"
     documents_dir: str = "./documents"
@@ -102,9 +103,8 @@ def _build_color_components(args: EvalArgs, config: SynestheticConfig) -> tuple:
     from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
 
     embedding_adapter = SentenceEmbeddingAdapter()
-    color_mapper = create_color_mapper(args.mapper_type, config)
-    color_mapper.load_weights(args.model_path)
-    codebook = load_codebook(args.codebook_path)
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
+    codebook = load_codebook(args.codebook_name)
     quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
     encode_use_case = EncodeDocumentUseCase(quantized_mapper)
     distance_calculator = create_distance_calculator(config.distance.metric, codebook, config.distance)

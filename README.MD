@@ -178,7 +178,7 @@ only the first sweep, Jensen-Shannon at seed 42, so its accuracy line peaks at 9
 means quoted here are in the report's rate-accuracy diagnosis table.
 
 ```bash
-tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq --with-accuracy --distance jensen_shannon wasserstein --seeds 42 43 44 --max-samples 1000 --config configs/base.yaml
+tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq --with-accuracy --distance jensen_shannon wasserstein --seeds 42 43 44 --max-samples 1000 --config configs/base.yaml --mapper-type supervised
 ```
 
 ### Interpretable axes
@@ -398,7 +398,7 @@ evidence.
 ![Narrative color compass](reports/figures/story_compass.png)
 
 ```bash
-tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --mapper structured --distance wasserstein --drift-threshold 48.2
+tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --mapper-type structured --distance wasserstein --drift-threshold 48.2
 ```
 
 **Audit RAG grounding.** Encode an answer and its retrieved passages as color histograms and
@@ -407,7 +407,7 @@ committed sample, a grounded answer scores 13.35 and an off-context answer about
 scores 85.62, against a threshold of 25.
 
 ```bash
-tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml --mapper plain --distance wasserstein --threshold 25
+tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.yaml --mapper-type supervised --distance wasserstein --threshold 25
 ```
 
 **Write a book and audit it.** The projector is a lossy encoder that never runs in reverse, so it
@@ -457,7 +457,7 @@ epoch. The held-out figure quoted above, −0.3811, comes from
 The multi-dataset table at the top of this file comes from one command:
 
 ```bash
-tox -e eval_suite -- --datasets ag_news imdb newsgroups --methods color document_color document_code tfidf hnsw --budgets 4000 4000 4000 --config configs/agnews_full.yaml --mapper-type unconstrained --task both
+tox -e eval_suite -- --datasets ag_news imdb newsgroups --methods color document_color document_code tfidf hnsw --budgets 4000 4000 4000 --config configs/agnews_full.yaml --mapper-type supervised --task both
 ```
 
 Trained artifacts land under `artifacts/` and are git-ignored: `models/projector.pth`,

@@ -2,12 +2,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME, DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import MapperType, SynestheticConfig
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.application.use_case.compression_comparison_use_case import (
     CompressionComparisonUseCase,
 )
-from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.gzip_compression_baseline import (
     GzipCompressionBaseline,
 )
@@ -25,28 +26,18 @@ DELTA_E_METHOD = "color_vq"
 
 @dataclass
 class CompressArgs:
+    embeddings_path: str
     config: str = "configs/base.yaml"
-    embeddings_path: str = "artifacts/encoded/test_embeddings.npy"
-    model_path: str = "artifacts/models/projector.pth"
-    codebook_name: str = "codebook_4096"
+    model_path: str = DEFAULT_MODEL_PATH
+    mapper_type: MapperType = "unconstrained"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     compare_baselines: bool = False
-
-
-def _setup_color_mapper(config: SynestheticConfig, model_path: str) -> PyTorchColorMapper:
-    color_mapper = PyTorchColorMapper(
-        input_dim=config.projector.embedding_dim,
-        hidden_dim_1=config.projector.hidden_dim_1,
-        hidden_dim_2=config.projector.hidden_dim_2,
-        device=config.training.device,
-    )
-    color_mapper.load_weights(model_path)
-    return color_mapper
 
 
 def _build_color_vq_baseline(
     config: SynestheticConfig, args: CompressArgs, codebook: ColorCodebook
 ) -> ColorVqCompressionBaseline:
-    color_mapper = _setup_color_mapper(config, args.model_path)
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
     return ColorVqCompressionBaseline(codebook=codebook, color_mapper=color_mapper)
 
 

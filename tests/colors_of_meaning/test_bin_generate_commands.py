@@ -24,9 +24,11 @@ from colors_of_meaning.interface.cli.rate_distortion import RateDistortionArgs
 from colors_of_meaning.interface.cli.train import TrainArgs
 from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumentsArgs
 from colors_of_meaning.interface.cli.visualize_lossless import VisualizeLosslessArgs
+from colors_of_meaning.shared.configuration import DEFAULT_MODEL_PATH
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+AGNEWS_MODEL_PATH = DEFAULT_MODEL_PATH
 GENERATE_SCRIPT_PATH = REPOSITORY_ROOT / "bin" / "generate"
 TRACE_VARIABLE = "GENERATE_TRACE_FILE"
 TRACE_PATH_FROM_SCRATCH = Path("caller-trace") / "calls"
@@ -68,6 +70,9 @@ ONLY_EVAL_SUITE_ENVIRONMENTS = ["eval_suite"]
 COMPASS_RESOLUTIONS = [(48.2, 200, "reports/story_compass.md", "reports/figures/story_compass.png")]
 GROUNDING_RESOLUTIONS = [("samples/rag_grounding.yaml", 25.0, "reports/grounding_audit.md")]
 BOOK_RESOLUTIONS = [("claude-opus-4-8", "high", 6, 500, 2, 25.0)]
+AGNEWS_PROJECTOR_TYPE = "supervised"
+AGNEWS_PROJECTOR_READERS = ("eval_suite", "rate_distortion", "grounding")
+AGNEWS_PROJECTOR_READER_TYPES = [AGNEWS_PROJECTOR_TYPE] * len(AGNEWS_PROJECTOR_READERS)
 
 ARGS_BY_TOX_ENVIRONMENT: Mapping[str, Type[Any]] = {
     "train": TrainArgs,
@@ -129,6 +134,15 @@ def _resolved_calls(dry_run: DryRun, tox_environment: str) -> List[ResolvedRun[A
 
 def _resolved_rate_distortion_calls(dry_run: DryRun) -> List[ResolvedRun[RateDistortionArgs]]:
     return _resolved_calls(dry_run, "rate_distortion")
+
+
+def _agnews_projector_reader_types(dry_run: DryRun) -> List[str]:
+    return [_resolved_calls(dry_run, environment)[0].args.mapper_type for environment in AGNEWS_PROJECTOR_READERS]
+
+
+def _agnews_projector_training_type(dry_run: DryRun) -> str:
+    trainings = [tyro.cli(TrainArgs, args=flags) for environment, flags in dry_run.tox_calls if environment == "train"]
+    return next(training.mapper_type for training in trainings if training.output_model == AGNEWS_MODEL_PATH)
 
 
 def _rate_distortion_resolution(run: ResolvedRun[RateDistortionArgs]) -> Tuple[object, ...]:
@@ -257,6 +271,16 @@ def caller_relative_trace_dry_run(tmp_path_factory: pytest.TempPathFactory, docu
 
 
 class TestBinGenerateCommands:
+    def test_should_train_the_agnews_projector_as_the_supervised_type_when_every_stage_retrains(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        assert _agnews_projector_training_type(every_stage_dry_run) == AGNEWS_PROJECTOR_TYPE
+
+    def test_should_load_the_agnews_projector_as_its_trained_type_when_a_report_stage_reads_it(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        assert _agnews_projector_reader_types(every_stage_dry_run) == AGNEWS_PROJECTOR_READER_TYPES
+
     def test_should_record_one_call_per_retrained_projector_report_stage_lossless_step_and_book_when_every_stage_runs(
         self, every_stage_dry_run: DryRun
     ) -> None:

@@ -38,7 +38,7 @@ from colors_of_meaning.infrastructure.evaluation.color_histogram_classifier impo
 from colors_of_meaning.infrastructure.evaluation.sklearn_metrics_calculator import (
     SklearnMetricsCalculator,
 )
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.color_vq_compression_baseline import (
     ColorVqCompressionBaseline,
 )
@@ -52,7 +52,8 @@ from colors_of_meaning.infrastructure.ml.pq_compression_baseline import (
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
-from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_MODEL_PATH
+from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import (
@@ -112,8 +113,8 @@ class RateDistortionArgs:
     test_fraction: float = 0.2
     budgets: List[int] = field(default_factory=lambda: list(DEFAULT_BUDGETS))
     methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
-    model_path: str = "artifacts/models/projector.pth"
-    mapper_type: str = "unconstrained"
+    model_path: str = DEFAULT_MODEL_PATH
+    mapper_type: MapperType = "unconstrained"
     distance: Annotated[FromConfig[List[DistanceMetric]], ConfigPath("distance.metric", fill_only=True)] = None
     seeds: Annotated[FromConfig[List[int]], ConfigPath("training.seed", fill_only=True)] = None
     k_neighbors: int = 5
@@ -583,8 +584,7 @@ def _log_startup(args: RateDistortionArgs, config: SynestheticConfig, correlatio
 def _build_sweep_inputs(args: RateDistortionArgs, config: SynestheticConfig, correlation_id: str) -> SweepInputs:
     dataset_repository = _build_dataset_repository(args, config)
     embedding_adapter = SentenceEmbeddingAdapter()
-    color_mapper = create_color_mapper(args.mapper_type, config)
-    color_mapper.load_weights(args.model_path)
+    color_mapper = load_color_mapper(args.mapper_type, config, args.model_path)
     _log_startup(args, config, correlation_id)
     return SweepInputs(
         args=args,

@@ -6,7 +6,7 @@ import pytest
 from unittest.mock import Mock
 
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper, load_color_mapper
 from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
 from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import (
     StructuredPyTorchColorMapper,
@@ -18,6 +18,11 @@ from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 from tests.colors_of_meaning.conftest import TrainingBatchSizes
 
 MAPPER_TYPES = ["unconstrained", "structured", "supervised"]
+MAPPER_CLASSES = {
+    "unconstrained": PyTorchColorMapper,
+    "structured": StructuredPyTorchColorMapper,
+    "supervised": SupervisedPyTorchColorMapper,
+}
 
 
 def _small_projector_config(batch_size: int) -> SynestheticConfig:
@@ -40,6 +45,12 @@ def _trainable_mapper(mapper_type: str, config: SynestheticConfig, rows: int) ->
 
 def _training_embeddings(rows: int) -> np.ndarray:
     return np.random.default_rng(0).standard_normal((rows, 6)).astype(np.float32)
+
+
+def _saved_checkpoint(mapper_type: str, path: Path) -> ColorMapper:
+    saved_mapper = create_color_mapper(mapper_type, _small_projector_config(32).with_overrides({"training.seed": 7}))
+    saved_mapper.save_weights(str(path))
+    return saved_mapper
 
 
 def _batch_sizes_when_trained(
@@ -130,3 +141,36 @@ class TestConfiguredTrainingBatch:
         self, mapper_type: str, training_batch_sizes: TrainingBatchSizes
     ) -> None:
         assert _batch_sizes_when_trained(mapper_type, 64, 40, training_batch_sizes) == [40]
+
+
+@pytest.mark.usefixtures("isolated_torch_rng")
+class TestLoadColorMapper:
+    @pytest.mark.parametrize("mapper_type", MAPPER_TYPES)
+    def test_should_reproduce_the_saved_projectors_colours_when_loading_its_checkpoint_as_its_type(
+        self, mapper_type: str, tmp_path: Path
+    ) -> None:
+        checkpoint_path = tmp_path / f"{mapper_type}.pth"
+        saved_mapper = _saved_checkpoint(mapper_type, checkpoint_path)
+
+        loaded_mapper = load_color_mapper(mapper_type, _small_projector_config(32), str(checkpoint_path))
+
+        embeddings = _training_embeddings(5)
+        assert loaded_mapper.embed_batch_to_lab(embeddings) == saved_mapper.embed_batch_to_lab(embeddings)
+
+    @pytest.mark.parametrize("mapper_type", MAPPER_TYPES)
+    def test_should_build_the_mapper_class_of_the_requested_type_when_loading_a_checkpoint(
+        self, mapper_type: str, tmp_path: Path
+    ) -> None:
+        checkpoint_path = tmp_path / f"{mapper_type}.pth"
+        _saved_checkpoint(mapper_type, checkpoint_path)
+
+        loaded_mapper = load_color_mapper(mapper_type, _small_projector_config(32), str(checkpoint_path))
+
+        assert type(loaded_mapper) is MAPPER_CLASSES[mapper_type]
+
+    def test_should_refuse_a_structured_checkpoint_when_loading_it_as_unconstrained(self, tmp_path: Path) -> None:
+        checkpoint_path = tmp_path / "structured.pth"
+        _saved_checkpoint("structured", checkpoint_path)
+
+        with pytest.raises(RuntimeError):
+            load_color_mapper("unconstrained", _small_projector_config(32), str(checkpoint_path))

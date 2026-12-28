@@ -1,4 +1,3 @@
-import pickle  # nosec B403
 from dataclasses import dataclass
 from typing import List
 
@@ -16,8 +15,9 @@ from colors_of_meaning.application.use_case.decode_image_to_document_use_case im
     DecodeImageToDocumentUseCase,
     DocumentMatch,
 )
-from colors_of_meaning.interface.cli.codebook_loading import load_codebook
+from colors_of_meaning.interface.cli.codebook_loading import load_codebook, load_encoded_documents
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 
@@ -25,7 +25,7 @@ from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 class DecodeImageArgs:
     config: str = "configs/base.yaml"
     image_path: str = "reports/figures/document_a4.png"
-    codebook_name: str = "codebook_4096"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     encoded_documents: str = ""
     k: int = 5
 
@@ -33,9 +33,7 @@ class DecodeImageArgs:
 def _load_corpus(encoded_documents: str) -> List[ColoredDocument]:
     if not encoded_documents:
         return []
-    with open(encoded_documents, "rb") as f:
-        corpus: List[ColoredDocument] = pickle.load(f)  # nosec B301  # nosemgrep
-    return corpus
+    return load_encoded_documents(encoded_documents)
 
 
 def _print_summary(document: ColoredDocument, neighbors: List[DocumentMatch]) -> None:

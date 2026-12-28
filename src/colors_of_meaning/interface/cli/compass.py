@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, List, Literal
+from typing import Annotated, List
 
 from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case import (
     AnalyzeNarrativeArcUseCase,
@@ -11,21 +11,20 @@ from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
-from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
+from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.outline_parser import parse_outline
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.configuration import DEFAULT_CODEBOOK_NAME
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, MapperType, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
-
-_MAPPER_TYPES = {"structured": "structured", "plain": "unconstrained"}
 
 
 @dataclass
@@ -33,10 +32,10 @@ class CompassArgs:
     outline: str = "outlines/sample_story.md"
     config: str = "configs/structured.yaml"
     model_path: str = "artifacts/models/structured_projector.pth"
-    codebook_name: str = "codebook_4096"
+    codebook_name: str = DEFAULT_CODEBOOK_NAME
     min_beat_chars: Annotated[FromConfig[int], ConfigPath("compass.min_beat_chars")] = None
     drift_threshold: Annotated[FromConfig[float], ConfigPath("compass.drift_threshold")] = None
-    mapper: Literal["structured", "plain"] = "structured"
+    mapper_type: MapperType = "structured"
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     output_path: Annotated[FromConfig[str], ConfigPath("compass.report_path")] = None
     figure_path: Annotated[FromConfig[str], ConfigPath("compass.figure_path")] = None
@@ -48,9 +47,7 @@ def _read_outline(outline_path: str, min_beat_chars: int) -> List[NarrativeBeat]
 
 
 def _build_mapper(args: CompassArgs, config: SynestheticConfig) -> ColorMapper:
-    mapper = create_color_mapper(_MAPPER_TYPES[args.mapper], config)
-    mapper.load_weights(args.model_path)
-    return mapper
+    return load_color_mapper(args.mapper_type, config, args.model_path)
 
 
 def _build_use_case(args: CompassArgs, config: SynestheticConfig) -> AnalyzeNarrativeArcUseCase:
@@ -99,7 +96,7 @@ def _reproduce_command(args: CompassArgs) -> str:
     return (
         f"tox -e compass -- --outline {args.outline} --config {args.config} "
         f"--model-path {args.model_path} --codebook-name {args.codebook_name} "
-        f"--mapper {args.mapper} --distance {args.distance} --min-beat-chars {args.min_beat_chars} "
+        f"--mapper-type {args.mapper_type} --distance {args.distance} --min-beat-chars {args.min_beat_chars} "
         f"--drift-threshold {args.drift_threshold}"
     )
 
@@ -159,7 +156,7 @@ def _log_startup(args: CompassArgs, config: SynestheticConfig, correlation_id: s
             "correlation_id": correlation_id,
             "outline": args.outline,
             "beats": beat_count,
-            "mapper": args.mapper,
+            "mapper_type": args.mapper_type,
             "distance": args.distance,
             "drift_threshold": args.drift_threshold,
             "seed": config.training.seed,

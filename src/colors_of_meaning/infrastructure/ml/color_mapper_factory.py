@@ -9,7 +9,13 @@ from colors_of_meaning.infrastructure.ml.supervised_pytorch_color_mapper import 
 from colors_of_meaning.infrastructure.ml.tsv_concreteness_lexicon import (
     TsvConcretenessLexicon,
 )
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import MapperType, SynestheticConfig
+
+
+def load_color_mapper(mapper_type: MapperType, config: SynestheticConfig, model_path: str) -> ColorMapper:
+    color_mapper = create_color_mapper(mapper_type, config)
+    color_mapper.load_weights(model_path)
+    return color_mapper
 
 
 def create_color_mapper(mapper_type: str, config: SynestheticConfig) -> ColorMapper:
