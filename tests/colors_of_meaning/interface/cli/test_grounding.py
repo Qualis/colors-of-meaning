@@ -25,7 +25,6 @@ from colors_of_meaning.interface.cli.grounding import (
     _log_startup,
     _print_table,
     _provenance_line,
-    _reproduce_command,
     _report_lines,
     _verdict,
     _verdict_rows,
@@ -62,6 +61,11 @@ def _audited(grounded_flags: List[bool]) -> List[AuditedAnswer]:
         )
         for index, grounded in enumerate(grounded_flags)
     ]
+
+
+def _reproduce_line(args: GroundingArgs) -> str:
+    lines = _report_lines(args, _sample(), _audited([True, False]))
+    return lines[lines.index("```bash") + 1]
 
 
 def _printed_lines(print_mock: Mock) -> List[str]:
@@ -219,13 +223,17 @@ class TestReporting:
         assert "numpy" in _provenance_line()
 
     def test_should_emit_the_sample_in_the_reproduce_command(self) -> None:
-        assert "--sample rag.yaml" in _reproduce_command(_resolved(sample="rag.yaml"))
+        assert "--sample rag.yaml " in _reproduce_line(_resolved(sample="rag.yaml"))
 
     def test_should_resolve_back_to_the_same_arguments_when_reading_the_reproduce_command(self) -> None:
         args = _resolved(distance="jensen_shannon", threshold=12.5, sample="rag.yaml")
-        flags = shlex.split(_reproduce_command(args).split(" -- ", 1)[1])
 
-        assert resolve_flags(tyro.cli(GroundingArgs, args=flags), _config()).args == args
+        tokens = shlex.split(_reproduce_line(args))
+
+        assert (tokens[:4], tyro.cli(GroundingArgs, args=tokens[4:])) == (["tox", "-e", "grounding", "--"], args)
+
+    def test_should_record_the_configured_report_path_in_the_reproduce_command(self) -> None:
+        assert _reproduce_line(_resolved()).endswith("--output-path reports/grounding_audit.md")
 
     def test_should_name_the_distance_of_the_divergence_when_describing_the_audit(self) -> None:
         text = "\n".join(_report_lines(_resolved(distance="jensen_shannon"), _sample(), _audited([True, False])))

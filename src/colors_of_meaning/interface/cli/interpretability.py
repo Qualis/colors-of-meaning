@@ -31,6 +31,7 @@ from colors_of_meaning.infrastructure.ml.tsv_concreteness_lexicon import TsvConc
 from colors_of_meaning.shared.synesthetic_config import DatasetName, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.reproduce_command import reproduce_command
 
 logger = logging.getLogger(__name__)
 
@@ -205,15 +206,6 @@ def _provenance_line() -> str:
     )
 
 
-def _reproduce_command(args: InterpretabilityArgs) -> str:
-    return (
-        f"tox -e interpretability -- --config {args.config} --structured-model {args.structured_model} "
-        f"--topic-datasets {' '.join(args.topic_datasets)} --topic-models {' '.join(args.topic_models)} "
-        f"--concreteness-norms {args.concreteness_norms} --max-samples {args.max_samples} "
-        f"--null-seeds {args.null_seeds} --bootstrap-resamples {args.bootstrap_resamples}"
-    )
-
-
 def _method_lines(args: InterpretabilityArgs, report: InterpretabilityReport) -> List[str]:
     return [
         "The structured mapper is trained toward three targets: unsupervised semantic clusters (hue), the",
@@ -297,7 +289,7 @@ def _report_lines(args: InterpretabilityArgs, report: InterpretabilityReport) ->
         "## Reproduce",
         "",
         "```bash",
-        _reproduce_command(args),
+        reproduce_command("interpretability", args),
         "```",
         "",
     ]

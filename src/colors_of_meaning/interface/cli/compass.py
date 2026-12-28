@@ -23,6 +23,7 @@ from colors_of_meaning.shared.synesthetic_config import DistanceMetric, MapperTy
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
+from colors_of_meaning.interface.cli.reproduce_command import reproduce_command
 
 logger = logging.getLogger(__name__)
 
@@ -92,15 +93,6 @@ def _provenance_line() -> str:
     return f"Library versions: numpy {numpy.__version__}."
 
 
-def _reproduce_command(args: CompassArgs) -> str:
-    return (
-        f"tox -e compass -- --outline {args.outline} --config {args.config} "
-        f"--model-path {args.model_path} --codebook-name {args.codebook_name} "
-        f"--mapper-type {args.mapper_type} --distance {args.distance} --min-beat-chars {args.min_beat_chars} "
-        f"--drift-threshold {args.drift_threshold}"
-    )
-
-
 def _report_lines(args: CompassArgs, arc: NarrativeArc) -> List[str]:
     threshold = filled(args.drift_threshold)
     flagged = arc.flagged_beats(threshold)
@@ -125,7 +117,7 @@ def _report_lines(args: CompassArgs, arc: NarrativeArc) -> List[str]:
         "## Reproduce",
         "",
         "```bash",
-        _reproduce_command(args),
+        reproduce_command("compass", args),
         "```",
         "",
     ]

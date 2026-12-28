@@ -1,3 +1,5 @@
+import shlex
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, create_autospec
 
@@ -37,7 +39,6 @@ from colors_of_meaning.interface.cli.rate_distortion import (
     _pq_subquantizers,
     _reject_empty_sweep_axes,
     _run_methods,
-    _source_flags,
     _sweep_grid,
     main,
 )
@@ -213,15 +214,9 @@ class TestBuildDatasetRepository:
         assert (result, registry.call_args.args) == (registry.return_value, ("newsgroups",))
 
 
-class TestSourceFlags:
-    def test_should_emit_the_documents_source_flag(self) -> None:
-        assert "--source documents" in _source_flags(RateDistortionArgs(source="documents"))
-
-    def test_should_emit_the_split_strategy_for_documents(self) -> None:
-        assert "--split-strategy work" in _source_flags(RateDistortionArgs(source="documents"))
-
-    def test_should_emit_only_the_dataset_flag_for_dataset_source(self) -> None:
-        assert _source_flags(RateDistortionArgs(source="dataset", dataset="imdb")) == "--dataset imdb"
+def _reproduce_tokens(report_path: Path) -> list:
+    lines = report_path.read_text(encoding="utf-8").splitlines()
+    return shlex.split(lines[lines.index("```bash") + 1])
 
 
 class TestRateDistortionCli:
@@ -310,12 +305,33 @@ class TestRateDistortionCli:
 
         assert "--with-accuracy" in (tmp_path / "rate_distortion.md").read_text()
 
-    def test_should_omit_the_with_accuracy_flag_when_not_requested(self, mocker, tmp_path) -> None:
+    def test_should_record_the_accuracy_flag_as_switched_off_when_not_requested(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, _frontier(), with_accuracy=False)
 
         main(context.args)
 
-        assert "--with-accuracy" not in (tmp_path / "rate_distortion.md").read_text()
+        assert " --no-with-accuracy " in (tmp_path / "rate_distortion.md").read_text()
+
+    def test_should_parse_back_to_the_resolved_args_when_reading_the_reproduce_line(self, mocker, tmp_path) -> None:
+        context = self._setup(
+            mocker, tmp_path, _frontier(), model_path="model.pth", mapper_type="supervised", k_neighbors=7
+        )
+
+        main(context.args)
+
+        tokens = _reproduce_tokens(tmp_path / "rate_distortion.md")
+        assert (tokens[:4], tyro.cli(RateDistortionArgs, args=tokens[4:])) == (
+            ["tox", "-e", "rate_distortion", "--"],
+            resolve_flags(context.args, SynestheticConfig()).args,
+        )
+
+    def test_should_record_the_configured_dataset_when_the_source_is_documents(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path, _frontier(), source="documents", documents_dir="mydocs")
+
+        main(context.args)
+
+        tokens = _reproduce_tokens(tmp_path / "rate_distortion.md")
+        assert tyro.cli(RateDistortionArgs, args=tokens[4:]).dataset == "ag_news"
 
     def test_should_render_the_figure_to_the_figure_path(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, _frontier())

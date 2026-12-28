@@ -64,6 +64,7 @@ from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMet
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
+from colors_of_meaning.interface.cli.reproduce_command import reproduce_command
 
 logger = logging.getLogger(__name__)
 
@@ -478,21 +479,6 @@ def _provenance_line() -> str:
     return f"Library versions: numpy {numpy.__version__}, scipy {scipy.__version__}, POT {ot.__version__}."
 
 
-def _reproduce_command(args: EvalSuiteArgs) -> str:
-    budget_flag = (
-        f"--budgets {' '.join(str(budget) for budget in args.budgets)}"
-        if args.budgets is not None
-        else f"--budget {args.budget}"
-    )
-    task_flag = f" --task both --k-values {' '.join(str(k) for k in args.k_values)}" if args.task == "both" else ""
-    return (
-        f"tox -e eval_suite -- --datasets {' '.join(args.datasets)} --methods {' '.join(args.methods)} "
-        f"--distance {args.distance} {budget_flag} --config {args.config} --mapper-type {args.mapper_type} "
-        f"--model-path {args.model_path} --codebook-name {args.codebook_name} --k-neighbors {args.k_neighbors}"
-        f"{task_flag}"
-    )
-
-
 def _results_note(methods: Sequence[str], retrieval_reported: bool, chance_floors: Dict[str, ChanceFloor]) -> str:
     return " ".join(filter(None, [_metrics_note(methods, retrieval_reported), _majority_class_note(chance_floors)]))
 
@@ -631,7 +617,7 @@ def _report_lines(
     chance_floors: Dict[str, ChanceFloor],
     palette_size: Optional[int],
 ) -> List[str]:
-    command = _reproduce_command(args)
+    command = reproduce_command("eval_suite", args)
     chance_reported = bool(chance_floors)
     retrieval_reported = _retrieval_reported(evaluated_cells)
     return [

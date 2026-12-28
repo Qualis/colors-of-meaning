@@ -68,6 +68,7 @@ from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMet
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, SampleCap, resolve_flags
+from colors_of_meaning.interface.cli.reproduce_command import reproduce_command
 
 logger = logging.getLogger(__name__)
 
@@ -436,23 +437,6 @@ def _provenance_line() -> str:
     )
 
 
-def _reproduce_command(args: CompareObjectivesArgs) -> str:
-    return (
-        f"tox -e compare_objectives -- --dataset {args.dataset} --arms {' '.join(args.arms)} "
-        f"--controls {' '.join(args.controls)} --seeds {' '.join(str(seed) for seed in args.seeds)} "
-        f"--downstream-top-k {args.downstream_top_k} "
-        f"--downstream-controls {' '.join(args.downstream_controls)} "
-        f"--downstream-seeds {' '.join(str(seed) for seed in args.downstream_seeds)} "
-        f"--budget {args.budget} --distance {args.distance} --k-neighbors {args.k_neighbors} "
-        f"--k-values {' '.join(str(depth) for depth in args.k_values)} "
-        f"--adoption-threshold-sigma {args.adoption_threshold_sigma} "
-        f"--max-accuracy-drop {args.max_accuracy_drop} --config {args.config} "
-        f"--codebook-name {args.codebook_name} --committed-model-path {args.committed_model_path} "
-        f"--selection-samples {args.selection_samples} --structure-samples {args.structure_samples} "
-        f"--output-path {args.output_path} --figure-path {args.figure_path}"
-    )
-
-
 def _committed_advantage(comparison: ObjectiveComparison) -> Optional[Tuple[float, float]]:
     committed = _control_named(comparison, COMMITTED_CONTROL)
     adopted_accuracy = _adopted_result(comparison).accuracy
@@ -552,7 +536,7 @@ def _report_lines(args: CompareObjectivesArgs, comparison: ObjectiveComparison) 
         "## Reproduce",
         "",
         "```bash",
-        _reproduce_command(args),
+        reproduce_command("compare_objectives", args),
         "```",
         "",
     ]

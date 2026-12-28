@@ -63,6 +63,7 @@ from colors_of_meaning.interface.cli.flag_resolution import (
     filled,
     resolve_flags,
 )
+from colors_of_meaning.interface.cli.reproduce_command import reproduce_command
 
 logger = logging.getLogger(__name__)
 
@@ -471,33 +472,6 @@ def _provenance_line() -> str:
     return f"Library versions: numpy {numpy.__version__}, scikit-learn {sklearn.__version__}."
 
 
-def _source_flags(args: RateDistortionArgs) -> str:
-    if args.source == "documents":
-        return (
-            f"--source documents --documents-dir {args.documents_dir} "
-            f"--split-strategy {args.split_strategy} --min-paragraph-chars {args.min_paragraph_chars} "
-            f"--paragraphs-per-work {args.paragraphs_per_work} "
-            f"--validation-fraction {args.validation_fraction} --test-fraction {args.test_fraction}"
-        )
-    return f"--dataset {args.dataset}"
-
-
-def _seed_flag(args: RateDistortionArgs) -> str:
-    return f" --seeds {' '.join(str(seed) for seed in filled(args.seeds))}"
-
-
-def _reproduce_command(args: RateDistortionArgs) -> str:
-    budgets = " ".join(str(budget) for budget in args.budgets)
-    methods = " ".join(args.methods)
-    accuracy_flag = " --with-accuracy" if args.with_accuracy else ""
-    return (
-        f"tox -e rate_distortion -- {_source_flags(args)} --budgets {budgets} "
-        f"--methods {methods}{accuracy_flag} --distance {' '.join(filled(args.distance))}{_seed_flag(args)} "
-        f"--max-samples {args.max_samples} --config {args.config} "
-        f"--output-path {args.output_path} --figure-path {args.figure_path}"
-    )
-
-
 def _report_lines(
     args: RateDistortionArgs, frontier: RateDistortionFrontier, diagnosis: Sequence[RateAccuracyPoint] = ()
 ) -> List[str]:
@@ -534,7 +508,7 @@ def _report_lines(
         "## Reproduce",
         "",
         "```bash",
-        _reproduce_command(args),
+        reproduce_command("rate_distortion", args),
         "```",
         "",
     ]

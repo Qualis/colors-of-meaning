@@ -1,3 +1,4 @@
+import shlex
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
@@ -33,7 +34,6 @@ from colors_of_meaning.interface.cli.eval_suite import (
     _chance_floors,
     _print_table,
     _provenance_line,
-    _reproduce_command,
     _result_row,
     _result_rows,
     _results_note,
@@ -173,6 +173,14 @@ def _split_labelled_dataset() -> InMemoryDatasetRepository:
 def _first_heading_after(lines: List[str], marker: str) -> str:
     start = lines.index(marker) + 1
     return next(line for line in lines[start:] if line.startswith("## "))
+
+
+def _reproduce_line(lines: List[str]) -> str:
+    return lines[lines.index("```bash") + 1]
+
+
+def _written_reproduce_line(tmp_path: Path, args: EvalSuiteArgs) -> str:
+    return _reproduce_line(_written_report_lines(tmp_path, args))
 
 
 def _ranking_statements(lines: List[str]) -> List[str]:
@@ -518,17 +526,28 @@ class TestEvalSuiteReporting:
 
         assert _first_heading_after(lines, _provenance_line()) == "## Results"
 
-    def test_should_emit_only_run_flags_when_building_the_reproduce_command(self) -> None:
-        command = _reproduce_command(
-            EvalSuiteArgs(
-                datasets=["ag_news", "imdb"], methods=["color", "tfidf"], distance="wasserstein", budgets=[4000, 600]
-            )
+    def test_should_list_every_flag_at_the_value_the_run_used_when_writing_the_reproduce_line(
+        self, tmp_path: Path
+    ) -> None:
+        args = EvalSuiteArgs(
+            datasets=["ag_news", "imdb"], methods=["color", "tfidf"], distance="wasserstein", budgets=[4000, 600]
         )
 
-        assert command == (
-            "tox -e eval_suite -- --datasets ag_news imdb --methods color tfidf --distance wasserstein "
-            "--budgets 4000 600 --config configs/agnews_full.yaml --mapper-type unconstrained "
-            "--model-path artifacts/models/projector.pth --codebook-name codebook_4096 --k-neighbors 5"
+        assert _written_reproduce_line(tmp_path, args) == (
+            "tox -e eval_suite -- --config configs/agnews_full.yaml --datasets ag_news imdb --methods color tfidf "
+            "--distance wasserstein --task classification --budget 4000 --budgets 4000 600 --k-values 1 5 10 "
+            "--model-path artifacts/models/projector.pth --codebook-name codebook_4096 --mapper-type unconstrained "
+            "--k-neighbors 5 --output-path reports/eval_results.md"
+        )
+
+    def test_should_parse_back_to_the_resolved_args_when_reading_the_reproduce_line(self, tmp_path: Path) -> None:
+        args = EvalSuiteArgs(task="both", k_values=[1, 5], mapper_type="supervised", output_path="out/eval.md")
+
+        tokens = shlex.split(_written_reproduce_line(tmp_path, args))
+
+        assert (tokens[:4], tyro.cli(EvalSuiteArgs, args=tokens[4:])) == (
+            ["tox", "-e", "eval_suite", "--"],
+            _resolved(args),
         )
 
     def test_should_report_no_distance_when_method_is_tfidf(self) -> None:
@@ -681,15 +700,15 @@ class TestEvalSuiteReporting:
     def test_should_record_library_versions_in_provenance(self) -> None:
         assert "numpy" in _provenance_line()
 
-    def test_should_emit_per_dataset_budgets_in_reproduce_command(self) -> None:
-        command = _reproduce_command(EvalSuiteArgs(datasets=["ag_news", "imdb"], budgets=[4000, 600]))
+    def test_should_emit_per_dataset_budgets_in_reproduce_command(self, tmp_path: Path) -> None:
+        command = _written_reproduce_line(tmp_path, EvalSuiteArgs(datasets=["ag_news", "imdb"], budgets=[4000, 600]))
 
         assert "--budgets 4000 600" in command
 
-    def test_should_emit_uniform_budget_in_reproduce_command_when_no_per_dataset_budgets(self) -> None:
-        command = _reproduce_command(EvalSuiteArgs(datasets=["ag_news"], budget=1500))
+    def test_should_emit_uniform_budget_in_reproduce_command_when_no_per_dataset_budgets(self, tmp_path: Path) -> None:
+        command = _written_reproduce_line(tmp_path, EvalSuiteArgs(datasets=["ag_news"], budget=1500))
 
-        assert "--budget 1500" in command
+        assert "--budget 1500 --budgets None" in command
 
     def test_should_write_a_result_row_per_cell(self, tmp_path: Path) -> None:
         output_path = tmp_path / "eval_results.md"
@@ -763,8 +782,8 @@ class TestEvalSuiteReporting:
 
         assert note.startswith("Classification metrics for every method; no method run here supports retrieval.")
 
-    def test_should_name_the_neighbour_count_when_building_the_reproduce_command(self) -> None:
-        assert "--k-neighbors 7" in _reproduce_command(EvalSuiteArgs(k_neighbors=7))
+    def test_should_name_the_neighbour_count_when_building_the_reproduce_command(self, tmp_path: Path) -> None:
+        assert "--k-neighbors 7" in _written_reproduce_line(tmp_path, EvalSuiteArgs(k_neighbors=7))
 
     def test_should_skip_no_retrieval_cells_in_the_note_when_every_method_ranks(self) -> None:
         assert "skipped" not in _results_note(["color", "hnsw"], True, {})
@@ -780,20 +799,22 @@ class TestEvalSuiteReporting:
     def test_should_omit_the_majority_class_sentence_when_there_are_no_floors(self) -> None:
         assert "most frequent" not in _results_note(DEFAULT_METHODS, True, {})
 
-    def test_should_emit_methods_in_reproduce_command(self) -> None:
-        command = _reproduce_command(EvalSuiteArgs(methods=["color", "hnsw"]))
+    def test_should_emit_methods_in_reproduce_command(self, tmp_path: Path) -> None:
+        command = _written_reproduce_line(tmp_path, EvalSuiteArgs(methods=["color", "hnsw"]))
 
         assert "--methods color hnsw" in command
 
-    def test_should_emit_task_both_in_reproduce_command_when_retrieval_requested(self) -> None:
-        command = _reproduce_command(EvalSuiteArgs(task="both", k_values=[1, 5]))
+    def test_should_emit_task_both_in_reproduce_command_when_retrieval_requested(self, tmp_path: Path) -> None:
+        command = _written_reproduce_line(tmp_path, EvalSuiteArgs(task="both", k_values=[1, 5]))
 
-        assert "--task both --k-values 1 5" in command
+        assert "--task both" in command
 
-    def test_should_not_emit_task_flag_in_reproduce_command_when_classification_only(self) -> None:
-        command = _reproduce_command(EvalSuiteArgs(task="classification"))
+    def test_should_name_the_classification_task_in_reproduce_command_when_classification_only(
+        self, tmp_path: Path
+    ) -> None:
+        command = _written_reproduce_line(tmp_path, EvalSuiteArgs(task="classification"))
 
-        assert "--task" not in command
+        assert "--task classification" in command
 
 
 class TestEvalSuiteChanceRows:
@@ -1062,3 +1083,10 @@ class TestEvalSuiteMain:
         suite_class = _run_main(tmp_path, [_evaluated_cell("ag_news")], config=config)
 
         assert [cell.distance for cell in suite_class.return_value.execute.call_args.args[0]] == ["jensen_shannon"]
+
+    def test_should_record_the_configured_distance_when_the_distance_flag_is_omitted(self, tmp_path: Path) -> None:
+        config = SynestheticConfig().with_overrides({"distance.metric": "jensen_shannon"})
+
+        _run_main(tmp_path, [_evaluated_cell("ag_news")], config=config)
+
+        assert "--distance jensen_shannon " in _reproduce_line((tmp_path / "eval_results.md").read_text().splitlines())

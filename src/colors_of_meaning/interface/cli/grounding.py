@@ -25,6 +25,7 @@ from colors_of_meaning.shared.synesthetic_config import DistanceMetric, MapperTy
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
+from colors_of_meaning.interface.cli.reproduce_command import reproduce_command
 
 logger = logging.getLogger(__name__)
 
@@ -118,14 +119,6 @@ def _provenance_line() -> str:
     return f"Library versions: numpy {numpy.__version__}."
 
 
-def _reproduce_command(args: GroundingArgs) -> str:
-    return (
-        f"tox -e grounding -- --sample {args.sample} --config {args.config} "
-        f"--model-path {args.model_path} --codebook-name {args.codebook_name} "
-        f"--mapper-type {args.mapper_type} --distance {args.distance} --threshold {args.threshold}"
-    )
-
-
 def _flagged_count(audited: List[AuditedAnswer]) -> int:
     return sum(1 for entry in audited if not entry.report.is_grounded)
 
@@ -160,7 +153,7 @@ def _report_lines(args: GroundingArgs, sample: RagSample, audited: List[AuditedA
         "## Reproduce",
         "",
         "```bash",
-        _reproduce_command(args),
+        reproduce_command("grounding", args),
         "```",
         "",
     ]
