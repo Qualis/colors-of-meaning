@@ -73,6 +73,70 @@ way. The API binds one ID for its startup, and `interface/api/correlation_id_mid
 request, taken from a valid `X-Correlation-ID` header or generated, and echoes it in the response,
 except on an unhandled-error 500.
 
+### Shared factories
+
+Each CLI builds its own adapters at its entry point, but a builder more than one command needs
+lives in one place, so every command accepts the same names, raises the same errors and builds the
+same thing:
+
+- `infrastructure/ml/distance_calculator_factory`:
+  `create_distance_calculator(metric, codebook, distance_config)` builds every colour-histogram
+  distance, for the CLIs and for the API's container, from one vocabulary: `wasserstein` (always
+  exact Earth-Mover), `sinkhorn` (the only entropic one, reading `distance.sinkhorn_reg`, or 1.0
+  when it is null), `jensen_shannon` and `cosine` (both reading `distance.smoothing_epsilon`).
+- `infrastructure/dataset/dataset_registry`: `create_dataset_repository(name)` maps `ag_news`,
+  `imdb` and `newsgroups` to their adapters and builds only the one asked for, because the
+  20 Newsgroups adapter fetches its dataset in its constructor; `create_document_corpus(options)`
+  builds the authored corpus from its six options; the display names the commands print sit beside
+  them.
+- `infrastructure/ml/color_mapper_factory`: `load_color_mapper(mapper_type, config, model_path)`
+  builds the mapper `unconstrained`, `structured` or `supervised` names from the config and loads
+  its weights, so a command that loads a projector can load any of the three. `compare_objectives`
+  builds its arms itself, because each sets a structure objective and a Lab head the factory does
+  not express, and `interpretability` always loads the structured mapper, whose heads its report
+  reads.
+- `interface/cli/codebook_loading`: loads a codebook by name from `artifacts/codebooks`, parses
+  `ablate`'s codebook specs (`label=grid:<bins>`, `label=learned:<size>`, `label=<artifact>`) and
+  checks them before any text is embedded, and reads line-delimited text files and
+  encoded-document pickles.
+- `interface/cli/flag_resolution`: the config rule, below.
+- `interface/cli/reproduce_command`: writes every committed report's reproduce line,
+  `tox -e <command> -- <flags>`, with every flag at the value the run used, each token
+  shell-quoted, except the flags a command declares execution-only (`authorship`'s
+  `--scaling-workers` and `--refresh-scaling`).
+- `interface/cli/entry_point` and `interface/cli/main`: `run_cli` starts every command, and `main`
+  is the `colors-of-meaning-cli` dispatcher, a table from each command's name to a function that
+  imports its module by a literal name, so `colors-of-meaning-cli <command> [flags]` runs the
+  command as `tox -e <command> -- [flags]` does.
+
+Architecture tests keep it so: a module under `interface/` that imports a concrete distance
+calculator or a dataset adapter fails the suite, and so does a dispatcher table that differs from
+the modules started through `run_cli`.
+
+### The experiment config
+
+`shared/synesthetic_config` holds `SynestheticConfig`, ten frozen sections (projector, codebook,
+training, distance, dataset, structured mapper, supervised mapper, compass, generation,
+grounding), and each section checks its own fields when it is built, so the YAML loader,
+`with_overrides`, `dataclasses.replace` and direct construction share one set of rules. The loader
+is strict: it composes the YAML first to reject duplicate and merge keys, then rejects an empty
+document, an unknown section or key, a value of the wrong type and a non-finite number, and raises
+`ExperimentConfigurationError` naming the file and, where there is one, the key. The
+`DistanceMetric`, `DatasetName` and `MapperType` vocabularies are `Literal` types in the same
+module, which every layer may import, so the schema, the factories and the flags share them.
+
+A CLI flag that sets the same value as a config field says so in its annotation,
+`Annotated[FromConfig[T], ConfigPath("section.field")]`. `FromConfig[T]` is an optional type whose
+`None` cannot be written on the command line (a typed flag refuses it, a text flag reads it as
+text), so "not given" can only mean the flag was omitted, and its help reads
+`(default: from --config)`. `resolve_flags(args, config)` writes each given single-value flag into
+the config with `with_overrides` (a fill-only list, `rate_distortion --distance` or `--seeds`, is
+used as given and leaves the config untouched), fills each omitted flag from the result, and
+returns the resolved config and flags, which are all the command reads afterwards. An explicit
+flag therefore wins, the YAML fills the rest, and the schema default fills what the YAML leaves
+out. A test fails when a declared path names no schema field, and `docs/cli.md` lists the
+config-backed flags.
+
 ## Module map
 
 ```
@@ -95,9 +159,11 @@ colors_of_meaning/
                       generation, authorship report, visualization, image codecs,
                       health
   infrastructure/
-    ml/               color mappers, codebook factory, compression baselines,
-                      distance calculators, concreteness lexicon, scaling sweep
-    dataset/          AG News, IMDB, 20 Newsgroups, document corpus, seeded sampler
+    ml/               color mappers and their factory, codebook factory,
+                      compression baselines, distance calculators and their
+                      factory, concreteness lexicon, scaling sweep
+    dataset/          AG News, IMDB, 20 Newsgroups, document corpus, seeded
+                      sampler, dataset registry
     embedding/        sentence-transformers adapter
     evaluation/       classifiers, retrievers, metrics, structure preservation,
                       interpretability, checkpoint selection
@@ -110,7 +176,9 @@ colors_of_meaning/
     api/              FastAPI app, correlation-ID middleware, health and
                       palette-query controllers, Pydantic DTOs
     cli/              one tyro module per command (see docs/cli.md), each started
-                      through entry_point.run_cli
+                      through entry_point.run_cli; the colors-of-meaning-cli
+                      dispatcher, flag resolution, the reproduce-line renderer,
+                      codebook and input loading
   shared/             configuration, synesthetic config, Lab utilities, determinism,
                       correlation ID, document corpus parsing, outline parsing
 ```

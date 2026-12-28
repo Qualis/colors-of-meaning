@@ -137,6 +137,8 @@ colors_of_meaning/
         ag_news_dataset_adapter.py
         imdb_dataset_adapter.py
         newsgroups_dataset_adapter.py
+        document_corpus_dataset_adapter.py
+        dataset_registry.py        # create_dataset_repository, create_document_corpus
     embedding/
         sentence_embedding_adapter.py
     evaluation/
@@ -148,10 +150,14 @@ colors_of_meaning/
         pytorch_color_mapper.py
         structured_lab_projector_network.py
         structured_pytorch_color_mapper.py
+        supervised_pytorch_color_mapper.py
+        color_mapper_factory.py    # create_color_mapper, load_color_mapper
         gzip_compression_baseline.py
         pq_compression_baseline.py
         wasserstein_distance_calculator.py
         jensen_shannon_distance_calculator.py
+        cosine_histogram_distance_calculator.py
+        distance_calculator_factory.py  # create_distance_calculator
     persistence/
         file_color_codebook_repository.py
         in_memory/
@@ -169,14 +175,18 @@ colors_of_meaning/
         data_transfer_object/
             health_dto.py
             palette_query_dto.py
-    cli/
-        train.py
-        encode.py
-        compare.py
-        compress.py
-        eval.py
-        visualize.py
-        query.py
+    cli/                           # 23 tyro commands, one module each (docs/cli.md)
+        main.py                    # colors-of-meaning-cli <command> dispatcher
+        entry_point.py             # run_cli: logging, correlation id, cli_started
+        flag_resolution.py         # explicit flag > --config YAML > schema default
+        reproduce_command.py       # every report's reproduce line
+        codebook_loading.py        # codebooks by name, ablate's codebook specs, input files
+        train.py  encode.py  compare.py  compress.py  query.py
+        eval.py  eval_suite.py  ablate.py  rate_distortion.py  compare_objectives.py
+        interpretability.py  authorship.py
+        visualize.py  visualize_corpus.py  visualize_documents.py  visualize_lossless.py
+        encode_image.py  decode_image.py  encode_lossless.py  decode_lossless.py
+        compass.py  grounding.py  generate.py
 
  shared/                            # Cross-cutting concerns
     configuration.py
@@ -227,8 +237,8 @@ colors_of_meaning/
 - Log through the standard-library logger with a `correlation-id` (there is no metrics or tracing backend — see Observability Requirements)
 
 **Structure:**
-- `ml/` - PyTorch color mappers (unconstrained and structured), compression baselines (gzip, Product Quantization), and distance calculators (Wasserstein, Jensen-Shannon)
-- `dataset/` - Dataset adapters (AG News, IMDB, 20 Newsgroups)
+- `ml/` - PyTorch color mappers (unconstrained, structured, supervised) and `color_mapper_factory.py` (`create_color_mapper`, and `load_color_mapper`, which every CLI that loads a projector uses except `compare_objectives` and `interpretability`), compression baselines (gzip, Product Quantization, color VQ), distance calculators (Wasserstein, with its entropic Sinkhorn mode; Jensen-Shannon; cosine), and `distance_calculator_factory.py` (`create_distance_calculator`, the one place a color-histogram distance is built, for the CLIs and the API, from the `DistanceMetric` vocabulary: `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`)
+- `dataset/` - Dataset adapters (AG News, IMDB, 20 Newsgroups, the authored document corpus) and `dataset_registry.py` (`create_dataset_repository` for `ag_news | imdb | newsgroups`, building only the adapter asked for, and `create_document_corpus`, the one place a CLI gets a dataset or the authored corpus)
 - `embedding/` - Sentence-transformers embedding adapter
 - `evaluation/` - Classifier implementations (TF-IDF, HNSW, color histogram) and metrics calculator
 - `visualization/` - Matplotlib figure renderer for codebook palettes, histograms, projections, confusion matrices
@@ -252,7 +262,7 @@ colors_of_meaning/
 - `api/main.py` - FastAPI application setup
 - `api/controller/` - API route controllers (health, query by palette)
 - `api/data_transfer_object/` - Pydantic DTOs (health, palette query)
-- `cli/` - Command-line tools (train, encode, compare, compress, eval, visualize, query)
+- `cli/` - 23 `tyro` commands, one module each, documented in `docs/cli.md`. Each starts through `entry_point.run_cli`, and `main.py` dispatches any of them as `colors-of-meaning-cli <command> [flags]`. The shared helpers are `flag_resolution.py` (a flag that sets a config value is `Annotated[FromConfig[T], ConfigPath("section.field")]`, and `resolve_flags` applies the rule: an explicit flag wins, otherwise the `--config` YAML, otherwise the schema default), `reproduce_command.py` (every report's reproduce line) and `codebook_loading.py` (codebooks by name, `ablate`'s codebook specs, line-file and encoded-corpus readers). A CLI builds distances and datasets only through the factories in `infrastructure/`: an architecture test fails an `interface` module that imports a concrete distance calculator or dataset adapter
 
 **Example Controller Pattern:**
 ```python
@@ -294,7 +304,7 @@ def create_query_controller(query_use_case: QueryByPaletteUseCase) -> APIRouter:
 **Structure:**
 - `configuration.py` - Application settings and config loading
 - `lab_utils.py` - RGB/Lab conversion and Delta E distance utilities
-- `synesthetic_config.py` - YAML-based experiment configuration (projector, codebook, training, distance, dataset, structured mapper settings)
+- `synesthetic_config.py` - YAML-based experiment configuration: `SynestheticConfig` and its frozen sections (projector, codebook, training, distance, dataset, structured mapper, supervised mapper, compass, generation, grounding), each validating its own fields; the strict loader (`from_yaml`), `with_overrides`, the `DistanceMetric`, `DatasetName` and `MapperType` vocabularies, and `ExperimentConfigurationError`
 
 ## Testing Requirements
 

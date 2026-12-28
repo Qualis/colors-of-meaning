@@ -18,7 +18,152 @@ Flags are the dataclass fields with underscores written as dashes (`max_samples`
 `--refresh-scaling`, `--deterministic`. List flags take repeated values: `--budgets 2 4 8 16`.
 
 Every environment below is documented with its purpose and principal flags. Defaults are shown in
-parentheses; where a default names an artifact, that artifact comes from a previous `train` run.
+parentheses; where a default names an artifact, that artifact comes from a previous `train` run. A
+default written "the configured `section.field`" comes from the experiment config, as
+[Config and flags](#config-and-flags) describes. Every command also runs as
+`colors-of-meaning-cli <command> [flags]`, through the [dispatcher](#cli).
+
+---
+
+## Config and flags
+
+Every command except `encode_lossless`, `decode_lossless` and `visualize_lossless` reads an
+experiment config, the YAML file its `--config` flag names. The loader is strict: a file that is
+empty, not UTF-8, malformed or not a mapping of sections, a null section, an unknown section or
+key, a duplicate key, a YAML merge key, a value of the wrong type (a boolean where a number
+belongs included), a non-finite number, or a value outside its field's rule stops the command with
+`ExperimentConfigurationError`, naming the file and, where there is one, the key:
+
+```text
+configs/x.yaml: distance.metric: must be one of wasserstein, sinkhorn, jensen_shannon, cosine (got 'exact')
+```
+
+The rules sit on the config's sections in `shared/synesthetic_config.py`: a `dataset.name` of
+`ag_news`, `imdb` or `newsgroups`, a seed in `[0, 2**32)`, at least 2 grid bins per axis with
+`codebook.num_bins` their cube, a `distance.sinkhorn_reg` that is `null` or positive, and so on.
+
+**The rule.** A flag that sets the same value as a config field is config-backed, and its value
+comes from the first of:
+
+1. the flag, when it is given;
+2. the YAML's value for the field;
+3. the schema default, when the YAML leaves the field out.
+
+`--help` shows a config-backed flag's default as `(default: from --config)`. A command resolves its
+flags once, before it loads any data or model: each given flag, except the fill-only lists below,
+is written into the config and passes the same checks as the YAML (`--max-samples 0` stops the run
+with `--max-samples: must be positive (got 0)`), and each omitted flag is filled in from the
+result. From then on the command reads only the resolved config and flags, so the reproduce line a
+run writes into its report lists every flag at the value the run used. `authorship` leaves out
+`--scaling-workers` and `--refresh-scaling`, which change how long its run takes, not what it
+computes.
+
+**Sample caps.** `--max-samples` on `eval` and `rate_distortion` and `--train-samples` on
+`compare_objectives` take a positive number or `all`, the whole split, whatever the YAML says. When
+the run has no cap, from `all` or from `dataset.max_samples: null`, the resolved flag and the
+reproduce line read `all`.
+
+**Fill-only lists.** `rate_distortion --distance` and `--seeds` take several values but fill from
+one config field. Omitted, each becomes a one-element list of the configured `distance.metric` or
+`training.seed`; given, the list is used as given and the config is left as it is, so its values
+are not checked against that field's rule.
+
+**Writing `None`.** A typed config-backed flag (a number, a name from a vocabulary, a list) refuses
+`None` when the flags are parsed, so the only way to take the config's value is to omit the flag. A
+text flag takes `None` as text: `compass --output-path None` writes a file named `None`, and
+`generate --model None` asks for a model of that name. The text flags are `compass --output-path`
+and `--figure-path`, `grounding --sample` and `--output-path`, and `generate --model`.
+
+### Default configs
+
+| Default `--config` | Commands |
+|---|---|
+| `configs/base.yaml` | `train`, `encode`, `compare`, `query`, `compress`, `eval`, `ablate`, `rate_distortion`, `compare_objectives`, `visualize`, `visualize_corpus`, `encode_image`, `decode_image`, `grounding` |
+| `configs/agnews_full.yaml` | `eval_suite` |
+| `configs/interpretability.yaml` | `interpretability` |
+| `configs/documents.yaml` | `authorship`, `visualize_documents` |
+| `configs/structured.yaml` | `compass`, `generate` |
+
+### Config-backed flags
+
+| Flag | Config field | Commands |
+|---|---|---|
+| `--dataset` | `dataset.name` | `eval`, `visualize`, `ablate`, `rate_distortion`, `compare_objectives` |
+| `--distance` | `distance.metric` | `eval`, `eval_suite`, `compare_objectives`, `authorship`, `compass`, `grounding`, `generate` |
+| `--distance` (a list) | `distance.metric`, fill-only | `rate_distortion` |
+| `--seeds` (a list) | `training.seed`, fill-only | `rate_distortion` |
+| `--max-samples` (a sample cap) | `dataset.max_samples` | `eval`, `rate_distortion` |
+| `--train-samples` (a sample cap) | `dataset.max_samples` | `compare_objectives` |
+| `--paragraphs-per-work` | `dataset.paragraphs_per_work` | `train`, `eval`, `rate_distortion`, `authorship`, `visualize_documents` |
+| `--min-beat-chars` | `compass.min_beat_chars` | `compass` |
+| `--drift-threshold` | `compass.drift_threshold` | `compass` |
+| `--output-path` | `compass.report_path` | `compass` |
+| `--figure-path` | `compass.figure_path` | `compass` |
+| `--sample` | `grounding.sample_path` | `grounding` |
+| `--threshold` | `grounding.threshold` | `grounding` |
+| `--output-path` | `grounding.report_path` | `grounding` |
+| `--model` | `generation.model` | `generate` |
+| `--effort` | `generation.effort` | `generate` |
+| `--num-beats` | `generation.num_beats` | `generate` |
+| `--words-per-beat` | `generation.words_per_beat` | `generate` |
+| `--retry-budget` | `generation.retry_budget` | `generate` |
+| `--drift-threshold` | `generation.drift_threshold` | `generate` |
+
+`generate` reads none of the `compass` section: its report and figure paths are its own flags.
+
+### Flags the config does not set
+
+A flag that caps a different draw from `dataset.max_samples`, or a sweep axis that lists several
+values, keeps its own default whatever the YAML says:
+
+| Flag | Commands | What it sets |
+|---|---|---|
+| `--max-samples` | `interpretability` | the test documents per dataset |
+| `--figure-samples` | `visualize` | the documents drawn for a figure |
+| `--max-figure-samples` | `visualize_documents` | the paragraphs drawn from `--figure-split` |
+| `--budget`, `--budgets` | `eval_suite` | the sample budget of each dataset |
+| `--budget` | `compare_objectives` | the downstream sample budget |
+| `--datasets`, `--methods` | `eval_suite` | sweep axes |
+| `--topic-datasets` | `interpretability` | a sweep axis |
+| `--codebooks`, `--distance` | `ablate` | sweep axes |
+| `--seeds`, `--downstream-seeds` | `compare_objectives` | sweep axes |
+
+### Authored-corpus flags
+
+The authored corpus is `documents/<author>/<work>.txt`, with the author as the label. Three
+commands choose it with `--source documents`; `authorship` and `visualize_documents` always read it.
+
+| Flags | Commands |
+|---|---|
+| `--source` (`dataset`) — or `documents` | `train`, `eval`, `rate_distortion` |
+| `--documents-dir` (`./documents`), `--min-paragraph-chars` (`200`), `--paragraphs-per-work` (the configured `dataset.paragraphs_per_work`), `--split-strategy` (`work`, or `paragraph`), `--validation-fraction` (`0.2`), `--test-fraction` (`0.2`) | `train`, `eval`, `rate_distortion`, `authorship`, `visualize_documents` |
+
+---
+
+## Distances
+
+One vocabulary names every colour-histogram distance, in `distance.metric` and in every
+`--distance` flag (`DistanceMetric` in `shared/synesthetic_config.py`), and one factory builds
+each of them, for every command and for the API (`create_distance_calculator` in
+`infrastructure/ml/distance_calculator_factory.py`):
+
+| Name | Distance | Config it reads |
+|---|---|---|
+| `wasserstein` | exact Earth-Mover distance over a Euclidean Lab ground cost, solved over the colours the two documents use | none: `distance.sinkhorn_reg` is ignored |
+| `sinkhorn` | entropic (Sinkhorn) Earth-Mover distance, the only approximate one | `distance.sinkhorn_reg`, or `1.0` when it is `null` |
+| `jensen_shannon` | Jensen-Shannon distance between the smoothed histograms | `distance.smoothing_epsilon` |
+| `cosine` | cosine distance between the smoothed histograms | `distance.smoothing_epsilon` |
+
+A name outside the vocabulary is refused when the flags are parsed, or when the YAML is loaded.
+Only `sinkhorn` is entropic, so a report that names `wasserstein` measured exact Earth-Mover
+distance, and the entropic calculator names itself `sinkhorn` in its log events.
+
+`eval`, `eval_suite`, `compare_objectives`, `authorship`, `compass`, `grounding` and `generate`
+take one `--distance`, config-backed. `rate_distortion` takes a list filled from the config, and
+`ablate` a list of its own. `compare`, `query`, `decode_image`, `visualize` and `train` have no
+distance flag and read `distance.metric`; `train` scores checkpoints with it under
+`--select-on validation`, over the uniform grid of `codebook.bins_per_dimension`. The API reads
+the `distance` section of its own experiment config.
 
 ---
 
@@ -51,12 +196,9 @@ tox -e train -- --config configs/interpretability.yaml --mapper-type structured 
   reproducibility, at some cost in speed
 - `--select-on` (`structure`) — select the checkpoint on the structure metric or on `validation`
 - `--selection-train-samples` (`300`), `--selection-validation-samples` (`150`), `--selection-k` (`5`)
-- `--source` (`dataset`), `--documents-dir` (`./documents`), `--min-paragraph-chars` (`200`),
-  `--paragraphs-per-work` (the configured `dataset.paragraphs_per_work`), `--split-strategy` (`work`),
-  `--validation-fraction` (`0.2`),
-  `--test-fraction` (`0.2`) — the authored-corpus source, shared with `eval`, `rate_distortion`,
-  `authorship`, and `visualize_documents`. With `--source documents` the structured mapper refuses
-  `structured_mapper.sentiment_source: labels`, because the corpus labels are authors, not sentiment
+- `--source` (`dataset`) and the other [authored-corpus flags](#authored-corpus-flags). With
+  `--source documents` the structured mapper refuses `structured_mapper.sentiment_source: labels`,
+  because the corpus labels are authors, not sentiment
 
 The structured mapper trains a multi-objective loss: angular hue loss, MSE lightness, MSE chroma,
 weighted by alpha/beta/gamma from the config. Hue targets are k-means clusters placed around the
@@ -154,22 +296,23 @@ tox -e eval -- --dataset newsgroups --method hnsw --k-neighbors 10
 - `--dataset` (the configured `dataset.name`) — `ag_news`, `imdb`, `newsgroups`
 - `--method` (`color`) — `color`, `tfidf`, `hnsw`
 - `--task` (`classification`) — or `retrieval`
-- `--distance` (the configured `distance.metric`) — `wasserstein`, `sinkhorn`, `jensen_shannon`,
-  `cosine`
+- `--distance` (the configured `distance.metric`) — any of the [distances](#distances)
 - `--k-neighbors` (`5`), `--k-values` (`1 5 10`) — neighbours for k-NN, cut-offs for recall@k and
   NDCG@k
 - `--max-samples` (the configured `dataset.max_samples`; `all` for the whole split),
   `--mapper-type` (`unconstrained`),
   `--model-path` (`artifacts/models/projector.pth`), `--codebook-name` (`codebook_4096`)
-- the authored-corpus source flags listed under `train`
+- `--source` (`dataset`) and the other [authored-corpus flags](#authored-corpus-flags); a
+  `--source documents` run reports its dataset as `documents`
 
 Retrieval metrics are label-based: relevance is a shared class label, recall@k is "a same-class
 document appears in the top k", and MRR is `1 / rank` of the first same-class hit within the top
 max(`--k-values`) results (10 by default), and 0 when there is none. This is the
-standard metric-learning Recall@K convention. `tfidf` is classification-only and is skipped, with
-a reason, under `--task retrieval`. These metrics have floors well above zero: with few classes a
-uniformly random ranking already puts a same-class document near the top (recall@5 is about 0.97
-on two-class IMDB). `eval_suite` reports that floor as each dataset's chance row.
+standard metric-learning Recall@K convention. `tfidf` is classification-only:
+`eval --method tfidf --task retrieval` stops with an error, while `eval_suite --task both` skips
+its retrieval cells and shows them as n/a. These metrics have floors well above zero: with few
+classes a uniformly random ranking already puts a same-class document near the top (recall@5 is
+about 0.97 on two-class IMDB). `eval_suite` reports that floor as each dataset's chance row.
 
 ### `eval_suite`
 
@@ -194,10 +337,11 @@ tox -e eval_suite -- --datasets ag_news imdb newsgroups \
 - `--datasets` (`ag_news imdb newsgroups`), `--methods` (`color document_color document_code tfidf
   hnsw`) — an unknown name is refused when the flags are parsed. The projector and codebook are
   loaded only when `color`, `document_color` or `document_code` runs
+- `--config` (`configs/agnews_full.yaml`)
 - `--budget` (`4000`) — uniform sample budget; `--budgets` sets one per dataset instead
-- `--task` (`classification`) — or `both`, which adds in-suite retrieval metrics
-- `--distance` (the configured `distance.metric`) — `wasserstein`, `sinkhorn`, `jensen_shannon`,
-  `cosine`
+- `--task` (`classification`) — or `both`, which adds in-suite retrieval metrics and shows the
+  classification-only methods' retrieval cells as n/a
+- `--distance` (the configured `distance.metric`) — any of the [distances](#distances)
 - `--k-values` (`1 5 10`), `--k-neighbors` (`5`)
 - `--mapper-type` (`unconstrained`), `--model-path` (`artifacts/models/projector.pth`),
   `--codebook-name` (`codebook_4096`)
@@ -222,8 +366,8 @@ tox -e ablate -- --dataset ag_news --distance wasserstein jensen_shannon cosine
   when it is larger than the distinct training colours, a warning is logged and its spare entries
   repeat colours. A malformed spec, a repeated label, a grid below 2 bins per axis or a missing
   artifact is refused before any text is embedded
-- `--distance` (`wasserstein jensen_shannon cosine`) — any of `wasserstein`, `sinkhorn`,
-  `jensen_shannon`, `cosine`; `--k-neighbors` (`5`)
+- `--distance` (`wasserstein jensen_shannon cosine`) — any of the [distances](#distances);
+  `--k-neighbors` (`5`)
 - `--dataset` (the configured `dataset.name`), `--model-path` (`artifacts/models/projector.pth`),
   `--mapper-type` (`unconstrained`), `--output-path` (`artifacts/ablations/sweep.json`)
 
@@ -265,12 +409,12 @@ tox -e rate_distortion -- --source documents --documents-dir documents --split-s
 - `--budgets` (`2 4 8 16`) — bins per dimension, not bits
 - `--dataset` (the configured `dataset.name`) — `ag_news`, `imdb`, `newsgroups`
 - `--methods` (`color_vq gzip pq`), `--with-accuracy` (off), `--distance` (the configured
-  `distance.metric` alone; repeatable, any of `wasserstein`, `sinkhorn`, `jensen_shannon`,
-  `cosine`), `--seeds` (the configured `training.seed` alone), `--k-neighbors` (`5`),
-  `--max-samples` (the configured `dataset.max_samples`; `all` for the whole split)
+  `distance.metric` alone; repeatable, any of the [distances](#distances)), `--seeds` (the
+  configured `training.seed` alone), `--k-neighbors` (`5`), `--max-samples` (the configured
+  `dataset.max_samples`; `all` for the whole split)
 - `--output-path` (`reports/rate_distortion.md`), `--figure-path`
   (`reports/figures/rate_distortion.png`)
-- the authored-corpus source flags listed under `train`
+- `--source` (`dataset`) and the other [authored-corpus flags](#authored-corpus-flags)
 
 Passing more than one `--distance`, or more than one `--seeds`, adds a rate-accuracy diagnosis
 section when `--with-accuracy` is also set: the accuracy axis is re-measured under every distance and
@@ -381,18 +525,20 @@ tox -e authorship -- --config configs/documents.yaml \
   --codebook-name codebook_documents_valsel --mapper-type supervised --paragraphs-per-work 60
 ```
 
+- `--config` (`configs/documents.yaml`), `--model-path`
+  (`artifacts/models/projector_documents_valsel.pth`), `--codebook-name`
+  (`codebook_documents_valsel`), `--mapper-type` (`supervised`)
 - `--methods` (`color document_color document_code tfidf hnsw`)
 - `--distance` (the configured `distance.metric`, `jensen_shannon` in `configs/documents.yaml`) —
-  `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`; applies to the held-out colour row and the
-  scaling sweep
-- `--k-neighbors` (`5`), `--split-strategy` (`work`)
+  any of the [distances](#distances); applies to the held-out colour row and the scaling sweep
+- `--k-neighbors` (`5`)
 - `--refresh-scaling` (off) — re-run the seeds × caps training sweep instead of reading the
   manifest. This is the expensive path; see the benchmark note in the README
 - `--scaling-seeds` (`8`), `--scaling-caps` (`60 150 300`), `--scaling-workers` (`1`),
   `--scaling-manifest` (`reports/data/authorship_scaling.json`),
   `--scaling-scratch-dir` (`artifacts/scaling_sweep`)
-- `--paragraphs-per-work` (the configured `dataset.paragraphs_per_work`), `--output-path`
-  (`reports/documents_authorship.md`)
+- `--output-path` (`reports/documents_authorship.md`)
+- the [authored-corpus flags](#authored-corpus-flags) but `--source`: it always reads the corpus
 
 ---
 
@@ -448,9 +594,13 @@ tox -e visualize_documents -- --config configs/documents.yaml \
   --codebook-name codebook_documents_valsel
 ```
 
-- `--figure-split` (`train`), `--max-figure-samples` (`2000`), `--leading-paragraphs` (`40`)
+- `--figure-split` (`train`) — or `validation`, `test`; `--max-figure-samples` (`2000`),
+  `--leading-paragraphs` (`40`)
 - `--columns` (`12`), `--top-colors` (`24`), `--dpi` (`150`), `--output-dir` (`reports/figures`)
-- the authored-corpus source flags listed under `train`
+- `--config` (`configs/documents.yaml`), `--model-path`
+  (`artifacts/models/projector_documents_valsel.pth`), `--codebook-name`
+  (`codebook_documents_valsel`), `--mapper-type` (`supervised`)
+- the [authored-corpus flags](#authored-corpus-flags) but `--source`: it always reads the corpus
 
 ### `visualize_lossless`
 
@@ -549,8 +699,8 @@ tox -e compass -- --outline outlines/sample_story.md --config configs/structured
   section fills the flags below that say so
 - `--min-beat-chars` (the configured `compass.min_beat_chars`, `200` in `configs/structured.yaml`)
 - `--mapper-type` (`structured`) — the type the projector was trained as: `unconstrained`,
-  `structured`, or `supervised`; `--distance` (the configured `distance.metric`) — `wasserstein`,
-  `sinkhorn`, `jensen_shannon`, `cosine`
+  `structured`, or `supervised`; `--distance` (the configured `distance.metric`) — any
+  of the [distances](#distances)
 - `--drift-threshold` (the configured `compass.drift_threshold`, `48.2` in
   `configs/structured.yaml`) — metric- and corpus-dependent; the schema's `25.0`, used when a
   config sets none, is uncalibrated
@@ -582,8 +732,7 @@ tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.ya
   `25.0` is uncalibrated
 - `--mapper-type` (`unconstrained`) — the type the projector was trained as: `unconstrained`,
   `structured`, or `supervised`; the shipped `artifacts/models/projector.pth` is `supervised`
-- `--distance` (the configured `distance.metric`) — `wasserstein`, `sinkhorn`, `jensen_shannon`,
-  `cosine`
+- `--distance` (the configured `distance.metric`) — any of the [distances](#distances)
 - `--output-path` (the configured `grounding.report_path`, `reports/grounding_audit.md`)
 
 A large divergence means the answer is topically unsupported by the retrieved passages. A small
@@ -622,8 +771,8 @@ tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends
 - `--model` (the configured `generation.model`, `claude-opus-4-8`), `--effort` (the configured
   `generation.effort`, `high`) — or `low`, `medium`, `xhigh`, `max`
 - `--mapper-type` (`structured`) — the type the projector was trained as: `unconstrained`,
-  `structured`, or `supervised`; `--distance` (the configured `distance.metric`) — `wasserstein`,
-  `sinkhorn`, `jensen_shannon`, `cosine`
+  `structured`, or `supervised`; `--distance` (the configured `distance.metric`) — any
+  of the [distances](#distances)
 - `--output-dir` (`reports/book`), `--figure-path` (`reports/figures/story_book.png`)
 
 Chapters are written to `reports/book/NN_<title>.md` and the compass audit to

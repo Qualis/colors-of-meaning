@@ -345,7 +345,13 @@ the section below is what else the pipeline does. The baselines need no trained 
 
 ## What you can do with it
 
-Every command below has its full flag list in [`docs/cli.md`](docs/cli.md).
+Every command below has its full flag list in [`docs/cli.md`](docs/cli.md). All but the three
+lossless commands read an experiment config, the YAML their `--config` names, and a flag that sets
+a config value, such as `--dataset`, `--distance` or `--max-samples`, follows one rule: an explicit
+flag wins, otherwise the YAML decides, otherwise the schema default. `--help` marks such a flag
+`(default: from --config)` ([Config and flags](docs/cli.md#config-and-flags)). One vocabulary names
+every color-histogram distance: `wasserstein` (exact Earth-Mover), `sinkhorn` (entropic),
+`jensen_shannon` and `cosine`. Every command also runs as `colors-of-meaning-cli <command> [flags]`.
 
 **Query by color palette.** Retrieve documents by naming Lab colors and weights, from the CLI or
 `POST /query/palette`.
@@ -391,12 +397,13 @@ the whole-book palette. The committed sample is a seven-chapter seafaring arc wi
 Earnings Review* dropped into it, and the compass isolates that beat: hue 16° where every
 narrative chapter sits between 185° and 201°, the lowest lightness, and the largest distance from
 the book's palette. On this projector hue moves with lightness, so the two are not independent
-evidence.
+evidence. The drift threshold, 48.2, is calibrated for this outline under the `wasserstein`
+distance and set in `configs/structured.yaml`, so the command needs no threshold flag.
 
 ![Narrative color compass](reports/figures/story_compass.png)
 
 ```bash
-tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --mapper-type structured --distance wasserstein --drift-threshold 48.2
+tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth --mapper-type structured --distance wasserstein
 ```
 
 **Audit RAG grounding.** Encode an answer and its retrieved passages as color histograms and
@@ -493,8 +500,9 @@ the lock.
 | `./bin/generate` | Regenerate every artifact under `reports/` |
 | `tox -e cli -- <command> [flags]` | Run any CLI command but `generate` through the `colors-of-meaning-cli` dispatcher; `<command>` is its tox environment name, and `tox -e cli -- --help` lists them. Under tox, `generate` runs with `tox -e generate`, the only environment that passes its API key ([details](docs/cli.md#cli)) |
 
-Every science and visualization command is in [`docs/cli.md`](docs/cli.md). Shell scripts are
-checked with `shellcheck -x ./*.sh bin/*` and playbooks with
+Every science and visualization command is in [`docs/cli.md`](docs/cli.md), with the config rule
+(an explicit flag wins over the YAML, which wins over the schema default) and the distance
+vocabulary. Shell scripts are checked with `shellcheck -x ./*.sh bin/*` and playbooks with
 `ansible-lint -p infrastructure/ansible/playbook-*.yml`.
 
 The quality gates are ruff check, ruff format, bandit, semgrep, radon, xenon, mypy, and
