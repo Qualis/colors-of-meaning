@@ -627,8 +627,28 @@ calls pay only for the delta. Refusals and typed API errors surface as a domain-
 
 ### `cli`
 
-The `colors-of-meaning-cli` entry point declared in `pyproject.toml`. It is a scaffold placeholder
-that prints its `--message` argument and is not part of the pipeline.
+Runs any command documented above, every section from `train` to `generate`, through one
+dispatcher, `colors-of-meaning-cli`, the console script `pyproject.toml` declares. `mutation`,
+below, is a tox environment, not a dispatcher command. The first argument names the command: the
+module name, which is also its tox environment (`eval`, `eval_suite`, `rate_distortion`, …).
+Everything after it is that command's own flags, parsed exactly as `tox -e <command> -- [flags]`
+parses them, and its help and errors name `colors-of-meaning-cli <command>`.
+
+```bash
+tox -e cli -- --help                                  # list the commands
+tox -e cli -- eval --help                             # eval's own flags
+tox -e cli -- eval --dataset ag_news --method tfidf   # the same run as tox -e eval -- ...
+colors-of-meaning-cli eval_suite --help               # wherever the package is installed
+```
+
+`tox -e cli` passes no `ANTHROPIC_*` variable, so `generate` gets no API key through it: only
+`tox -e generate` passes `ANTHROPIC_API_KEY` through. Run `generate` with `tox -e generate -- ...`,
+or with an installed `colors-of-meaning-cli generate ...` in a shell that exports the key.
+
+A dispatched command logs as it does under `tox -e <command>`: one `cli_started` event with the
+command's name and arguments, then its own events, each written once under one correlation id. No
+command, or an unknown one, exits 2 with a usage line that lists every command. The top-level
+`--help` loads no command, so it answers without importing torch or numpy.
 
 ### `mutation`
 

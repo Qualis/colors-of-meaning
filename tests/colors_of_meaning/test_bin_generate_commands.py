@@ -11,19 +11,13 @@ from colors_of_meaning.infrastructure.persistence.json_authorship_scaling_reposi
     JsonAuthorshipScalingRepository,
 )
 from colors_of_meaning.interface.cli.authorship import AuthorshipArgs
-from colors_of_meaning.interface.cli.compare_objectives import CompareObjectivesArgs
 from colors_of_meaning.interface.cli.compass import CompassArgs
-from colors_of_meaning.interface.cli.decode_lossless import DecodeLosslessArgs
-from colors_of_meaning.interface.cli.encode_lossless import EncodeLosslessArgs
-from colors_of_meaning.interface.cli.eval_suite import EvalSuiteArgs
 from colors_of_meaning.interface.cli.flag_resolution import ResolvedRun, resolve_flags
 from colors_of_meaning.interface.cli.generate import GenerateArgs
 from colors_of_meaning.interface.cli.grounding import GroundingArgs
-from colors_of_meaning.interface.cli.interpretability import InterpretabilityArgs
+from colors_of_meaning.interface.cli.main import COMMAND_LOADERS, load_command
 from colors_of_meaning.interface.cli.rate_distortion import RateDistortionArgs
 from colors_of_meaning.interface.cli.train import TrainArgs
-from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumentsArgs
-from colors_of_meaning.interface.cli.visualize_lossless import VisualizeLosslessArgs
 from colors_of_meaning.shared.configuration import DEFAULT_MODEL_PATH
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
@@ -74,23 +68,11 @@ AGNEWS_PROJECTOR_TYPE = "supervised"
 AGNEWS_PROJECTOR_READERS = ("eval_suite", "rate_distortion", "grounding")
 AGNEWS_PROJECTOR_READER_TYPES = [AGNEWS_PROJECTOR_TYPE] * len(AGNEWS_PROJECTOR_READERS)
 
-ARGS_BY_TOX_ENVIRONMENT: Mapping[str, Type[Any]] = {
-    "train": TrainArgs,
-    "eval_suite": EvalSuiteArgs,
-    "interpretability": InterpretabilityArgs,
-    "rate_distortion": RateDistortionArgs,
-    "compare_objectives": CompareObjectivesArgs,
-    "compass": CompassArgs,
-    "grounding": GroundingArgs,
-    "visualize_documents": VisualizeDocumentsArgs,
-    "authorship": AuthorshipArgs,
-    "encode_lossless": EncodeLosslessArgs,
-    "decode_lossless": DecodeLosslessArgs,
-    "visualize_lossless": VisualizeLosslessArgs,
-    "generate": GenerateArgs,
-}
-
 ToxCall = Tuple[str, List[str]]
+
+
+def _args_type(tox_environment: str) -> Type[Any]:
+    return load_command(tox_environment)[1]
 
 
 def _is_tox_call(call: List[str]) -> bool:
@@ -124,7 +106,7 @@ def _parsed_authorship_call(dry_run: DryRun) -> AuthorshipArgs:
 
 
 def _resolved_calls(dry_run: DryRun, tox_environment: str) -> List[ResolvedRun[Any]]:
-    args_type = ARGS_BY_TOX_ENVIRONMENT[tox_environment]
+    args_type = _args_type(tox_environment)
     flag_lists = [flags for environment, flags in dry_run.tox_calls if environment == tox_environment]
     parsed_calls = [tyro.cli(args_type, args=flags) for flags in flag_lists]
     return [
@@ -291,8 +273,14 @@ class TestBinGenerateCommands:
         self, every_stage_dry_run: DryRun, call_index: int
     ) -> None:
         environment, flags = every_stage_dry_run.tox_calls[call_index]
-        args_type = ARGS_BY_TOX_ENVIRONMENT[environment]
+        args_type = _args_type(environment)
         assert isinstance(tyro.cli(args_type, args=flags), args_type)
+
+    def test_should_name_a_dispatcher_command_with_every_environment_when_every_stage_records_its_calls(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        environments = {environment for environment, _ in every_stage_dry_run.tox_calls}
+        assert environments <= set(COMMAND_LOADERS)
 
     def test_should_record_only_the_authorship_call_when_only_authorship_refreshes_its_scaling_sweep(
         self, refreshed_authorship_dry_run: DryRun

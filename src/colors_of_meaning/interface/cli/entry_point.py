@@ -1,6 +1,6 @@
 import logging
 import sys
-from typing import Any, Callable, Dict, Type, TypeVar
+from typing import Any, Callable, Dict, Optional, Sequence, Type, TypeVar
 
 import tyro
 
@@ -37,9 +37,14 @@ def _log_cli_started(main: Callable[..., None], parsed_args: object) -> None:
     )
 
 
-def run_cli(main: Callable[[ParsedArgs], None], args_type: Type[ParsedArgs]) -> None:
+def run_cli(
+    main: Callable[[ParsedArgs], None],
+    args_type: Type[ParsedArgs],
+    args: Optional[Sequence[str]] = None,
+    prog: Optional[str] = None,
+) -> None:
     configure_logging(attach_main_logger=_logs_through_main_logger(main))
     bind_correlation_id()
-    parsed_args = tyro.cli(args_type)
+    parsed_args = tyro.cli(args_type, args=args, prog=prog)
     _log_cli_started(main, parsed_args)
     main(parsed_args)

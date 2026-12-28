@@ -17,7 +17,6 @@ classifiers = [
 dynamic = ["version"]
 dependencies = [
     "anthropic",
-    "click",
     "datasets",
     "hnswlib",
     "fastapi",

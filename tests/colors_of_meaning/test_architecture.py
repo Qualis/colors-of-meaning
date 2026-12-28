@@ -11,6 +11,7 @@ from typing import (
     Callable,
     Dict,
     FrozenSet,
+    Iterable,
     List,
     Optional,
     Set,
@@ -27,6 +28,7 @@ from pytest_archon.collect import ImportMap, collect_imports, recurse_imports, w
 from pytest_archon.rule import ConstraintPredicate, archrule
 
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig
+from colors_of_meaning.interface.cli.main import COMMAND_LOADERS
 
 PACKAGE = "colors_of_meaning"
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src" / "colors_of_meaning"
@@ -295,8 +297,19 @@ def _starts_through_run_cli(path: Path) -> bool:
     return any(_calls_run_cli(guard) for guard in _main_guards(path))
 
 
+def _run_cli_stems(cli_root: Path) -> List[str]:
+    return [path.stem for path in sorted(cli_root.glob("*.py")) if _starts_through_run_cli(path)]
+
+
 def _cli_module_names() -> List[str]:
-    return [f"{CLI_PACKAGE}.{path.stem}" for path in sorted(CLI_ROOT.glob("*.py")) if _starts_through_run_cli(path)]
+    return [f"{CLI_PACKAGE}.{stem}" for stem in _run_cli_stems(CLI_ROOT)]
+
+
+def _dispatch_table_mismatches(commands: Iterable[str], cli_root: Path = CLI_ROOT) -> List[str]:
+    started = set(_run_cli_stems(cli_root))
+    listed = set(commands)
+    undispatched = [f"not dispatched: {stem}" for stem in sorted(started - listed)]
+    return undispatched + [f"not a CLI: {command}" for command in sorted(listed - started)]
 
 
 def test_should_mint_uuids_only_in_the_shared_correlation_module_when_scanning_source():
@@ -313,6 +326,49 @@ def test_should_find_every_cli_entry_point_when_scanning_cli_modules():
 
 def test_should_name_every_cli_started_through_run_cli_when_listing_cli_modules():
     assert_that(_cli_module_names()).is_length(CLI_ENTRY_POINT_COUNT)
+
+
+def test_should_dispatch_exactly_the_clis_started_through_run_cli_when_reading_the_command_table():
+    assert_that(_dispatch_table_mismatches(COMMAND_LOADERS)).is_empty()
+
+
+def test_should_load_the_module_its_command_names_when_calling_each_dispatcher_loader():
+    assert_that({command: load().__name__ for command, load in COMMAND_LOADERS.items()}).is_equal_to(
+        {command: f"{CLI_PACKAGE}.{command}" for command in COMMAND_LOADERS}
+    )
+
+
+PLANTED_CLI_MODULE = """\
+from colors_of_meaning.interface.cli.entry_point import run_cli
+
+
+def main(args):
+    return None
+
+
+if __name__ == "__main__":
+    run_cli(main, object)
+"""
+PLANTED_CLI_HELPER_MODULE = """\
+def helper():
+    return None
+"""
+PLANTED_CLI_TREE = {
+    "planted_dispatched.py": PLANTED_CLI_MODULE,
+    "planted_undispatched.py": PLANTED_CLI_MODULE,
+    "planted_helper.py": PLANTED_CLI_HELPER_MODULE,
+}
+PLANTED_COMMAND_TABLE = ("planted_dispatched", "planted_helper", "planted_ghost")
+
+
+def test_should_flag_the_planted_undispatched_cli_and_the_planted_non_clis_when_comparing_a_planted_table(
+    tmp_path: Path,
+):
+    cli_root = _planted_tree(tmp_path / "cli", PLANTED_CLI_TREE)
+
+    assert_that(_dispatch_table_mismatches(PLANTED_COMMAND_TABLE, cli_root)).is_equal_to(
+        ["not dispatched: planted_undispatched", "not a CLI: planted_ghost", "not a CLI: planted_helper"]
+    )
 
 
 def test_should_use_application_use_case_in_every_cli_when_started_through_run_cli():

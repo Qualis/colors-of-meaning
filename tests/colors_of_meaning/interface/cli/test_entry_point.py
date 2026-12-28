@@ -28,6 +28,7 @@ PROBE_COMMAND_MODULE = "colors_of_meaning.interface.cli.probe_command"
 LOSSLESS_GALLERY_MODULE = "colors_of_meaning.interface.cli.visualize_lossless"
 LOSSLESS_GALLERY_STARTUP_EVENT = "Rendering lossless corpus figures"
 BOOK = "author__work"
+PROBE_PROG = "colors-of-meaning-cli probe"
 
 
 @dataclass
@@ -60,6 +61,21 @@ def _run_probe(argv: List[str]) -> List[ProbeArgs]:
     with patch.object(sys, "argv", ["probe", *argv]):
         run_cli(recording_main, ProbeArgs)
     return recording_main.received
+
+
+def _run_probe_with_arguments(command_line: List[str], arguments: List[str]) -> List[ProbeArgs]:
+    recording_main = RecordingMain()
+    with patch.object(sys, "argv", ["probe", *command_line]):
+        run_cli(recording_main, ProbeArgs, args=arguments)
+    return recording_main.received
+
+
+def _exit_code_of_help(prog: str) -> object:
+    try:
+        run_cli(RecordingMain(), ProbeArgs, args=["--help"], prog=prog)
+    except SystemExit as exited:
+        return exited.code
+    return None
 
 
 def _ids_seen_by_main_and_after() -> Tuple[str, str]:
@@ -148,6 +164,27 @@ class TestRunCli:
         received = contextvars.Context().run(_run_probe, ["--name", "given"])
 
         assert_that(received[0].name).is_equal_to("given")
+
+    def test_should_parse_the_given_arguments_instead_of_the_command_line_when_arguments_are_given(
+        self, bare_package_logger: logging.Logger
+    ) -> None:
+        received = contextvars.Context().run(
+            _run_probe_with_arguments, ["--name", "from-command-line"], ["--name", "given"]
+        )
+
+        assert_that(received[0].name).is_equal_to("given")
+
+    def test_should_exit_cleanly_when_asked_for_help_under_a_given_prog(
+        self, bare_package_logger: logging.Logger
+    ) -> None:
+        assert_that(contextvars.Context().run(_exit_code_of_help, PROBE_PROG)).is_equal_to(0)
+
+    def test_should_name_the_given_prog_in_the_usage_line_when_asked_for_help(
+        self, bare_package_logger: logging.Logger, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        contextvars.Context().run(_exit_code_of_help, PROBE_PROG)
+
+        assert_that(capsys.readouterr().out).starts_with(f"usage: {PROBE_PROG} ")
 
     def test_should_attach_json_lines_handler_when_running(self, bare_package_logger: logging.Logger) -> None:
         contextvars.Context().run(_run_probe, [])
