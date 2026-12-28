@@ -39,17 +39,10 @@ from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository
 from colors_of_meaning.application.use_case.train_color_mapping_use_case import (
     TrainColorMappingUseCase,
 )
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
-    AGNewsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter import (
-    IMDBDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
-    NewsgroupsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
-    DocumentCorpusDatasetAdapter,
+from colors_of_meaning.infrastructure.dataset.dataset_registry import (
+    DocumentCorpusOptions,
+    create_dataset_repository,
+    create_document_corpus,
 )
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.shared.correlation_id import current_correlation_id
@@ -84,18 +77,6 @@ def _create_codebook_factory(color_mapper: ColorMapper) -> ColorCodebookFactory:
     return LearnedColorCodebookFactory(color_mapper=color_mapper)
 
 
-def _create_dataset_adapter(dataset_name: str) -> DatasetRepository:
-    adapters: dict[str, type[DatasetRepository]] = {
-        "ag_news": AGNewsDatasetAdapter,
-        "imdb": IMDBDatasetAdapter,
-        "newsgroups": NewsgroupsDatasetAdapter,
-    }
-    adapter_class = adapters.get(dataset_name)
-    if adapter_class is None:
-        raise ValueError(f"Unknown dataset: {dataset_name}. Supported: {list(adapters.keys())}")
-    return adapter_class()
-
-
 def _create_color_mapper(args: TrainArgs, config: SynestheticConfig) -> ColorMapper:
     color_mapper = create_color_mapper(args.mapper_type, config)
     if args.mapper_type == "structured":
@@ -116,7 +97,7 @@ def _log_structured_setup(config: SynestheticConfig) -> None:
 
 
 def _load_supervised_data(config: SynestheticConfig) -> tuple:
-    dataset_adapter = _create_dataset_adapter(config.dataset.name)
+    dataset_adapter = create_dataset_repository(config.dataset.name)
     samples = dataset_adapter.get_samples(
         split=config.dataset.train_split,
         max_samples=config.dataset.max_samples,
@@ -162,14 +143,16 @@ def _resolve_paragraphs_per_work(args: TrainArgs, config: SynestheticConfig) -> 
     return config.dataset.paragraphs_per_work
 
 
-def _build_document_corpus(args: TrainArgs, config: SynestheticConfig) -> DocumentCorpusDatasetAdapter:
-    return DocumentCorpusDatasetAdapter(
-        documents_dir=args.documents_dir,
-        min_paragraph_chars=args.min_paragraph_chars,
-        paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
-        split_strategy=args.split_strategy,
-        validation_fraction=args.validation_fraction,
-        test_fraction=args.test_fraction,
+def _build_document_corpus(args: TrainArgs, config: SynestheticConfig) -> DatasetRepository:
+    return create_document_corpus(
+        DocumentCorpusOptions(
+            documents_dir=args.documents_dir,
+            min_paragraph_chars=args.min_paragraph_chars,
+            paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
+            split_strategy=args.split_strategy,
+            validation_fraction=args.validation_fraction,
+            test_fraction=args.test_fraction,
+        )
     )
 
 

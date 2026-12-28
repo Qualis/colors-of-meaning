@@ -17,10 +17,12 @@ from colors_of_meaning.application.use_case.train_color_mapping_use_case import 
 )
 from colors_of_meaning.domain.model.authorship_report import AuthorshipScalingPoint
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
-from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
-    DocumentCorpusDatasetAdapter,
+from colors_of_meaning.infrastructure.dataset.dataset_registry import (
+    DocumentCorpusOptions,
+    create_document_corpus,
 )
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
@@ -67,7 +69,7 @@ class AuthorshipScalingSweep:
     def __init__(
         self,
         config: SynestheticConfig,
-        reference_adapter: DocumentCorpusDatasetAdapter,
+        reference_adapter: DatasetRepository,
         embedding_adapter: SentenceEmbeddingAdapter,
         documents_dir: str,
         min_paragraph_chars: int,
@@ -161,19 +163,19 @@ class AuthorshipScalingSweep:
         self._run_training(mapper, codebook, train_embeddings, selector, cap, seed)
         return mapper, codebook, len(train_texts)
 
-    def _corpus_at_cap(self, cap: int) -> DocumentCorpusDatasetAdapter:
-        return DocumentCorpusDatasetAdapter(
-            documents_dir=self.documents_dir,
-            min_paragraph_chars=self.min_paragraph_chars,
-            paragraphs_per_work=cap,
-            split_strategy=self.split_strategy,
-            validation_fraction=self.validation_fraction,
-            test_fraction=self.test_fraction,
+    def _corpus_at_cap(self, cap: int) -> DatasetRepository:
+        return create_document_corpus(
+            DocumentCorpusOptions(
+                documents_dir=self.documents_dir,
+                min_paragraph_chars=self.min_paragraph_chars,
+                paragraphs_per_work=cap,
+                split_strategy=self.split_strategy,
+                validation_fraction=self.validation_fraction,
+                test_fraction=self.test_fraction,
+            )
         )
 
-    def _texts_labels(
-        self, adapter: DocumentCorpusDatasetAdapter, split: str, seed: int
-    ) -> Tuple[List[str], npt.NDArray]:
+    def _texts_labels(self, adapter: DatasetRepository, split: str, seed: int) -> Tuple[List[str], npt.NDArray]:
         samples = adapter.get_samples(split=split, max_samples=self.config.dataset.max_samples, seed=seed)
         return [sample.text for sample in samples], np.array([sample.label for sample in samples])
 
@@ -192,7 +194,7 @@ class AuthorshipScalingSweep:
 
     def _selector(
         self,
-        adapter: DocumentCorpusDatasetAdapter,
+        adapter: DatasetRepository,
         mapper: ColorMapper,
         codebook: ColorCodebook,
         train_embeddings: npt.NDArray,

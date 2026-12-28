@@ -30,11 +30,14 @@ def _scripted_results() -> List[AblationResult]:
 
 
 def _run_main(
-    tmp_path: Path, scripted_results: List[AblationResult], distance: Tuple[str, ...] = ("wasserstein", "cosine")
-) -> Tuple[Mock, Path, Mock]:
+    tmp_path: Path,
+    scripted_results: List[AblationResult],
+    distance: Tuple[str, ...] = ("wasserstein", "cosine"),
+    dataset_name: str = "ag_news",
+) -> Tuple[Mock, Path, Mock, Mock]:
     output_path = tmp_path / "sweep.json"
     args = AblateArgs(
-        config="configs/base.yaml", dataset="ag_news", distance=list(distance), output_path=str(output_path)
+        config="configs/base.yaml", dataset=dataset_name, distance=list(distance), output_path=str(output_path)
     )
     with ExitStack() as stack:
         config = Mock()
@@ -50,7 +53,8 @@ def _run_main(
         sample = Mock()
         sample.text = "a sentence."
         dataset.get_samples.return_value = [sample]
-        stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.AGNewsDatasetAdapter")).return_value = dataset
+        registry = stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.create_dataset_repository"))
+        registry.return_value = dataset
 
         embedding_adapter = Mock()
         embedding_adapter.encode_batch.return_value = np.zeros((1, 3), dtype=np.float32)
@@ -69,7 +73,7 @@ def _run_main(
 
         print_mock = stack.enter_context(patch("builtins.print"))
         main(args)
-    return print_mock, output_path, use_case_class
+    return print_mock, output_path, use_case_class, registry
 
 
 def _printed_lines(print_mock: Mock) -> List[str]:
@@ -143,19 +147,27 @@ class TestAblateCLI:
         assert _structure_sample_budget(config) == 10
 
     def test_should_sweep_the_requested_distances_when_main_runs(self, tmp_path: Path) -> None:
-        _, _, use_case_class = _run_main(tmp_path, _scripted_results(), distance=("sinkhorn", "cosine"))
+        _, _, use_case_class, _ = _run_main(tmp_path, _scripted_results(), distance=("sinkhorn", "cosine"))
 
         assert use_case_class.call_args.kwargs["metric_names"] == ["sinkhorn", "cosine"]
 
+    def test_should_sweep_over_the_repository_the_registry_builds_for_the_named_dataset(self, tmp_path: Path) -> None:
+        _, _, use_case_class, registry = _run_main(tmp_path, _scripted_results(), dataset_name="newsgroups")
+
+        assert (registry.call_args.args, use_case_class.call_args.kwargs["dataset_repository"]) == (
+            ("newsgroups",),
+            registry.return_value,
+        )
+
     def test_should_write_artifact_with_row_per_cell_when_main_runs(self, tmp_path: Path) -> None:
-        _, output_path, _ = _run_main(tmp_path, _scripted_results())
+        _, output_path, _, _ = _run_main(tmp_path, _scripted_results())
 
         written = json.loads(output_path.read_text())
 
         assert_that(written).is_length(2)
 
     def test_should_print_row_per_cell_when_main_runs(self, tmp_path: Path) -> None:
-        print_mock, _, _ = _run_main(tmp_path, _scripted_results())
+        print_mock, _, _, _ = _run_main(tmp_path, _scripted_results())
 
         data_rows = [line for line in _printed_lines(print_mock) if line.startswith("grid4096 |")]
 

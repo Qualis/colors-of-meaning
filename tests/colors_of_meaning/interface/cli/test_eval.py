@@ -1,7 +1,7 @@
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, create_autospec, patch
+from unittest.mock import Mock, call, create_autospec, patch
 
 import pytest
 import tyro
@@ -25,12 +25,13 @@ from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.domain.service.metrics_calculator import MetricsCalculator
 from colors_of_meaning.domain.service.retriever import Retriever
+from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
 
 CLI = "colors_of_meaning.interface.cli.eval"
 CLASSIFICATION_COLLABORATORS = (
     "SynestheticConfig",
-    "AGNewsDatasetAdapter",
-    "IMDBDatasetAdapter",
+    "create_dataset_repository",
+    "create_document_corpus",
     "SklearnMetricsCalculator",
     "TFIDFClassifier",
     "HNSWClassifier",
@@ -42,8 +43,8 @@ CLASSIFICATION_COLLABORATORS = (
     "EncodeDocumentUseCase",
 )
 PORTS_BUILT_BY = {
-    "AGNewsDatasetAdapter": DatasetRepository,
-    "IMDBDatasetAdapter": DatasetRepository,
+    "create_dataset_repository": DatasetRepository,
+    "create_document_corpus": DatasetRepository,
     "SklearnMetricsCalculator": MetricsCalculator,
     "TFIDFClassifier": Classifier,
     "HNSWClassifier": Classifier,
@@ -59,27 +60,70 @@ def _retrieval_evaluation(bits_per_token=None) -> RetrievalEvaluation:
     return RetrievalEvaluation(result=result, ndcg_at_k={1: 0.6, 5: 0.8})
 
 
+DOCUMENTS_ARGS = EvalArgs(
+    source="documents",
+    documents_dir="docs",
+    min_paragraph_chars=150,
+    paragraphs_per_work=90,
+    split_strategy="paragraph",
+    validation_fraction=0.3,
+    test_fraction=0.1,
+)
+
+
 class TestEvalDocumentsSource:
     @patch("builtins.print")
-    @patch("colors_of_meaning.interface.cli.eval.DocumentCorpusDatasetAdapter")
-    def test_should_build_document_corpus_when_source_is_documents(self, mock_adapter: Mock, _print: Mock) -> None:
+    @patch(f"{CLI}.create_document_corpus")
+    def test_should_build_document_corpus_when_source_is_documents(self, mock_builder: Mock, _print: Mock) -> None:
         result = _build_dataset_repository(EvalArgs(source="documents"), Mock())
 
-        assert result is mock_adapter.return_value
+        assert result is mock_builder.return_value
 
     @patch("builtins.print")
-    @patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter")
-    def test_should_build_hugging_face_adapter_when_source_is_dataset(self, mock_agnews: Mock, _print: Mock) -> None:
-        result = _build_dataset_repository(EvalArgs(source="dataset", dataset="ag_news"), Mock())
+    @patch(f"{CLI}.create_dataset_repository")
+    def test_should_build_the_named_dataset_through_the_registry_when_source_is_dataset(
+        self, mock_registry: Mock, _print: Mock
+    ) -> None:
+        result = _build_dataset_repository(EvalArgs(source="dataset", dataset="imdb"), Mock())
 
-        assert result is mock_agnews.return_value
+        assert (result, mock_registry.call_args_list) == (mock_registry.return_value, [call("imdb")])
+
+    @patch(f"{CLI}.create_dataset_repository")
+    def test_should_announce_the_dataset_by_its_display_name_when_source_is_dataset(self, _registry: Mock) -> None:
+        with patch("builtins.print") as print_mock:
+            _build_dataset_repository(EvalArgs(source="dataset", dataset="newsgroups"), Mock())
+
+        print_mock.assert_called_once_with("Loading 20 Newsgroups dataset...")
 
     @patch("builtins.print")
-    @patch("colors_of_meaning.interface.cli.eval.DocumentCorpusDatasetAdapter")
-    def test_should_pass_documents_dir_to_the_corpus_adapter(self, mock_adapter: Mock, _print: Mock) -> None:
-        _build_document_corpus(EvalArgs(source="documents", documents_dir="docs"), Mock())
+    @patch(f"{CLI}.create_document_corpus")
+    def test_should_pass_every_corpus_flag_to_the_document_corpus_builder(
+        self, mock_builder: Mock, _print: Mock
+    ) -> None:
+        _build_document_corpus(DOCUMENTS_ARGS, Mock())
 
-        assert mock_adapter.call_args.kwargs["documents_dir"] == "docs"
+        mock_builder.assert_called_once_with(
+            DocumentCorpusOptions(
+                documents_dir="docs",
+                min_paragraph_chars=150,
+                paragraphs_per_work=90,
+                split_strategy="paragraph",
+                validation_fraction=0.3,
+                test_fraction=0.1,
+            )
+        )
+
+    @patch("builtins.print")
+    @patch(f"{CLI}.create_document_corpus")
+    def test_should_take_the_configured_paragraphs_per_work_when_the_flag_is_omitted(
+        self, mock_builder: Mock, _print: Mock
+    ) -> None:
+        config = Mock()
+        config.dataset.paragraphs_per_work = 300
+
+        _build_document_corpus(EvalArgs(source="documents"), config)
+
+        assert mock_builder.call_args.args[0].paragraphs_per_work == 300
 
 
 def _evaluation_config() -> Mock:
@@ -153,7 +197,7 @@ class TestEvalCLI:
         patched.EvaluateUseCase.assert_called_once_with(
             patched.TFIDFClassifier.return_value,
             patched.SklearnMetricsCalculator.return_value,
-            patched.AGNewsDatasetAdapter.return_value,
+            patched.create_dataset_repository.return_value,
         )
 
     def test_should_evaluate_without_bits_per_token_when_method_is_tfidf(self) -> None:
@@ -164,7 +208,7 @@ class TestEvalCLI:
         )
 
     @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter")
+    @patch("colors_of_meaning.interface.cli.eval.create_dataset_repository")
     @patch("colors_of_meaning.interface.cli.eval.TFIDFClassifier")
     @patch("colors_of_meaning.interface.cli.eval.EvaluateUseCase")
     @patch("colors_of_meaning.interface.cli.eval.SklearnMetricsCalculator")
@@ -280,7 +324,7 @@ class TestEvalCLI:
         assert "Bits per token: 12.00" in _printed_text(patched.print)
 
     @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.eval.AGNewsDatasetAdapter")
+    @patch("colors_of_meaning.interface.cli.eval.create_dataset_repository")
     def test_should_raise_error_for_unknown_method(
         self,
         mock_dataset_class: Mock,
@@ -313,7 +357,7 @@ class TestEvalCLI:
         patched.EvaluateUseCase.assert_called_once_with(
             patched.HNSWClassifier.return_value,
             patched.SklearnMetricsCalculator.return_value,
-            patched.AGNewsDatasetAdapter.return_value,
+            patched.create_dataset_repository.return_value,
         )
         patched.EvaluateUseCase.return_value.execute.assert_called_once_with(
             bits_per_token=None, max_samples=400, seed=7
@@ -447,14 +491,16 @@ def _run_retrieval(args: EvalArgs) -> SimpleNamespace:
     with ExitStack() as stack:
         patched = SimpleNamespace(
             config_class=stack.enter_context(patch(f"{CLI}.SynestheticConfig")),
-            dataset_class=stack.enter_context(patch(f"{CLI}.AGNewsDatasetAdapter")),
+            dataset_class=stack.enter_context(patch(f"{CLI}.create_dataset_repository")),
+            corpus_builder=stack.enter_context(patch(f"{CLI}.create_document_corpus")),
             create_retriever=stack.enter_context(patch(f"{CLI}._create_retriever")),
             use_case_class=stack.enter_context(patch(f"{CLI}.RetrievalEvaluateUseCase", autospec=True)),
             metrics_class=stack.enter_context(patch(f"{CLI}.SklearnMetricsCalculator")),
         )
-        stack.enter_context(patch("builtins.print"))
+        patched.print = stack.enter_context(patch("builtins.print"))
         patched.config_class.from_yaml.return_value = config
         patched.dataset_class.return_value = create_autospec(DatasetRepository, instance=True)
+        patched.corpus_builder.return_value = create_autospec(DatasetRepository, instance=True)
         patched.metrics_class.return_value = create_autospec(MetricsCalculator, instance=True)
         patched.retriever = create_autospec(Retriever, instance=True)
         patched.create_retriever.return_value = (patched.retriever, 12.0)
@@ -477,3 +523,70 @@ class TestEvalRetrievalMain:
         patched.use_case_class.return_value.execute.assert_called_once_with(
             bits_per_token=12.0, max_samples=400, seed=7
         )
+
+
+def _printed_lines_starting(print_mock: Mock, prefix: str) -> list:
+    return [line for line in _printed_text(print_mock).splitlines() if line.startswith(prefix)]
+
+
+class TestEvalDatasetLabel:
+    def test_should_label_the_classification_results_documents_when_source_is_documents(self) -> None:
+        patched = _run_classification(
+            EvalArgs(source="documents", dataset="imdb", method="tfidf"), _evaluation_result({})
+        )
+
+        assert _printed_lines_starting(patched.print, "Dataset:") == ["Dataset: documents"]
+
+    def test_should_announce_the_classification_on_documents_when_source_is_documents(self) -> None:
+        patched = _run_classification(
+            EvalArgs(source="documents", dataset="imdb", method="tfidf"), _evaluation_result({})
+        )
+
+        assert _printed_lines_starting(patched.print, "Evaluating") == [
+            "Evaluating on documents with tfidf method (limited to 400 samples per split)..."
+        ]
+
+    def test_should_label_the_classification_results_with_the_dataset_when_source_is_dataset(self) -> None:
+        patched = _run_classification(EvalArgs(dataset="imdb", method="tfidf"), _evaluation_result({}))
+
+        assert _printed_lines_starting(patched.print, "Dataset:") == ["Dataset: imdb"]
+
+    def test_should_announce_the_classification_on_the_dataset_when_source_is_dataset(self) -> None:
+        patched = _run_classification(EvalArgs(dataset="imdb", method="tfidf"), _evaluation_result({}))
+
+        assert _printed_lines_starting(patched.print, "Evaluating") == [
+            "Evaluating on imdb with tfidf method (limited to 400 samples per split)..."
+        ]
+
+    def test_should_label_the_retrieval_results_with_the_dataset_when_source_is_dataset(self) -> None:
+        with patch("builtins.print") as print_mock:
+            _print_retrieval_results(EvalArgs(dataset="newsgroups", method="hnsw"), _retrieval_evaluation())
+
+        assert _printed_lines_starting(print_mock, "Dataset:") == ["Dataset: newsgroups"]
+
+    def test_should_announce_the_retrieval_on_the_dataset_when_source_is_dataset(self) -> None:
+        patched = _run_retrieval(EvalArgs(dataset="newsgroups", method="color", task="retrieval"))
+
+        assert _printed_lines_starting(patched.print, "Evaluating") == [
+            "Evaluating retrieval on newsgroups with color method (limited to 400 samples per split)..."
+        ]
+
+    def test_should_label_the_retrieval_results_documents_when_source_is_documents(self) -> None:
+        with patch("builtins.print") as print_mock:
+            _print_retrieval_results(
+                EvalArgs(source="documents", dataset="newsgroups", method="hnsw"), _retrieval_evaluation()
+            )
+
+        assert _printed_lines_starting(print_mock, "Dataset:") == ["Dataset: documents"]
+
+    def test_should_announce_the_retrieval_on_documents_when_source_is_documents(self) -> None:
+        patched = _run_retrieval(EvalArgs(source="documents", method="color", task="retrieval"))
+
+        assert _printed_lines_starting(patched.print, "Evaluating") == [
+            "Evaluating retrieval on documents with color method (limited to 400 samples per split)..."
+        ]
+
+    def test_should_evaluate_retrieval_over_the_document_corpus_when_source_is_documents(self) -> None:
+        patched = _run_retrieval(EvalArgs(source="documents", method="color", task="retrieval"))
+
+        assert patched.use_case_class.call_args.args[2] is patched.corpus_builder.return_value

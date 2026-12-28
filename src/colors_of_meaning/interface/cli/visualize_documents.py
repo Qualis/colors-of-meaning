@@ -15,8 +15,10 @@ from colors_of_meaning.application.use_case.visualize_documents_use_case import 
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
-from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
-    DocumentCorpusDatasetAdapter,
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.infrastructure.dataset.dataset_registry import (
+    DocumentCorpusOptions,
+    create_document_corpus,
 )
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
@@ -54,7 +56,7 @@ class VisualizeDocumentsArgs:
     split_strategy: Literal["work", "paragraph"] = "work"
     validation_fraction: float = 0.2
     test_fraction: float = 0.2
-    figure_split: str = "train"
+    figure_split: Literal["train", "validation", "test"] = "train"
     max_figure_samples: Optional[int] = 2000
     leading_paragraphs: int = 40
     output_dir: str = "reports/figures"
@@ -85,14 +87,16 @@ def _resolve_paragraphs_per_work(args: VisualizeDocumentsArgs, config: Synesthet
     return config.dataset.paragraphs_per_work
 
 
-def _build_document_corpus(args: VisualizeDocumentsArgs, config: SynestheticConfig) -> DocumentCorpusDatasetAdapter:
-    return DocumentCorpusDatasetAdapter(
-        documents_dir=args.documents_dir,
-        min_paragraph_chars=args.min_paragraph_chars,
-        paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
-        split_strategy=args.split_strategy,
-        validation_fraction=args.validation_fraction,
-        test_fraction=args.test_fraction,
+def _build_document_corpus(args: VisualizeDocumentsArgs, config: SynestheticConfig) -> DatasetRepository:
+    return create_document_corpus(
+        DocumentCorpusOptions(
+            documents_dir=args.documents_dir,
+            min_paragraph_chars=args.min_paragraph_chars,
+            paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
+            split_strategy=args.split_strategy,
+            validation_fraction=args.validation_fraction,
+            test_fraction=args.test_fraction,
+        )
     )
 
 
@@ -111,7 +115,7 @@ def _encode_paragraph(
 def _encode_paragraph_documents(
     args: VisualizeDocumentsArgs,
     config: SynestheticConfig,
-    adapter: DocumentCorpusDatasetAdapter,
+    adapter: DatasetRepository,
     encode_use_case: EncodeDocumentUseCase,
     embedding_adapter: SentenceEmbeddingAdapter,
 ) -> Tuple[List[ColoredDocument], List[int], List[str]]:

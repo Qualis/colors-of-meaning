@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Sequence
+from typing import Callable, List, Literal, Sequence
 
 from colors_of_meaning.application.use_case.evaluate_interpretability_use_case import (
     EvaluateInterpretabilityUseCase,
@@ -15,12 +15,9 @@ from colors_of_meaning.domain.model.interpretability_report import (
     AxisAssociation,
     InterpretabilityReport,
 )
-from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.service.concreteness_lexicon import ConcretenessLexicon
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import AGNewsDatasetAdapter
-from colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter import IMDBDatasetAdapter
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import NewsgroupsDatasetAdapter
+from colors_of_meaning.infrastructure.dataset.dataset_registry import DATASET_DISPLAY_NAMES, create_dataset_repository
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import SentenceEmbeddingAdapter
 from colors_of_meaning.infrastructure.evaluation.sklearn_interpretability_evaluator import (
     SklearnInterpretabilityEvaluator,
@@ -31,19 +28,13 @@ from colors_of_meaning.infrastructure.evaluation.sklearn_interpretability_refere
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
 from colors_of_meaning.infrastructure.ml.glasgow_concreteness_lexicon import GlasgowConcretenessLexicon
 from colors_of_meaning.infrastructure.ml.tsv_concreteness_lexicon import TsvConcretenessLexicon
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DatasetName, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
 logger = logging.getLogger(__name__)
 
-SENTIMENT_DATASET = "imdb"
-DATASET_ADAPTERS: Dict[str, type[DatasetRepository]] = {
-    "imdb": IMDBDatasetAdapter,
-    "ag_news": AGNewsDatasetAdapter,
-    "newsgroups": NewsgroupsDatasetAdapter,
-}
-DATASET_NAMES: Dict[str, str] = {"imdb": "IMDB", "ag_news": "AG News", "newsgroups": "20 Newsgroups"}
+SENTIMENT_DATASET: DatasetName = "imdb"
 TopicDataset = Literal["ag_news", "newsgroups"]
 DEFAULT_TOPIC_DATASETS: List[TopicDataset] = ["ag_news", "newsgroups"]
 SPECIFICITY_COLUMNS = (SENTIMENT_SIGNAL, CONCRETENESS_SIGNAL, PLACEHOLDER_CONCRETENESS_SIGNAL, LENGTH_SIGNAL)
@@ -95,14 +86,16 @@ def _untrained_mapper_factory(config: SynestheticConfig) -> Callable[[int], Colo
     return untrained_mapper
 
 
-def _corpus(dataset: str, mapper: ColorMapper, config: SynestheticConfig, max_samples: int) -> InterpretabilityCorpus:
-    adapter = DATASET_ADAPTERS[dataset]()
+def _corpus(
+    dataset: DatasetName, mapper: ColorMapper, config: SynestheticConfig, max_samples: int
+) -> InterpretabilityCorpus:
+    adapter = create_dataset_repository(dataset)
     seed = config.training.seed
     train_samples = adapter.get_samples(
         split=config.dataset.train_split, max_samples=config.dataset.max_samples, seed=seed
     )
     test_samples = adapter.get_samples(split=config.dataset.test_split, max_samples=max_samples, seed=seed)
-    return InterpretabilityCorpus(DATASET_NAMES[dataset], mapper, train_samples, test_samples)
+    return InterpretabilityCorpus(DATASET_DISPLAY_NAMES[dataset], mapper, train_samples, test_samples)
 
 
 def _build_use_case(

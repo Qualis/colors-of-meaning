@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import List, Tuple
 from unittest.mock import Mock
 
+from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
 from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
     DocumentCorpusDatasetAdapter,
 )
@@ -193,7 +194,7 @@ class TestTrainAndEval:
 
 class TestTrainProjector:
     def _patch_collaborators(self, mocker) -> None:
-        adapter = mocker.patch(f"{MODULE}.DocumentCorpusDatasetAdapter").return_value
+        adapter = mocker.patch(f"{MODULE}.create_document_corpus").return_value
         adapter.get_samples.side_effect = _samples_for_split
         for name in (
             "SupervisedPyTorchColorMapper",
@@ -207,6 +208,31 @@ class TestTrainProjector:
             "FileColorCodebookRepository",
         ):
             mocker.patch(f"{MODULE}.{name}")
+
+    def test_should_build_the_corpus_at_the_cap_from_the_sweeps_corpus_options(self, mocker) -> None:
+        self._patch_collaborators(mocker)
+        builder = mocker.patch(f"{MODULE}.create_document_corpus")
+        builder.return_value.get_samples.side_effect = _samples_for_split
+        sweep = _build_sweep(
+            documents_dir="docs",
+            min_paragraph_chars=150,
+            split_strategy="paragraph",
+            validation_fraction=0.3,
+            test_fraction=0.1,
+        )
+
+        sweep._train_projector(300, 0)
+
+        builder.assert_called_once_with(
+            DocumentCorpusOptions(
+                documents_dir="docs",
+                min_paragraph_chars=150,
+                paragraphs_per_work=300,
+                split_strategy="paragraph",
+                validation_fraction=0.3,
+                test_fraction=0.1,
+            )
+        )
 
     def test_should_return_the_train_paragraph_count(self, mocker) -> None:
         self._patch_collaborators(mocker)

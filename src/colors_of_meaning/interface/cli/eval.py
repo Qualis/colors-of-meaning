@@ -1,23 +1,17 @@
 from dataclasses import dataclass, field
 from typing import List, Literal, Optional
 
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
-    AGNewsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter import (
-    IMDBDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
-    NewsgroupsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
-    DocumentCorpusDatasetAdapter,
+from colors_of_meaning.infrastructure.dataset.dataset_registry import (
+    DATASET_DISPLAY_NAMES,
+    DocumentCorpusOptions,
+    create_dataset_repository,
+    create_document_corpus,
 )
 from colors_of_meaning.infrastructure.evaluation.sklearn_metrics_calculator import (
     SklearnMetricsCalculator,
@@ -53,6 +47,8 @@ from colors_of_meaning.domain.service.retriever import Retriever
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
+DOCUMENT_CORPUS_LABEL = "documents"
+
 
 @dataclass
 class EvalArgs:
@@ -76,15 +72,9 @@ class EvalArgs:
     test_fraction: float = 0.2
 
 
-def _setup_dataset(dataset_name: str) -> DatasetRepository:
-    dataset_adapters = {
-        "ag_news": (AGNewsDatasetAdapter, "Loading AG News dataset..."),
-        "imdb": (IMDBDatasetAdapter, "Loading IMDB dataset..."),
-        "newsgroups": (NewsgroupsDatasetAdapter, "Loading 20 Newsgroups dataset..."),
-    }
-    adapter_class, message = dataset_adapters[dataset_name]
-    print(message)
-    return adapter_class()
+def _setup_dataset(dataset_name: DatasetName) -> DatasetRepository:
+    print(f"Loading {DATASET_DISPLAY_NAMES[dataset_name]} dataset...")
+    return create_dataset_repository(dataset_name)
 
 
 def _build_dataset_repository(args: EvalArgs, config: SynestheticConfig) -> DatasetRepository:
@@ -101,13 +91,15 @@ def _resolve_paragraphs_per_work(args: EvalArgs, config: SynestheticConfig) -> i
 
 def _build_document_corpus(args: EvalArgs, config: SynestheticConfig) -> DatasetRepository:
     print(f"Loading document corpus from {args.documents_dir}...")
-    return DocumentCorpusDatasetAdapter(
-        documents_dir=args.documents_dir,
-        min_paragraph_chars=args.min_paragraph_chars,
-        paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
-        split_strategy=args.split_strategy,
-        validation_fraction=args.validation_fraction,
-        test_fraction=args.test_fraction,
+    return create_document_corpus(
+        DocumentCorpusOptions(
+            documents_dir=args.documents_dir,
+            min_paragraph_chars=args.min_paragraph_chars,
+            paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
+            split_strategy=args.split_strategy,
+            validation_fraction=args.validation_fraction,
+            test_fraction=args.test_fraction,
+        )
     )
 
 
@@ -162,9 +154,15 @@ def _create_retriever(args: EvalArgs, config: SynestheticConfig) -> tuple:
     raise ValueError(f"Unknown method: {args.method}")
 
 
+def _dataset_label(args: EvalArgs) -> str:
+    if args.source == "documents":
+        return DOCUMENT_CORPUS_LABEL
+    return args.dataset
+
+
 def _print_results(args: EvalArgs, result: EvaluationResult) -> None:
     print("\n=== Evaluation Results ===")
-    print(f"Dataset: {args.dataset}")
+    print(f"Dataset: {_dataset_label(args)}")
     print(f"Method: {args.method}")
     if args.method == "color":
         print(f"Distance: {args.distance}")
@@ -180,7 +178,7 @@ def _print_results(args: EvalArgs, result: EvaluationResult) -> None:
 def _print_retrieval_results(args: EvalArgs, evaluation: RetrievalEvaluation) -> None:
     result = evaluation.result
     print("\n=== Retrieval Evaluation Results ===")
-    print(f"Dataset: {args.dataset}")
+    print(f"Dataset: {_dataset_label(args)}")
     print(f"Method: {args.method}")
     if args.method == "color":
         print(f"Distance: {args.distance}")
@@ -205,7 +203,7 @@ def _run_classification(args: EvalArgs, config: SynestheticConfig, dataset_repo:
     evaluate_use_case = EvaluateUseCase(classifier, SklearnMetricsCalculator(), dataset_repo)
     max_samples = _resolve_max_samples(args, config)
     limit_msg = f" (limited to {max_samples} samples per split)" if max_samples else ""
-    print(f"Evaluating on {args.dataset} with {args.method} method{limit_msg}...")
+    print(f"Evaluating on {_dataset_label(args)} with {args.method} method{limit_msg}...")
     result = evaluate_use_case.execute(
         bits_per_token=bits_per_token, max_samples=max_samples, seed=config.training.seed
     )
@@ -218,7 +216,7 @@ def _run_retrieval(args: EvalArgs, config: SynestheticConfig, dataset_repo: Data
     use_case = RetrievalEvaluateUseCase(retriever, SklearnMetricsCalculator(), dataset_repo, args.k_values)
     max_samples = _resolve_max_samples(args, config)
     limit_msg = f" (limited to {max_samples} samples per split)" if max_samples else ""
-    print(f"Evaluating retrieval on {args.dataset} with {args.method} method{limit_msg}...")
+    print(f"Evaluating retrieval on {_dataset_label(args)} with {args.method} method{limit_msg}...")
     evaluation = use_case.execute(bits_per_token=bits_per_token, max_samples=max_samples, seed=config.training.seed)
     _print_retrieval_results(args, evaluation)
 

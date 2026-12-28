@@ -12,7 +12,6 @@ from colors_of_meaning.interface.cli.train import (
     _select_evaluation_embeddings,
     _create_color_mapper,
     _create_codebook_factory,
-    _create_dataset_adapter,
     _load_supervised_data,
     _load_texts_from_file,
     _load_training_data,
@@ -27,9 +26,7 @@ from colors_of_meaning.interface.cli.train import (
     _uses_label_sentiment,
     _execute_training,
 )
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
-    NewsgroupsDatasetAdapter,
-)
+from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
 from colors_of_meaning.infrastructure.ml.learned_color_codebook_factory import (
     LearnedColorCodebookFactory,
 )
@@ -85,14 +82,46 @@ def _texts_file(tmp_path: Path) -> str:
 
 
 class TestDocumentsSource:
-    @patch("colors_of_meaning.interface.cli.train.DocumentCorpusDatasetAdapter")
-    def test_should_build_document_corpus_with_the_requested_split_strategy(self, mock_adapter: Mock) -> None:
-        _build_document_corpus(TrainArgs(source="documents", split_strategy="paragraph"), Mock())
+    @patch(f"{TRAIN}.create_document_corpus")
+    def test_should_pass_every_corpus_flag_to_the_document_corpus_builder(self, mock_builder: Mock) -> None:
+        args = TrainArgs(
+            source="documents",
+            documents_dir="docs",
+            min_paragraph_chars=150,
+            paragraphs_per_work=90,
+            split_strategy="paragraph",
+            validation_fraction=0.3,
+            test_fraction=0.1,
+        )
 
-        assert mock_adapter.call_args.kwargs["split_strategy"] == "paragraph"
+        _build_document_corpus(args, Mock())
+
+        mock_builder.assert_called_once_with(
+            DocumentCorpusOptions(
+                documents_dir="docs",
+                min_paragraph_chars=150,
+                paragraphs_per_work=90,
+                split_strategy="paragraph",
+                validation_fraction=0.3,
+                test_fraction=0.1,
+            )
+        )
+
+    @patch(f"{TRAIN}.create_document_corpus")
+    def test_should_take_the_configured_paragraphs_per_work_when_the_flag_is_omitted(self, mock_builder: Mock) -> None:
+        config = Mock()
+        config.dataset.paragraphs_per_work = 300
+
+        _build_document_corpus(TrainArgs(source="documents"), config)
+
+        assert mock_builder.call_args.args[0].paragraphs_per_work == 300
+
+    @patch(f"{TRAIN}.create_document_corpus")
+    def test_should_return_the_corpus_the_builder_made(self, mock_builder: Mock) -> None:
+        assert _build_document_corpus(TrainArgs(source="documents"), Mock()) is mock_builder.return_value
 
     @patch("builtins.print")
-    @patch("colors_of_meaning.interface.cli.train.DocumentCorpusDatasetAdapter")
+    @patch(f"{TRAIN}.create_document_corpus")
     def test_should_return_author_labels_for_supervised_documents(self, mock_adapter: Mock, _print: Mock) -> None:
         mock_adapter.return_value.get_samples.return_value = [Mock(text="a", label=0), Mock(text="b", label=1)]
 
@@ -103,7 +132,7 @@ class TestDocumentsSource:
         assert list(labels) == [0, 1]
 
     @patch("builtins.print")
-    @patch("colors_of_meaning.interface.cli.train.DocumentCorpusDatasetAdapter")
+    @patch(f"{TRAIN}.create_document_corpus")
     def test_should_return_no_labels_for_unconstrained_documents(self, mock_adapter: Mock, _print: Mock) -> None:
         mock_adapter.return_value.get_samples.return_value = [Mock(text="a", label=0)]
 
@@ -315,30 +344,18 @@ class TestCreateColorMapper:
         assert isinstance(mapper, SupervisedPyTorchColorMapper)
 
 
-class TestCreateDatasetAdapter:
-    def test_should_create_ag_news_adapter(self) -> None:
-        adapter = _create_dataset_adapter("ag_news")
-
-        assert adapter is not None
-
-    def test_should_create_imdb_adapter(self) -> None:
-        adapter = _create_dataset_adapter("imdb")
-
-        assert adapter is not None
-
-    @patch("colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter.fetch_20newsgroups")
-    def test_should_create_newsgroups_adapter(self, _fetch_20newsgroups: Mock) -> None:
-        adapter = _create_dataset_adapter("newsgroups")
-
-        assert isinstance(adapter, NewsgroupsDatasetAdapter)
-
-    def test_should_raise_for_unknown_dataset(self) -> None:
-        with pytest.raises(ValueError, match="Unknown dataset"):
-            _create_dataset_adapter("nonexistent")
-
-
 class TestLoadSupervisedData:
-    @patch("colors_of_meaning.interface.cli.train._create_dataset_adapter")
+    @patch(f"{TRAIN}.create_dataset_repository")
+    def test_should_load_the_configured_dataset_through_the_registry(self, mock_registry: Mock) -> None:
+        mock_registry.return_value.get_samples.return_value = [Mock(text="hello", label=0)]
+        config = Mock()
+        config.dataset.name = "newsgroups"
+
+        _load_supervised_data(config)
+
+        mock_registry.assert_called_once_with("newsgroups")
+
+    @patch(f"{TRAIN}.create_dataset_repository")
     def test_should_load_texts_and_labels_from_dataset(self, mock_create_adapter: Mock) -> None:
         mock_adapter = Mock()
         mock_sample_1 = Mock(text="hello world", label=0)
@@ -356,7 +373,7 @@ class TestLoadSupervisedData:
         assert texts == ["hello world", "foo bar"]
         assert list(labels) == [0, 1]
 
-    @patch("colors_of_meaning.interface.cli.train._create_dataset_adapter")
+    @patch(f"{TRAIN}.create_dataset_repository")
     def test_should_forward_configured_seed_to_get_samples(self, mock_create_adapter: Mock) -> None:
         mock_adapter = Mock()
         mock_adapter.get_samples.return_value = [Mock(text="hello", label=0)]

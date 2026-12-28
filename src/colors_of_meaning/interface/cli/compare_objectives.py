@@ -28,15 +28,7 @@ from colors_of_meaning.domain.model.objective_comparison import (
 )
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
-    AGNewsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter import (
-    IMDBDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
-    NewsgroupsDatasetAdapter,
-)
+from colors_of_meaning.infrastructure.dataset.dataset_registry import create_dataset_repository
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
@@ -131,15 +123,6 @@ class CompareObjectivesArgs:
     committed_model_path: str = "artifacts/models/projector.pth"
     output_path: str = "reports/structure_objective.md"
     figure_path: str = "reports/figures/structure_objective.png"
-
-
-def _setup_dataset(dataset_name: str) -> DatasetRepository:
-    adapters: Dict[str, type[DatasetRepository]] = {
-        "ag_news": AGNewsDatasetAdapter,
-        "imdb": IMDBDatasetAdapter,
-        "newsgroups": NewsgroupsDatasetAdapter,
-    }
-    return adapters[dataset_name]()
 
 
 def _training_arm(arm: str) -> str:
@@ -290,7 +273,7 @@ def _build_evaluate_factory(
             create_distance_calculator(args.distance, codebook, config.distance),
             k=args.k_neighbors,
         )
-        return EvaluateUseCase(classifier, SklearnMetricsCalculator(), _setup_dataset(args.dataset))
+        return EvaluateUseCase(classifier, SklearnMetricsCalculator(), create_dataset_repository(args.dataset))
 
     return build
 
@@ -308,7 +291,7 @@ def _build_retrieval_factory(
             embedding_adapter, encode_use_case, create_distance_calculator(args.distance, codebook, config.distance)
         )
         return RetrievalEvaluateUseCase(
-            retriever, SklearnMetricsCalculator(), _setup_dataset(args.dataset), args.k_values
+            retriever, SklearnMetricsCalculator(), create_dataset_repository(args.dataset), args.k_values
         )
 
     return build
@@ -648,7 +631,7 @@ def main(args: CompareObjectivesArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
     correlation_id = current_correlation_id()
     _log_startup(args, correlation_id)
-    dataset_repository = _setup_dataset(args.dataset)
+    dataset_repository = create_dataset_repository(args.dataset)
     embedding_adapter = SentenceEmbeddingAdapter()
     codebook = load_codebook(args.codebook_path)
     train_embeddings = _encode_split(

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import List, Literal
 
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DatasetName, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
@@ -10,14 +10,9 @@ from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository
     FileColorCodebookRepository,
 )
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
-    AGNewsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter import (
-    IMDBDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
-    NewsgroupsDatasetAdapter,
+from colors_of_meaning.infrastructure.dataset.dataset_registry import (
+    DATASET_DISPLAY_NAMES,
+    create_dataset_repository,
 )
 from colors_of_meaning.domain.service.classifier import Classifier
 from colors_of_meaning.infrastructure.evaluation.color_histogram_classifier import (
@@ -62,15 +57,9 @@ class VisualizeArgs:
     max_samples: int = 500
 
 
-def _setup_dataset(dataset_name: str) -> DatasetRepository:
-    dataset_adapters = {
-        "ag_news": (AGNewsDatasetAdapter, "Loading AG News dataset..."),
-        "imdb": (IMDBDatasetAdapter, "Loading IMDB dataset..."),
-        "newsgroups": (NewsgroupsDatasetAdapter, "Loading 20 Newsgroups dataset..."),
-    }
-    adapter_class, message = dataset_adapters[dataset_name]
-    print(message)
-    return adapter_class()
+def _setup_dataset(dataset_name: DatasetName) -> DatasetRepository:
+    print(f"Loading {DATASET_DISPLAY_NAMES[dataset_name]} dataset...")
+    return create_dataset_repository(dataset_name)
 
 
 def _encode_samples(
