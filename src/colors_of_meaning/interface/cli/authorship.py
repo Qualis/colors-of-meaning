@@ -56,10 +56,12 @@ from colors_of_meaning.shared.synesthetic_config import DistanceMetric, MapperTy
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
+from colors_of_meaning.interface.cli.reproduce_command import reproduce_command
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_METHODS = ["color", "document_color", "document_code", "tfidf", "hnsw"]
+EXECUTION_ONLY_FIELDS = ("scaling_workers", "refresh_scaling")
 _HELD_OUT_WORKS_SPLIT = "test"
 _DOCUMENT_COLOR_METHODS = frozenset({"document_color", "document_code"})
 _WHOLE_TEXT_METHODS = _DOCUMENT_COLOR_METHODS | {"hnsw"}
@@ -322,20 +324,22 @@ def _provenance_line() -> str:
 
 
 def _reproduce_command(args: AuthorshipArgs) -> str:
-    return (
-        f"tox -e authorship -- --config {args.config} --model-path {args.model_path} "
-        f"--codebook-name {args.codebook_name} --mapper-type {args.mapper_type} "
-        f"--documents-dir {args.documents_dir} --paragraphs-per-work {args.paragraphs_per_work} "
-        f"--distance {args.distance} --methods {' '.join(args.methods)} --k-neighbors {args.k_neighbors} "
-        f"--split-strategy {args.split_strategy}"
+    return reproduce_command("authorship", args, execution_only=EXECUTION_ONLY_FIELDS)
+
+
+def _figures_args(args: AuthorshipArgs) -> VisualizeDocumentsArgs:
+    figures = VisualizeDocumentsArgs(
+        config=args.config,
+        model_path=args.model_path,
+        codebook_name=args.codebook_name,
+        mapper_type=args.mapper_type,
+        documents_dir=args.documents_dir,
     )
+    return resolve_flags(figures, SynestheticConfig.from_yaml(args.config)).args
 
 
 def _visualize_command(args: AuthorshipArgs) -> str:
-    return (
-        f"tox -e visualize_documents -- --config {args.config} --model-path {args.model_path} "
-        f"--codebook-name {args.codebook_name} --mapper-type {args.mapper_type}"
-    )
+    return reproduce_command("visualize_documents", _figures_args(args))
 
 
 def _figures_section(args: AuthorshipArgs) -> List[str]:

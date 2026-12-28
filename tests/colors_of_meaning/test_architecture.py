@@ -1,13 +1,32 @@
 import ast
+import dataclasses
+import importlib
 import sys
+from dataclasses import dataclass, field
 from functools import cache
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Dict, FrozenSet, List, Optional, Set, Tuple, TypeGuard, Union
+from typing import (
+    Annotated,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeGuard,
+    Union,
+    get_args,
+    get_type_hints,
+)
 
+import tyro
 from assertpy import assert_that
 from pytest_archon.collect import ImportMap, collect_imports, recurse_imports, walk
 from pytest_archon.rule import ConstraintPredicate, archrule
+
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig
 
 PACKAGE = "colors_of_meaning"
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src" / "colors_of_meaning"
@@ -1188,3 +1207,101 @@ def test_should_flag_only_the_imports_of_adapter_aliases_when_scanning_a_planted
     )
 
     assert_that(flagged).is_equal_to([_planted_alias_import(alias) for alias in PLANTED_ADAPTER_ALIASES])
+
+
+ARG_CONFIG_TYPE = type(tyro.conf.arg())
+
+
+@dataclass
+class PlantedNestedArgs:
+    value: int = 0
+
+
+@dataclass
+class PlantedCliArgs:
+    plain: int = 0
+    described: Annotated[int, tyro.conf.arg(help="described")] = 0
+    config_backed: Annotated[FromConfig[int], ConfigPath("training.seed")] = None
+    renamed: Annotated[int, tyro.conf.arg(name="other")] = 0
+    aliased: Annotated[int, tyro.conf.arg(aliases=("-a",))] = 0
+    nested: PlantedNestedArgs = field(default_factory=PlantedNestedArgs)
+    nested_in_a_list: List[PlantedNestedArgs] = field(default_factory=list)
+
+
+def _run_cli_args_names(path: Path) -> List[str]:
+    return [
+        ast.unparse(node.args[1])
+        for guard in _main_guards(path)
+        for node in ast.walk(guard)
+        if _is_call_to(node, "run_cli")
+    ]
+
+
+def _cli_args_types() -> List[type]:
+    return [
+        getattr(importlib.import_module(f"{CLI_PACKAGE}.{path.stem}"), args_name)  # nosemgrep
+        for path in sorted(CLI_ROOT.glob("*.py"))
+        for args_name in _run_cli_args_names(path)
+    ]
+
+
+def _annotation_parts(hint: object) -> List[object]:
+    return [hint, *(part for argument in get_args(hint) for part in _annotation_parts(argument))]
+
+
+def _renames_its_flag(part: object) -> bool:
+    return isinstance(part, ARG_CONFIG_TYPE) and part.name is not None
+
+
+def _aliases_its_flag(part: object) -> bool:
+    return isinstance(part, ARG_CONFIG_TYPE) and bool(part.aliases)
+
+
+def _is_nested_dataclass(part: object) -> bool:
+    return isinstance(part, type) and dataclasses.is_dataclass(part)
+
+
+UNRENDERABLE_FIELD_DETECTORS: Tuple[Tuple[str, Callable[[object], bool]], ...] = (
+    ("renamed flag", _renames_its_flag),
+    ("aliased flag", _aliases_its_flag),
+    ("nested dataclass", _is_nested_dataclass),
+)
+
+
+def _holds_a_part(hint: object, detects: Callable[[object], bool]) -> bool:
+    return any(detects(part) for part in _annotation_parts(hint))
+
+
+def _field_problems(args_type: type, field_name: str, hint: object) -> List[str]:
+    return [
+        f"{args_type.__name__}.{field_name}: {problem}"
+        for problem, detects in UNRENDERABLE_FIELD_DETECTORS
+        if _holds_a_part(hint, detects)
+    ]
+
+
+def _unrenderable_fields(args_type: type) -> List[str]:
+    return [
+        problem
+        for field_name, hint in get_type_hints(args_type, include_extras=True).items()
+        for problem in _field_problems(args_type, field_name, hint)
+    ]
+
+
+def test_should_find_the_args_type_of_every_cli_when_reading_their_run_cli_guards():
+    assert_that(_cli_args_types()).is_length(CLI_ENTRY_POINT_COUNT)
+
+
+def test_should_give_every_cli_flag_its_fields_own_name_without_nesting_when_scanning_cli_args():
+    assert_that([problem for args_type in _cli_args_types() for problem in _unrenderable_fields(args_type)]).is_empty()
+
+
+def test_should_flag_only_the_planted_renamed_aliased_and_nested_fields_when_scanning_planted_args():
+    assert_that(_unrenderable_fields(PlantedCliArgs)).is_equal_to(
+        [
+            "PlantedCliArgs.renamed: renamed flag",
+            "PlantedCliArgs.aliased: aliased flag",
+            "PlantedCliArgs.nested: nested dataclass",
+            "PlantedCliArgs.nested_in_a_list: nested dataclass",
+        ]
+    )

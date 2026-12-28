@@ -23,7 +23,6 @@ from colors_of_meaning.interface.cli.compass import (
     _print_table,
     _read_outline,
     _report_lines,
-    _reproduce_command,
     _title_or_placeholder,
     _write_report,
     main,
@@ -55,6 +54,11 @@ def _arc(coherence: List[float]) -> NarrativeArc:
         for index in range(len(coherence))
     ]
     return NarrativeArc(points=points, drift_series=[0.5] * (len(points) - 1), coherence_series=coherence)
+
+
+def _reproduce_line(args: CompassArgs) -> str:
+    lines = _report_lines(args, _arc([1.0, 2.0]))
+    return lines[lines.index("```bash") + 1]
 
 
 def _printed_lines(print_mock: Mock) -> List[str]:
@@ -159,13 +163,19 @@ class TestReporting:
         assert "numpy" in _provenance_line()
 
     def test_should_emit_the_outline_in_the_reproduce_command(self) -> None:
-        assert "--outline story.md" in _reproduce_command(_resolved(outline="story.md"))
+        assert "--outline story.md " in _reproduce_line(_resolved(outline="story.md"))
 
     def test_should_resolve_back_to_the_same_arguments_when_reading_the_reproduce_command(self) -> None:
         args = _resolved(distance="jensen_shannon", drift_threshold=48.2, min_beat_chars=150)
-        flags = shlex.split(_reproduce_command(args).split(" -- ", 1)[1])
 
-        assert resolve_flags(tyro.cli(CompassArgs, args=flags), _config()).args == args
+        tokens = shlex.split(_reproduce_line(args))
+
+        assert (tokens[:4], tyro.cli(CompassArgs, args=tokens[4:])) == (["tox", "-e", "compass", "--"], args)
+
+    def test_should_record_the_configured_report_and_figure_paths_in_the_reproduce_command(self) -> None:
+        assert "--output-path reports/story_compass.md --figure-path reports/figures/story_compass.png" in (
+            _reproduce_line(_resolved())
+        )
 
     def test_should_name_the_distance_beside_the_threshold_when_describing_the_flagged_beats(self) -> None:
         text = "\n".join(_report_lines(_resolved(distance="jensen_shannon"), _arc([1.0, 2.0])))

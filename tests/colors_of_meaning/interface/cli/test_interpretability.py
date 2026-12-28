@@ -1,9 +1,11 @@
+import shlex
 from dataclasses import replace
 from pathlib import Path
 from typing import List, Tuple, cast
 from unittest.mock import Mock, create_autospec, patch
 
 import pytest
+import tyro
 
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.model.interpretability_report import (
@@ -33,7 +35,6 @@ from colors_of_meaning.interface.cli.interpretability import (
     _load_mapper,
     _provenance_line,
     _report_lines,
-    _reproduce_command,
     _specificity_rows,
     _spread_line,
     _untrained_mapper_factory,
@@ -322,18 +323,25 @@ class TestInterpretabilityReportText:
     def test_should_state_the_resample_count_when_writing_the_report(self) -> None:
         assert "250 paired bootstrap resamples" in _report_text(bootstrap_resamples=250)
 
-    def test_should_end_with_the_reproduce_command_when_writing_the_report(self) -> None:
-        lines = _report_lines(_args(), _report())
+    def test_should_end_with_a_reproduce_line_that_parses_back_to_the_args_when_writing_the_report(self) -> None:
+        args = _args(topic_datasets=["newsgroups"], topic_models=["topic.pth"], output_path="out/axes.md")
 
-        assert lines[-3] == _reproduce_command(_args())
+        tokens = shlex.split(_report_lines(args, _report())[-3])
+
+        assert (tokens[:4], tyro.cli(InterpretabilityArgs, args=tokens[4:])) == (
+            ["tox", "-e", "interpretability", "--"],
+            args,
+        )
 
     def test_should_include_every_flag_when_building_the_reproduce_command(self) -> None:
-        command = _reproduce_command(_args(max_samples=12, null_seeds=3, bootstrap_resamples=9))
+        command = _report_lines(_args(max_samples=12, null_seeds=3, bootstrap_resamples=9), _report())[-3]
 
-        assert command.endswith("--max-samples 12 --null-seeds 3 --bootstrap-resamples 9")
+        assert command.endswith(
+            "--max-samples 12 --null-seeds 3 --bootstrap-resamples 9 --output-path reports/interpretability.md"
+        )
 
     def test_should_list_each_topic_dataset_when_building_the_reproduce_command(self) -> None:
-        assert "--topic-datasets ag_news newsgroups" in _reproduce_command(_args())
+        assert "--topic-datasets ag_news newsgroups" in _report_lines(_args(), _report())[-3]
 
     def test_should_name_the_library_versions_when_building_the_provenance_line(self) -> None:
         assert _provenance_line().startswith("Library versions: numpy ")

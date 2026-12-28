@@ -1,3 +1,4 @@
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, call, create_autospec
@@ -51,11 +52,11 @@ from colors_of_meaning.interface.cli.compare_objectives import (
     _format_margin,
     _margin_rows,
     _reject_unrunnable_request,
-    _reproduce_command,
     _training_arm,
     main,
 )
 
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 from tests.colors_of_meaning.conftest import TrainingBatchSizes
 
@@ -328,16 +329,6 @@ class TestReportFormatting:
 
         assert _format_margin(comparison, comparison.challengers()[0]) == "5.00"
 
-    def test_should_name_the_codebook_with_the_codebook_name_flag_in_the_reproduce_command(self) -> None:
-        command = _reproduce_command(CompareObjectivesArgs(codebook_name="codebook_64"))
-
-        assert "--codebook-name codebook_64" in command
-
-    def test_should_record_the_adoption_rule_parameters_in_the_reproduce_command(self) -> None:
-        command = _reproduce_command(CompareObjectivesArgs())
-
-        assert "--adoption-threshold-sigma 2.0 --max-accuracy-drop 0.01" in command
-
     def test_should_mark_a_challenger_that_clears_the_rule(self) -> None:
         rows = _margin_rows(_comparison(_arm(BASELINE_ARM, -0.39), _arm(CHALLENGER_ARM, -0.60)))
 
@@ -409,11 +400,6 @@ class TestReportFormatting:
 
         assert _adoption_verdict(comparison, comparison.challengers()[0]) == "yes"
 
-    def test_should_record_every_seed_in_the_reproduce_command(self) -> None:
-        command = _reproduce_command(CompareObjectivesArgs(seeds=[1, 2]))
-
-        assert "--seeds 1 2" in command
-
 
 class TestHeldOutSplit:
     def test_should_split_the_held_out_encoding_into_selection_and_structure_slices(self) -> None:
@@ -437,6 +423,11 @@ class TestHeldOutSplit:
         _held_out_embeddings(dataset_repository, embedding_adapter, args, _config())
 
         assert dataset_repository.get_samples.call_args.kwargs["max_samples"] == 6
+
+
+def _reproduce_line(report_path: Path) -> str:
+    lines = report_path.read_text(encoding="utf-8").splitlines()
+    return lines[lines.index("```bash") + 1]
 
 
 def _training_draw(context: SimpleNamespace) -> object:
@@ -536,6 +527,45 @@ class TestCompareObjectivesCli:
         main(context.args)
 
         assert "Structure objective alignment" in (tmp_path / "structure_objective.md").read_text()
+
+    def test_should_parse_back_to_the_resolved_args_when_reading_the_reproduce_line(self, mocker, tmp_path) -> None:
+        config = _config(**{"dataset.max_samples": 7})
+        context = self._setup(
+            mocker, tmp_path, config, downstream_arms=[BASELINE_ARM, CHALLENGER_ARM], model_dir="objectives"
+        )
+
+        main(context.args)
+
+        tokens = shlex.split(_reproduce_line(tmp_path / "structure_objective.md"))
+        assert (tokens[:4], tyro.cli(CompareObjectivesArgs, args=tokens[4:])) == (
+            ["tox", "-e", "compare_objectives", "--"],
+            resolve_flags(context.args, config).args,
+        )
+
+    def test_should_name_the_codebook_with_the_codebook_name_flag_in_the_reproduce_command(
+        self, mocker, tmp_path
+    ) -> None:
+        context = self._setup(mocker, tmp_path, codebook_name="codebook_64")
+
+        main(context.args)
+
+        assert "--codebook-name codebook_64 " in _reproduce_line(tmp_path / "structure_objective.md")
+
+    def test_should_record_the_adoption_rule_parameters_in_the_reproduce_command(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path)
+
+        main(context.args)
+
+        assert "--adoption-threshold-sigma 2.0 --max-accuracy-drop 0.01 " in _reproduce_line(
+            tmp_path / "structure_objective.md"
+        )
+
+    def test_should_record_every_seed_in_the_reproduce_command(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path, seeds=[1, 2])
+
+        main(context.args)
+
+        assert " --seeds 1 2 " in _reproduce_line(tmp_path / "structure_objective.md")
 
     def test_should_write_one_report_row_per_arm(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path)

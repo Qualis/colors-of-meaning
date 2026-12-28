@@ -1,3 +1,4 @@
+import shlex
 from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -36,13 +37,16 @@ from colors_of_meaning.interface.cli.authorship import (
     _reproduce_command,
     _scaling_rows,
     _split_rows,
+    _visualize_command,
     main,
 )
 from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
+from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumentsArgs
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.authorship"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+DOCUMENTS_YAML = str(REPOSITORY_ROOT / "configs" / "documents.yaml")
 DOCUMENTS_CONFIG = SynestheticConfig().with_overrides(
     {"distance.metric": "jensen_shannon", "dataset.paragraphs_per_work": 300}
 )
@@ -362,25 +366,82 @@ class TestProvenanceLine:
         assert "scikit-learn" in _provenance_line()
 
 
+def _tokens(command: str) -> List[str]:
+    return shlex.split(command)
+
+
+EVALUATION_RUN = AuthorshipArgs(
+    config=DOCUMENTS_YAML,
+    model_path="model.pth",
+    codebook_name="codebook_64",
+    mapper_type="structured",
+    documents_dir="docs",
+    paragraphs_per_work=60,
+    min_paragraph_chars=150,
+)
+
+
 class TestReproduceCommand:
     def test_should_reference_the_authorship_env(self) -> None:
-        assert "tox -e authorship --" in _reproduce_command(AuthorshipArgs())
+        assert _tokens(_reproduce_command(_resolved(AuthorshipArgs())))[:4] == ["tox", "-e", "authorship", "--"]
 
     def test_should_name_the_methods_when_a_subset_runs(self) -> None:
-        assert "--methods color tfidf --k-neighbors 5" in _reproduce_command(AuthorshipArgs(methods=["color", "tfidf"]))
+        command = _reproduce_command(_resolved(AuthorshipArgs(methods=["color", "tfidf"])))
+
+        assert "--k-neighbors 5 --methods color tfidf " in command
 
     def test_should_name_the_split_strategy_when_it_is_not_the_default(self) -> None:
-        assert _reproduce_command(AuthorshipArgs(split_strategy="paragraph")).endswith("--split-strategy paragraph")
+        assert "--split-strategy paragraph " in _reproduce_command(
+            _resolved(AuthorshipArgs(split_strategy="paragraph"))
+        )
+
+    def test_should_parse_back_to_the_run_without_its_execution_only_flags_when_reading_the_line(self) -> None:
+        args = _resolved(replace(EVALUATION_RUN, scaling_workers=4, refresh_scaling=True, scaling_seeds=3))
+
+        parsed = tyro.cli(AuthorshipArgs, args=_tokens(_reproduce_command(args))[4:])
+
+        assert parsed == replace(args, scaling_workers=1, refresh_scaling=False)
+
+    def test_should_end_the_report_with_the_authorship_line_when_writing_the_report(self) -> None:
+        args = _resolved(EVALUATION_RUN)
+
+        lines = _report_lines(args, _report(), 4096, "jensen_shannon", "test")
+
+        assert lines[-3] == _reproduce_command(args)
 
 
 class TestVisualizeCommand:
     def test_should_reference_the_visualize_documents_env(self) -> None:
-        from colors_of_meaning.interface.cli.authorship import _visualize_command
+        assert _tokens(_visualize_command(_resolved(EVALUATION_RUN)))[:4] == ["tox", "-e", "visualize_documents", "--"]
 
-        assert "tox -e visualize_documents --" in _visualize_command(AuthorshipArgs())
+    def test_should_show_the_figures_cap_from_the_yaml_when_the_evaluation_overrides_it(self) -> None:
+        assert "--paragraphs-per-work 300 " in _visualize_command(_resolved(EVALUATION_RUN))
+
+    def test_should_parse_back_to_the_figures_run_resolved_against_the_yaml_when_reading_the_line(self) -> None:
+        parsed = tyro.cli(VisualizeDocumentsArgs, args=_tokens(_visualize_command(_resolved(EVALUATION_RUN)))[4:])
+
+        assert parsed == VisualizeDocumentsArgs(
+            config=DOCUMENTS_YAML,
+            model_path="model.pth",
+            codebook_name="codebook_64",
+            mapper_type="structured",
+            documents_dir="docs",
+            paragraphs_per_work=300,
+        )
+
+    def test_should_embed_the_figures_line_in_the_report_when_writing_the_report(self) -> None:
+        args = _resolved(EVALUATION_RUN)
+
+        lines = _report_lines(args, _report(), 4096, "jensen_shannon", "test")
+
+        assert lines[lines.index("```bash") + 1] == _visualize_command(args)
 
 
 class TestReportLines:
+    @pytest.fixture(autouse=True)
+    def _load_the_documents_config_without_reading_the_yaml(self, mocker) -> None:
+        mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = DOCUMENTS_CONFIG
+
     def test_should_title_the_report(self) -> None:
         lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon", "test")
 
