@@ -65,6 +65,9 @@ RATE_DISTORTION_RESOLUTIONS = [
     ("ag_news", 300, 60, ["jensen_shannon"], [42]),
 ]
 ONLY_EVAL_SUITE_ENVIRONMENTS = ["eval_suite"]
+COMPASS_RESOLUTIONS = [(48.2, 200, "reports/story_compass.md", "reports/figures/story_compass.png")]
+GROUNDING_RESOLUTIONS = [("samples/rag_grounding.yaml", 25.0, "reports/grounding_audit.md")]
+BOOK_RESOLUTIONS = [("claude-opus-4-8", "high", 6, 500, 2, 25.0)]
 
 ARGS_BY_TOX_ENVIRONMENT: Mapping[str, Type[Any]] = {
     "train": TrainArgs,
@@ -115,17 +118,35 @@ def _parsed_authorship_call(dry_run: DryRun) -> AuthorshipArgs:
     return tyro.cli(AuthorshipArgs, args=authorship_flags[0])
 
 
-def _resolved_rate_distortion_calls(dry_run: DryRun) -> List[ResolvedRun[RateDistortionArgs]]:
-    flag_lists = [flags for environment, flags in dry_run.tox_calls if environment == "rate_distortion"]
-    parsed_calls = [tyro.cli(RateDistortionArgs, args=flags) for flags in flag_lists]
+def _resolved_calls(dry_run: DryRun, tox_environment: str) -> List[ResolvedRun[Any]]:
+    args_type = ARGS_BY_TOX_ENVIRONMENT[tox_environment]
+    flag_lists = [flags for environment, flags in dry_run.tox_calls if environment == tox_environment]
+    parsed_calls = [tyro.cli(args_type, args=flags) for flags in flag_lists]
     return [
         resolve_flags(args, SynestheticConfig.from_yaml(str(REPOSITORY_ROOT / args.config))) for args in parsed_calls
     ]
 
 
+def _resolved_rate_distortion_calls(dry_run: DryRun) -> List[ResolvedRun[RateDistortionArgs]]:
+    return _resolved_calls(dry_run, "rate_distortion")
+
+
 def _rate_distortion_resolution(run: ResolvedRun[RateDistortionArgs]) -> Tuple[object, ...]:
     dataset = run.config.dataset
     return (dataset.name, dataset.max_samples, dataset.paragraphs_per_work, run.args.distance, run.args.seeds)
+
+
+def _compass_resolution(run: ResolvedRun[CompassArgs]) -> Tuple[object, ...]:
+    return (run.args.drift_threshold, run.args.min_beat_chars, run.args.output_path, run.args.figure_path)
+
+
+def _grounding_resolution(run: ResolvedRun[GroundingArgs]) -> Tuple[object, ...]:
+    return (run.args.sample, run.args.threshold, run.args.output_path)
+
+
+def _book_resolution(run: ResolvedRun[GenerateArgs]) -> Tuple[object, ...]:
+    args = run.args
+    return (args.model, args.effort, args.num_beats, args.words_per_beat, args.retry_budget, args.drift_threshold)
 
 
 def _checkout_status() -> str:
@@ -274,6 +295,24 @@ class TestBinGenerateCommands:
     ) -> None:
         resolved_calls = _resolved_rate_distortion_calls(every_stage_dry_run)
         assert [_rate_distortion_resolution(run) for run in resolved_calls] == RATE_DISTORTION_RESOLUTIONS
+
+    def test_should_resolve_the_calibrated_threshold_and_the_report_paths_from_the_config_when_reading_the_compass_call(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        resolved_calls = _resolved_calls(every_stage_dry_run, "compass")
+        assert [_compass_resolution(run) for run in resolved_calls] == COMPASS_RESOLUTIONS
+
+    def test_should_resolve_the_values_the_grounding_call_ran_with_before_the_config_filled_its_flags(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        resolved_calls = _resolved_calls(every_stage_dry_run, "grounding")
+        assert [_grounding_resolution(run) for run in resolved_calls] == GROUNDING_RESOLUTIONS
+
+    def test_should_resolve_the_values_the_book_call_ran_with_before_the_config_filled_its_flags(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        resolved_calls = _resolved_calls(every_stage_dry_run, "generate")
+        assert [_book_resolution(run) for run in resolved_calls] == BOOK_RESOLUTIONS
 
     def test_should_leave_the_checkout_as_it_was_when_every_stage_dry_runs(self, every_stage_dry_run: DryRun) -> None:
         assert every_stage_dry_run.checkout_after == every_stage_dry_run.checkout_before

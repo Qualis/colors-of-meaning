@@ -1,7 +1,7 @@
 import shlex
 from contextlib import ExitStack
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -32,7 +32,7 @@ from colors_of_meaning.interface.cli.grounding import (
     _write_report,
     main,
 )
-
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.grounding"
@@ -40,6 +40,10 @@ MODULE = "colors_of_meaning.interface.cli.grounding"
 
 def _config(**overrides: object) -> SynestheticConfig:
     return SynestheticConfig().with_overrides(overrides)
+
+
+def _resolved(**fields: Any) -> GroundingArgs:
+    return resolve_flags(GroundingArgs(**fields), _config()).args
 
 
 def _sample() -> RagSample:
@@ -65,11 +69,11 @@ def _printed_lines(print_mock: Mock) -> List[str]:
 
 
 class TestGroundingArgs:
-    def test_should_default_to_the_rag_grounding_sample(self) -> None:
-        assert GroundingArgs().sample == "samples/rag_grounding.yaml"
+    def test_should_read_the_rag_grounding_sample_when_the_config_keeps_the_schema_default(self) -> None:
+        assert _resolved().sample == "samples/rag_grounding.yaml"
 
-    def test_should_default_the_flagging_threshold(self) -> None:
-        assert GroundingArgs().threshold == 25.0
+    def test_should_flag_above_the_schema_default_threshold_when_the_config_keeps_it(self) -> None:
+        assert _resolved().threshold == 25.0
 
     def test_should_exit_with_a_usage_error_when_the_retired_metric_flag_is_given(self) -> None:
         with pytest.raises(SystemExit) as exited:
@@ -209,16 +213,16 @@ class TestReporting:
         assert "numpy" in _provenance_line()
 
     def test_should_emit_the_sample_in_the_reproduce_command(self) -> None:
-        assert "--sample rag.yaml" in _reproduce_command(GroundingArgs(sample="rag.yaml"))
+        assert "--sample rag.yaml" in _reproduce_command(_resolved(sample="rag.yaml"))
 
-    def test_should_parse_back_to_the_same_arguments_when_reading_the_reproduce_command(self) -> None:
-        args = GroundingArgs(distance="jensen_shannon")
+    def test_should_resolve_back_to_the_same_arguments_when_reading_the_reproduce_command(self) -> None:
+        args = _resolved(distance="jensen_shannon", threshold=12.5, sample="rag.yaml")
         flags = shlex.split(_reproduce_command(args).split(" -- ", 1)[1])
 
-        assert tyro.cli(GroundingArgs, args=flags) == args
+        assert resolve_flags(tyro.cli(GroundingArgs, args=flags), _config()).args == args
 
     def test_should_name_the_distance_of_the_divergence_when_describing_the_audit(self) -> None:
-        text = "\n".join(_report_lines(GroundingArgs(distance="jensen_shannon"), _sample(), _audited([True, False])))
+        text = "\n".join(_report_lines(_resolved(distance="jensen_shannon"), _sample(), _audited([True, False])))
 
         assert "the retrieved evidence (jensen_shannon);" in text
 
@@ -229,19 +233,19 @@ class TestReporting:
         assert vars(caplog.records[0])["distance"] == "cosine"
 
     def test_should_title_the_report(self) -> None:
-        lines = _report_lines(GroundingArgs(), _sample(), _audited([True, False]))
+        lines = _report_lines(_resolved(), _sample(), _audited([True, False]))
 
         assert lines[0] == "# Answer grounding audit"
 
     def test_should_state_the_not_a_factuality_checker_caveat(self) -> None:
-        lines = _report_lines(GroundingArgs(), _sample(), _audited([True, False]))
+        lines = _report_lines(_resolved(), _sample(), _audited([True, False]))
 
         assert any("not a factuality or citation checker" in line for line in lines)
 
     def test_should_write_the_report_with_the_audit_heading(self, tmp_path: Path) -> None:
         output_path = tmp_path / "grounding_audit.md"
 
-        _write_report(GroundingArgs(output_path=str(output_path)), _sample(), _audited([True, False]))
+        _write_report(_resolved(output_path=str(output_path)), _sample(), _audited([True, False]))
 
         assert "Answer grounding audit" in output_path.read_text()
 
@@ -297,7 +301,7 @@ class TestGroundingMain:
             args, _sample(), GroundingReport(1.0, 20.0), _config(**{"distance.metric": "jensen_shannon"})
         )
 
-        assert build_pipeline.call_args.args[1] == _config(**{"distance.metric": "cosine"})
+        assert build_pipeline.call_args.args[1].distance == _config(**{"distance.metric": "cosine"}).distance
 
     def test_should_raise_when_the_sample_has_no_answers(self, tmp_path: Path) -> None:
         empty = RagSample(question="q", passages=["p"], answers=[])
@@ -331,3 +335,85 @@ class TestCommittedArtifact:
 
     def test_should_unignore_the_committed_report_in_gitignore(self) -> None:
         assert "!reports/grounding_audit.md" in (REPO_ROOT / ".gitignore").read_text()
+
+
+CONFIGURED_SAMPLE_NAME = "configured_sample.yaml"
+CONFIGURED_REPORT_NAME = "configured_audit.md"
+CONFIGURED_QUESTION = "What colour is the sea at dusk?"
+
+
+def _configured_grounding(tmp_path: Path, **overrides: object) -> SynestheticConfig:
+    sample_path = tmp_path / CONFIGURED_SAMPLE_NAME
+    sample_path.write_text(
+        f"question: {CONFIGURED_QUESTION}\npassages:\n  - The sea turns grey.\nanswers:\n  - id: a\n    text: Grey.\n"
+    )
+    return _config(
+        **{
+            "grounding.sample_path": str(sample_path),
+            "grounding.report_path": str(tmp_path / CONFIGURED_REPORT_NAME),
+            **overrides,
+        }
+    )
+
+
+def _grounding_run(args: GroundingArgs, config: SynestheticConfig) -> GroundingPipeline:
+    pipeline = _mock_pipeline(GroundingReport(1.0, 20.0))
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
+        stack.enter_context(patch(f"{MODULE}._build_pipeline")).return_value = pipeline
+        stack.enter_context(patch("builtins.print"))
+        main(args)
+    return pipeline
+
+
+def _threshold_used(pipeline: GroundingPipeline) -> object:
+    return pipeline.use_case.execute_against_contexts.call_args.args[2]
+
+
+def _startup_record(caplog: pytest.LogCaptureFixture) -> Dict[str, Any]:
+    return next(vars(record) for record in caplog.records if record.name == MODULE)
+
+
+class TestGroundingConfigSection:
+    def test_should_audit_the_configured_sample_when_the_sample_flag_is_omitted(self, tmp_path: Path) -> None:
+        _grounding_run(GroundingArgs(), _configured_grounding(tmp_path))
+
+        assert f"Question: {CONFIGURED_QUESTION}" in (tmp_path / CONFIGURED_REPORT_NAME).read_text()
+
+    def test_should_flag_against_the_configured_threshold_when_the_threshold_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        pipeline = _grounding_run(GroundingArgs(), _configured_grounding(tmp_path, **{"grounding.threshold": 12.5}))
+
+        assert _threshold_used(pipeline) == 12.5
+
+    def test_should_state_the_configured_threshold_in_the_report_when_the_threshold_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        _grounding_run(GroundingArgs(), _configured_grounding(tmp_path, **{"grounding.threshold": 12.5}))
+
+        assert "(12.5) are flagged as off-context." in (tmp_path / CONFIGURED_REPORT_NAME).read_text()
+
+    def test_should_log_the_configured_threshold_when_the_threshold_flag_is_omitted(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("INFO", logger=MODULE):
+            _grounding_run(GroundingArgs(), _configured_grounding(tmp_path, **{"grounding.threshold": 12.5}))
+
+        assert _startup_record(caplog)["threshold"] == 12.5
+
+    def test_should_write_the_report_to_the_configured_path_when_the_output_path_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        _grounding_run(GroundingArgs(), _configured_grounding(tmp_path))
+
+        assert (tmp_path / CONFIGURED_REPORT_NAME).is_file()
+
+    def test_should_flag_against_the_given_threshold_over_the_configured_one_when_the_flag_is_given(
+        self, tmp_path: Path
+    ) -> None:
+        pipeline = _grounding_run(
+            GroundingArgs(threshold=30.0), _configured_grounding(tmp_path, **{"grounding.threshold": 12.5})
+        )
+
+        assert _threshold_used(pipeline) == 30.0

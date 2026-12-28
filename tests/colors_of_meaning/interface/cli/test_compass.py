@@ -2,7 +2,7 @@ import shlex
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -28,15 +28,21 @@ from colors_of_meaning.interface.cli.compass import (
     _write_report,
     main,
 )
-
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.compass"
 _LONG_BLOCK = "The travellers cross the river at first light and the mountains close in behind them. " * 3
+_SHORT_BLOCK = "The gate shuts behind them."
+_TWO_LONG_BEATS = f"## One\n\n{_LONG_BLOCK}\n\n## Two\n\n{_LONG_BLOCK}\n"
 
 
 def _config(**overrides: object) -> SynestheticConfig:
     return SynestheticConfig().with_overrides(overrides)
+
+
+def _resolved(**fields: Any) -> CompassArgs:
+    return resolve_flags(CompassArgs(**fields), _config()).args
 
 
 def _arc(coherence: List[float]) -> NarrativeArc:
@@ -147,16 +153,16 @@ class TestReporting:
         assert "numpy" in _provenance_line()
 
     def test_should_emit_the_outline_in_the_reproduce_command(self) -> None:
-        assert "--outline story.md" in _reproduce_command(CompassArgs(outline="story.md"))
+        assert "--outline story.md" in _reproduce_command(_resolved(outline="story.md"))
 
-    def test_should_parse_back_to_the_same_arguments_when_reading_the_reproduce_command(self) -> None:
-        args = CompassArgs(distance="jensen_shannon")
+    def test_should_resolve_back_to_the_same_arguments_when_reading_the_reproduce_command(self) -> None:
+        args = _resolved(distance="jensen_shannon", drift_threshold=48.2, min_beat_chars=150)
         flags = shlex.split(_reproduce_command(args).split(" -- ", 1)[1])
 
-        assert tyro.cli(CompassArgs, args=flags) == args
+        assert resolve_flags(tyro.cli(CompassArgs, args=flags), _config()).args == args
 
     def test_should_name_the_distance_beside_the_threshold_when_describing_the_flagged_beats(self) -> None:
-        text = "\n".join(_report_lines(CompassArgs(distance="jensen_shannon"), _arc([1.0, 2.0])))
+        text = "\n".join(_report_lines(_resolved(distance="jensen_shannon"), _arc([1.0, 2.0])))
 
         assert "threshold (25, metric: jensen_shannon)" in text
 
@@ -169,23 +175,23 @@ class TestReporting:
     def test_should_write_the_report_with_the_compass_heading(self, tmp_path: Path) -> None:
         output_path = tmp_path / "story_compass.md"
 
-        _write_report(CompassArgs(output_path=str(output_path)), _arc([1.0, 2.0]))
+        _write_report(_resolved(output_path=str(output_path)), _arc([1.0, 2.0]))
 
         assert "Narrative color compass" in output_path.read_text()
 
     def test_should_point_to_the_interpretability_report_when_describing_the_axes(self) -> None:
-        text = "\n".join(_report_lines(CompassArgs(), _arc([1.0, 2.0])))
+        text = "\n".join(_report_lines(_resolved(), _arc([1.0, 2.0])))
 
         assert "`reports/interpretability.md`" in text
 
     def test_should_not_assert_axis_meanings_when_describing_the_axes(self) -> None:
-        text = " ".join(_report_lines(CompassArgs(), _arc([1.0, 2.0])))
+        text = " ".join(_report_lines(_resolved(), _arc([1.0, 2.0])))
 
         assert "tracks sentiment" not in text and "tracks topic" not in text
 
     def test_should_print_beat_rows(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_table(CompassArgs(), _arc([1.0, 2.0]))
+            _print_table(_resolved(), _arc([1.0, 2.0]))
 
         assert any(line.startswith("| beat | title") for line in _printed_lines(print_mock))
 
@@ -244,7 +250,7 @@ class TestCompassMain:
             args, _arc([1.0, 2.0]), _config(**{"distance.metric": "jensen_shannon"})
         )
 
-        assert build_use_case.call_args.args[1] == _config(**{"distance.metric": "cosine"})
+        assert build_use_case.call_args.args[1].distance == _config(**{"distance.metric": "cosine"}).distance
 
     def test_should_render_the_figure_to_the_figure_path(self, tmp_path: Path) -> None:
         outline = tmp_path / "story.md"
@@ -273,3 +279,144 @@ class TestCompassMain:
         with patch(f"{MODULE}.SynestheticConfig", **{"from_yaml.return_value": _config()}), patch("builtins.print"):
             with pytest.raises(ValueError, match="No beats parsed"):
                 main(args)
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+CONFIGURED_REPORT_NAME = "configured_compass.md"
+CONFIGURED_FIGURE_NAME = "configured_compass.png"
+
+
+class CompassRun(NamedTuple):
+    build_use_case: Mock
+    renderer: Mock
+    printed: Mock
+
+
+def _outline_path(tmp_path: Path, outline_text: str) -> str:
+    outline = tmp_path / "story.md"
+    outline.write_text(outline_text)
+    return str(outline)
+
+
+def _configured_compass(tmp_path: Path, **overrides: object) -> SynestheticConfig:
+    return _config(
+        **{
+            "compass.report_path": str(tmp_path / CONFIGURED_REPORT_NAME),
+            "compass.figure_path": str(tmp_path / CONFIGURED_FIGURE_NAME),
+            **overrides,
+        }
+    )
+
+
+def _compass_run(args: CompassArgs, config: SynestheticConfig) -> CompassRun:
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
+        build_use_case = stack.enter_context(patch(f"{MODULE}._build_use_case"))
+        build_use_case.return_value.execute.return_value = _arc([10.0, 40.0])
+        renderer = stack.enter_context(patch(f"{MODULE}.MatplotlibFigureRenderer"))
+        printed = stack.enter_context(patch("builtins.print"))
+        main(args)
+    return CompassRun(build_use_case, renderer, printed)
+
+
+def _configured_report(tmp_path: Path) -> str:
+    return (tmp_path / CONFIGURED_REPORT_NAME).read_text()
+
+
+def _printed_flag_column(run: CompassRun) -> List[str]:
+    beat_rows = [line for line in _printed_lines(run.printed) if line[2:3].isdigit()]
+    return [row.rsplit("|", 2)[1].strip() for row in beat_rows]
+
+
+def _startup_record(caplog: pytest.LogCaptureFixture) -> Dict[str, Any]:
+    return next(vars(record) for record in caplog.records if record.name == MODULE)
+
+
+class TestCompassConfigSection:
+    def test_should_keep_beats_as_short_as_the_configured_minimum_when_the_min_beat_chars_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        outline = _outline_path(tmp_path, f"## One\n\n{_LONG_BLOCK}\n\n## Two\n\n{_SHORT_BLOCK}\n")
+
+        run = _compass_run(
+            CompassArgs(outline=outline), _configured_compass(tmp_path, **{"compass.min_beat_chars": 10})
+        )
+
+        assert len(run.build_use_case.return_value.execute.call_args.args[0]) == 2
+
+    def test_should_flag_beats_against_the_configured_threshold_when_the_drift_threshold_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        outline = _outline_path(tmp_path, _TWO_LONG_BEATS)
+
+        _compass_run(CompassArgs(outline=outline), _configured_compass(tmp_path, **{"compass.drift_threshold": 45.0}))
+
+        assert "Beats: 2. Flagged: 0." in _configured_report(tmp_path)
+
+    def test_should_print_beats_flagged_against_the_configured_threshold_when_the_drift_threshold_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        outline = _outline_path(tmp_path, _TWO_LONG_BEATS)
+
+        run = _compass_run(
+            CompassArgs(outline=outline), _configured_compass(tmp_path, **{"compass.drift_threshold": 45.0})
+        )
+
+        assert _printed_flag_column(run) == ["no", "no"]
+
+    def test_should_log_the_configured_threshold_when_the_drift_threshold_flag_is_omitted(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        outline = _outline_path(tmp_path, _TWO_LONG_BEATS)
+
+        with caplog.at_level("INFO", logger=MODULE):
+            _compass_run(
+                CompassArgs(outline=outline), _configured_compass(tmp_path, **{"compass.drift_threshold": 45.0})
+            )
+
+        assert _startup_record(caplog)["drift_threshold"] == 45.0
+
+    def test_should_write_the_report_to_the_configured_path_when_the_output_path_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        _compass_run(CompassArgs(outline=_outline_path(tmp_path, _TWO_LONG_BEATS)), _configured_compass(tmp_path))
+
+        assert (tmp_path / CONFIGURED_REPORT_NAME).is_file()
+
+    def test_should_render_the_figure_to_the_configured_path_when_the_figure_path_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        run = _compass_run(CompassArgs(outline=_outline_path(tmp_path, _TWO_LONG_BEATS)), _configured_compass(tmp_path))
+
+        assert run.renderer.return_value.render_narrative_arc.call_args.args[1] == str(
+            tmp_path / CONFIGURED_FIGURE_NAME
+        )
+
+    def test_should_flag_beats_against_the_given_threshold_over_the_configured_one_when_the_flag_is_given(
+        self, tmp_path: Path
+    ) -> None:
+        args = CompassArgs(outline=_outline_path(tmp_path, _TWO_LONG_BEATS), drift_threshold=45.0)
+
+        _compass_run(args, _configured_compass(tmp_path, **{"compass.drift_threshold": 5.0}))
+
+        assert "Beats: 2. Flagged: 0." in _configured_report(tmp_path)
+
+    def test_should_write_the_report_to_the_given_path_over_the_configured_one_when_the_flag_is_given(
+        self, tmp_path: Path
+    ) -> None:
+        args = CompassArgs(outline=_outline_path(tmp_path, _TWO_LONG_BEATS), output_path=str(tmp_path / "given.md"))
+
+        _compass_run(args, _configured_compass(tmp_path))
+
+        assert sorted(path.name for path in tmp_path.glob("*.md")) == ["given.md", "story.md"]
+
+    def test_should_flag_against_the_calibrated_threshold_when_the_default_config_is_read(self, tmp_path: Path) -> None:
+        args = CompassArgs(
+            outline=_outline_path(tmp_path, _TWO_LONG_BEATS),
+            output_path=str(tmp_path / CONFIGURED_REPORT_NAME),
+            figure_path=str(tmp_path / CONFIGURED_FIGURE_NAME),
+        )
+
+        _compass_run(args, SynestheticConfig.from_yaml(str(REPOSITORY_ROOT / args.config)))
+
+        assert "threshold (48.2, metric: wasserstein)" in _configured_report(tmp_path)

@@ -22,10 +22,10 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
     MatplotlibFigureRenderer,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, Effort, GenerationConfig, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric, Effort, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
-from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -39,13 +39,13 @@ class GenerateArgs:
     config: str = "configs/structured.yaml"
     model_path: str = "artifacts/models/structured_projector.pth"
     codebook_name: str = "codebook_4096"
-    num_beats: int = 8
-    words_per_beat: int = 400
+    num_beats: Annotated[FromConfig[int], ConfigPath("generation.num_beats")] = None
+    words_per_beat: Annotated[FromConfig[int], ConfigPath("generation.words_per_beat")] = None
     tone: str = ""
-    retry_budget: int = 2
-    drift_threshold: float = 25.0
-    model: str = "claude-opus-4-8"
-    effort: Effort = "high"
+    retry_budget: Annotated[FromConfig[int], ConfigPath("generation.retry_budget")] = None
+    drift_threshold: Annotated[FromConfig[float], ConfigPath("generation.drift_threshold")] = None
+    model: Annotated[FromConfig[str], ConfigPath("generation.model")] = None
+    effort: Annotated[FromConfig[Effort], ConfigPath("generation.effort")] = None
     mapper: Literal["structured", "plain"] = "structured"
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     output_dir: str = "reports/book"
@@ -63,23 +63,9 @@ def _read_summary(args: GenerateArgs) -> str:
 def _build_specification(args: GenerateArgs) -> BookSpecification:
     return BookSpecification(
         summary=_read_summary(args),
-        num_beats=args.num_beats,
-        words_per_beat=args.words_per_beat,
+        num_beats=filled(args.num_beats),
+        words_per_beat=filled(args.words_per_beat),
         tone=args.tone or None,
-    )
-
-
-def _generation_config(args: GenerateArgs, config: SynestheticConfig) -> GenerationConfig:
-    base = config.generation
-    return GenerationConfig(
-        model=args.model,
-        effort=args.effort,
-        outline_max_tokens=base.outline_max_tokens,
-        prose_max_tokens=base.prose_max_tokens,
-        num_beats=args.num_beats,
-        words_per_beat=args.words_per_beat,
-        retry_budget=args.retry_budget,
-        drift_threshold=args.drift_threshold,
     )
 
 
@@ -101,10 +87,10 @@ def _build_narrative_arc_analyzer(args: GenerateArgs, config: SynestheticConfig)
 
 def _build_use_case(args: GenerateArgs, config: SynestheticConfig) -> GenerateBookUseCase:
     return GenerateBookUseCase(
-        text_generator=AnthropicTextGeneratorAdapter(_generation_config(args, config)),
+        text_generator=AnthropicTextGeneratorAdapter(config.generation),
         narrative_arc_analyzer=_build_narrative_arc_analyzer(args, config),
-        drift_threshold=args.drift_threshold,
-        retry_budget=args.retry_budget,
+        drift_threshold=config.generation.drift_threshold,
+        retry_budget=config.generation.retry_budget,
     )
 
 

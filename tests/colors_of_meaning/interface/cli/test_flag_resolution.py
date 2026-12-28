@@ -4,7 +4,7 @@ import pkgutil
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Annotated, Dict, List, Tuple
+from typing import Annotated, Dict, List, Tuple, get_args, get_type_hints
 
 import pytest
 import tyro
@@ -33,6 +33,7 @@ DATASET_NAME = ConfigPath("dataset.name")
 DISTANCE_METRIC = ConfigPath("distance.metric")
 MAX_SAMPLES = ConfigPath("dataset.max_samples")
 PARAGRAPHS_PER_WORK = ConfigPath("dataset.paragraphs_per_work")
+LITERAL_NONE = "None"
 EXPECTED_CLI_CONFIG_PATHS = {
     ("AblateArgs", "dataset"): DATASET_NAME,
     ("AuthorshipArgs", "paragraphs_per_work"): PARAGRAPHS_PER_WORK,
@@ -41,13 +42,26 @@ EXPECTED_CLI_CONFIG_PATHS = {
     ("CompareObjectivesArgs", "distance"): DISTANCE_METRIC,
     ("CompareObjectivesArgs", "train_samples"): MAX_SAMPLES,
     ("CompassArgs", "distance"): DISTANCE_METRIC,
+    ("CompassArgs", "drift_threshold"): ConfigPath("compass.drift_threshold"),
+    ("CompassArgs", "figure_path"): ConfigPath("compass.figure_path"),
+    ("CompassArgs", "min_beat_chars"): ConfigPath("compass.min_beat_chars"),
+    ("CompassArgs", "output_path"): ConfigPath("compass.report_path"),
     ("EvalArgs", "dataset"): DATASET_NAME,
     ("EvalArgs", "distance"): DISTANCE_METRIC,
     ("EvalArgs", "max_samples"): MAX_SAMPLES,
     ("EvalArgs", "paragraphs_per_work"): PARAGRAPHS_PER_WORK,
     ("EvalSuiteArgs", "distance"): DISTANCE_METRIC,
     ("GenerateArgs", "distance"): DISTANCE_METRIC,
+    ("GenerateArgs", "drift_threshold"): ConfigPath("generation.drift_threshold"),
+    ("GenerateArgs", "effort"): ConfigPath("generation.effort"),
+    ("GenerateArgs", "model"): ConfigPath("generation.model"),
+    ("GenerateArgs", "num_beats"): ConfigPath("generation.num_beats"),
+    ("GenerateArgs", "retry_budget"): ConfigPath("generation.retry_budget"),
+    ("GenerateArgs", "words_per_beat"): ConfigPath("generation.words_per_beat"),
     ("GroundingArgs", "distance"): DISTANCE_METRIC,
+    ("GroundingArgs", "output_path"): ConfigPath("grounding.report_path"),
+    ("GroundingArgs", "sample"): ConfigPath("grounding.sample_path"),
+    ("GroundingArgs", "threshold"): ConfigPath("grounding.threshold"),
     ("RateDistortionArgs", "dataset"): DATASET_NAME,
     ("RateDistortionArgs", "paragraphs_per_work"): PARAGRAPHS_PER_WORK,
     ("RateDistortionArgs", "distance"): ConfigPath("distance.metric", fill_only=True),
@@ -56,6 +70,14 @@ EXPECTED_CLI_CONFIG_PATHS = {
     ("TrainArgs", "paragraphs_per_work"): PARAGRAPHS_PER_WORK,
     ("VisualizeArgs", "dataset"): DATASET_NAME,
     ("VisualizeDocumentsArgs", "paragraphs_per_work"): PARAGRAPHS_PER_WORK,
+}
+
+EXPECTED_CLI_TEXT_FLAGS = {
+    "CompassArgs.figure_path",
+    "CompassArgs.output_path",
+    "GenerateArgs.model",
+    "GroundingArgs.output_path",
+    "GroundingArgs.sample",
 }
 
 
@@ -136,6 +158,19 @@ def _field_defaults(args_type_name: str) -> Dict[str, object]:
     return {field.name: field.default for field in dataclasses.fields(_args_type_named(args_type_name))}
 
 
+def _takes_text(entry: Tuple[str, str, ConfigPath]) -> bool:
+    hint = get_type_hints(_args_type_named(entry[0]), include_extras=True)[entry[1]]
+    return str in get_args(get_args(hint)[0])
+
+
+def _cli_config_paths_by_text(takes_text: bool) -> List[Tuple[str, str, ConfigPath]]:
+    return [entry for entry in CLI_CONFIG_PATHS if _takes_text(entry) is takes_text]
+
+
+CLI_TEXT_CONFIG_PATHS = _cli_config_paths_by_text(True)
+CLI_NON_TEXT_CONFIG_PATHS = _cli_config_paths_by_text(False)
+
+
 def _help_text(args_type: type, capsys: pytest.CaptureFixture[str]) -> str:
     with pytest.raises(SystemExit):
         tyro.cli(args_type, args=["--help"])
@@ -164,14 +199,25 @@ class TestConfigPaths:
     ) -> None:
         assert _field_defaults(entry[0])[entry[1]] is None
 
-    @pytest.mark.parametrize("entry", CLI_CONFIG_PATHS, ids=_cli_config_path_id)
+    @pytest.mark.parametrize("entry", CLI_NON_TEXT_CONFIG_PATHS, ids=_cli_config_path_id)
     def test_should_exit_with_a_usage_error_when_a_cli_config_backed_flag_is_given_none(
         self, entry: Tuple[str, str, ConfigPath]
     ) -> None:
         with pytest.raises(SystemExit) as exited:
-            tyro.cli(_args_type_named(entry[0]), args=[flag_name(entry[1]), "None"])
+            tyro.cli(_args_type_named(entry[0]), args=[flag_name(entry[1]), LITERAL_NONE])
 
         assert exited.value.code == 2
+
+    @pytest.mark.parametrize("entry", CLI_TEXT_CONFIG_PATHS, ids=_cli_config_path_id)
+    def test_should_take_none_as_the_literal_text_not_as_omitted_when_a_cli_config_backed_text_flag_is_given_none(
+        self, entry: Tuple[str, str, ConfigPath]
+    ) -> None:
+        parsed = tyro.cli(_args_type_named(entry[0]), args=[flag_name(entry[1]), LITERAL_NONE])
+
+        assert getattr(parsed, entry[1]) == LITERAL_NONE
+
+    def test_should_exempt_only_the_text_flags_from_the_usage_error_when_a_cli_flag_is_given_none(self) -> None:
+        assert {_cli_config_path_id(entry) for entry in CLI_TEXT_CONFIG_PATHS} == EXPECTED_CLI_TEXT_FLAGS
 
     @pytest.mark.parametrize("args_type", CONFIG_BACKED_ARGS_TYPES, ids=lambda args_type: args_type.__qualname__)
     def test_should_say_each_config_backed_default_comes_from_the_config_when_printing_a_cli_help(
