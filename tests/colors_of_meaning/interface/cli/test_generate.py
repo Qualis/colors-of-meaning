@@ -126,12 +126,6 @@ class TestGenerationConfig:
 
         assert _generation_config(GenerateArgs(), config).outline_max_tokens == 999
 
-    def test_should_fall_back_to_defaults_when_generation_is_absent(self) -> None:
-        config = Mock()
-        config.generation = None
-
-        assert _generation_config(GenerateArgs(), config).outline_max_tokens == 4096
-
 
 class TestBuildMapper:
     def test_should_load_weights_from_the_model_path(self) -> None:

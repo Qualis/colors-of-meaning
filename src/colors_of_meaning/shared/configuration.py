@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from colors_of_meaning.resources import get_resource_path
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import ExperimentConfigurationError, SynestheticConfig
 
 DEFAULT_EXPERIMENT_CONFIG_RESOURCE = "base.yaml"
 DEFAULT_EXPERIMENT_CONFIG_PATH = get_resource_path(DEFAULT_EXPERIMENT_CONFIG_RESOURCE)
@@ -108,10 +108,6 @@ class ExperimentRuntimeContext:
     experiment_config_path: str
     synesthetic_config: SynestheticConfig
     artifact_paths: ArtifactPaths
-
-
-class ExperimentConfigurationError(RuntimeError):
-    pass
 
 
 def _load_experiment_config(path: str) -> SynestheticConfig:

@@ -114,10 +114,7 @@ class TestDocumentsSource:
         assert labels is None
 
     @patch("colors_of_meaning.interface.cli.train._load_documents_data")
-    @patch("colors_of_meaning.interface.cli.train._validate_sentiment_source")
-    def test_should_route_to_documents_loader_when_source_is_documents(
-        self, _validate: Mock, mock_load_documents: Mock
-    ) -> None:
+    def test_should_route_to_documents_loader_when_source_is_documents(self, mock_load_documents: Mock) -> None:
         mock_load_documents.return_value = (["t"], None, None)
 
         result = _load_training_data(TrainArgs(source="documents"), Mock())
@@ -272,15 +269,6 @@ class TestCreateColorMapper:
 
         assert mapper._concreteness_lexicon is not None
 
-    def test_should_raise_when_structured_config_is_none(self) -> None:
-        mock_config = Mock()
-        mock_config.structured_mapper = None
-
-        args = TrainArgs(mapper_type="structured")
-
-        with pytest.raises(ValueError):
-            _create_color_mapper(args, mock_config)
-
     @patch("colors_of_meaning.interface.cli.train.SynestheticConfig")
     def test_should_create_supervised_mapper(self, mock_config_class: Mock) -> None:
         mock_config = Mock()
@@ -298,15 +286,6 @@ class TestCreateColorMapper:
         mapper = _create_color_mapper(args, mock_config)
 
         assert isinstance(mapper, SupervisedPyTorchColorMapper)
-
-    def test_should_raise_when_supervised_config_is_none(self) -> None:
-        mock_config = Mock()
-        mock_config.supervised_mapper = None
-
-        args = TrainArgs(mapper_type="supervised")
-
-        with pytest.raises(ValueError):
-            _create_color_mapper(args, mock_config)
 
 
 class TestCreateDatasetAdapter:
@@ -704,10 +683,3 @@ class TestLoadTrainingData:
         texts, _, _ = _load_training_data(args, Mock())
 
         assert texts == ["a", "b"]
-
-    def test_should_raise_when_sentiment_source_is_unknown(self) -> None:
-        config = Mock()
-        config.structured_mapper.sentiment_source = "typo"
-
-        with pytest.raises(ValueError):
-            _load_training_data(TrainArgs(mapper_type="structured"), config)

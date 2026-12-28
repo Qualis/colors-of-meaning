@@ -35,8 +35,6 @@ def _create_unconstrained_mapper(config: SynestheticConfig) -> ColorMapper:
 
 def _create_structured_mapper(config: SynestheticConfig) -> ColorMapper:
     structured_config = config.structured_mapper
-    if structured_config is None:
-        raise ValueError("structured_mapper config is required for structured mapper type")
     return StructuredPyTorchColorMapper(
         input_dim=config.projector.embedding_dim,
         hidden_dim_1=config.projector.hidden_dim_1,
@@ -55,8 +53,6 @@ def _create_structured_mapper(config: SynestheticConfig) -> ColorMapper:
 
 def _create_supervised_mapper(config: SynestheticConfig) -> ColorMapper:
     supervised_config = config.supervised_mapper
-    if supervised_config is None:
-        raise ValueError("supervised_mapper config is required for supervised mapper type")
     return SupervisedPyTorchColorMapper(
         input_dim=config.projector.embedding_dim,
         hidden_dim_1=config.projector.hidden_dim_1,

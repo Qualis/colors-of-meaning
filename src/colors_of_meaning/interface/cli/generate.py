@@ -76,7 +76,7 @@ def _build_specification(args: GenerateArgs) -> BookSpecification:
 
 
 def _generation_config(args: GenerateArgs, config: SynestheticConfig) -> GenerationConfig:
-    base = config.generation if config.generation is not None else GenerationConfig()
+    base = config.generation
     return GenerationConfig(
         model=args.model,
         effort=args.effort,

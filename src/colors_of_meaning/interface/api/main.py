@@ -39,12 +39,11 @@ from colors_of_meaning.shared.configuration import (
     DEFAULT_CODEBOOK_NAME,
     DEFAULT_CORPUS_PATH,
     ArtifactPaths,
-    ExperimentConfigurationError,
     ExperimentRuntimeContext,
     build_experiment_runtime_context,
     get_application_setting_provider,
 )
-from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import ExperimentConfigurationError, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import bind_correlation_id, current_correlation_id
 
 logger = logging.getLogger(__name__)

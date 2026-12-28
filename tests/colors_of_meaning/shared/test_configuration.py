@@ -13,12 +13,12 @@ from colors_of_meaning.shared.configuration import (
     ApplicationSettings,
     ApplicationSettingProvider,
     ArtifactPaths,
-    ExperimentConfigurationError,
     ExperimentRuntimeContext,
     build_experiment_runtime_context,
     load_properties_file,
 )
 from colors_of_meaning.shared.synesthetic_config import (
+    ExperimentConfigurationError,
     SynestheticConfig,
     ProjectorConfig,
     CodebookConfig,

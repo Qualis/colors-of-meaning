@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Sequence, cast
+from typing import Callable, Dict, List, Literal, Sequence
 
 from colors_of_meaning.application.use_case.evaluate_interpretability_use_case import (
     EvaluateInterpretabilityUseCase,
@@ -31,7 +31,7 @@ from colors_of_meaning.infrastructure.evaluation.sklearn_interpretability_refere
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
 from colors_of_meaning.infrastructure.ml.glasgow_concreteness_lexicon import GlasgowConcretenessLexicon
 from colors_of_meaning.infrastructure.ml.tsv_concreteness_lexicon import TsvConcretenessLexicon
-from colors_of_meaning.shared.synesthetic_config import StructuredMapperConfig, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
 
@@ -82,10 +82,6 @@ def _validate_args(args: InterpretabilityArgs) -> None:
         )
 
 
-def _structured_config(config: SynestheticConfig) -> StructuredMapperConfig:
-    return cast(StructuredMapperConfig, config.structured_mapper)
-
-
 def _load_mapper(config: SynestheticConfig, weights_path: str) -> ColorMapper:
     mapper = create_color_mapper("structured", config)
     mapper.load_weights(weights_path)
@@ -112,7 +108,7 @@ def _corpus(dataset: str, mapper: ColorMapper, config: SynestheticConfig, max_sa
 def _build_use_case(
     args: InterpretabilityArgs, config: SynestheticConfig, concreteness_lexicon: ConcretenessLexicon
 ) -> EvaluateInterpretabilityUseCase:
-    structured_config = _structured_config(config)
+    structured_config = config.structured_mapper
     return EvaluateInterpretabilityUseCase(
         embedding_adapter=SentenceEmbeddingAdapter(),
         estimator=SklearnInterpretabilityEvaluator(
