@@ -663,6 +663,60 @@ def test_should_find_global_draws_only_in_the_determinism_tests_when_scanning_wi
     )
 
 
+INTERFACE_ROOT = SOURCE_ROOT / "interface"
+CONCRETE_DISTANCE_CALCULATOR_NAMES = frozenset(
+    {
+        "WassersteinDistanceCalculator",
+        "JensenShannonDistanceCalculator",
+        "CosineHistogramDistanceCalculator",
+        "wasserstein_distance_calculator",
+        "jensen_shannon_distance_calculator",
+        "cosine_histogram_distance_calculator",
+    }
+)
+
+
+def _from_import_module(node: ast.ImportFrom) -> str:
+    return node.module or ""
+
+
+def _from_import_names(node: ast.ImportFrom) -> List[str]:
+    return [f"{_from_import_module(node)}.{alias.name}" for alias in node.names]
+
+
+def _plain_import_names(node: ast.Import) -> List[str]:
+    return [alias.name for alias in node.names]
+
+
+def _imported_names(node: Union[ast.Import, ast.ImportFrom]) -> List[str]:
+    return _from_import_names(node) if isinstance(node, ast.ImportFrom) else _plain_import_names(node)
+
+
+def _names_a_concrete_distance_calculator(imported: str) -> bool:
+    return not CONCRETE_DISTANCE_CALCULATOR_NAMES.isdisjoint(imported.split("."))
+
+
+def _concrete_distance_imports_in(root: Path, path: Path) -> List[str]:
+    return [
+        f"{_located(root, path, node.lineno)} {imported}"
+        for node in _of_types(_walked(_parsed(path)), (ast.Import, ast.ImportFrom))
+        for imported in _imported_names(node)
+        if _names_a_concrete_distance_calculator(imported)
+    ]
+
+
+def _concrete_distance_imports(root: Path) -> List[str]:
+    return [found for path in _python_modules(root) for found in _concrete_distance_imports_in(root, path)]
+
+
+def test_should_import_no_concrete_distance_calculator_when_scanning_interface_modules():
+    assert_that(_concrete_distance_imports(INTERFACE_ROOT)).is_empty()
+
+
+def test_should_scan_the_api_composition_root_when_listing_interface_modules():
+    assert_that(_python_modules(INTERFACE_ROOT)).contains(INTERFACE_ROOT / "api" / "main.py")
+
+
 PLANTED_HELPERS = "planted_helpers.py"
 PLANTED_TESTS = "test_planted.py"
 PLANTED_HELPER_MODULE = """\
@@ -758,7 +812,32 @@ class TestPlanted:
 """
 
 
-PLANTED_MODULES = {PLANTED_HELPERS: PLANTED_HELPER_MODULE, PLANTED_TESTS: PLANTED_TEST_MODULE}
+PLANTED_INTERFACE = "planted_interface.py"
+PLANTED_INTERFACE_MODULE = """\
+import colors_of_meaning.infrastructure.ml.cosine_histogram_distance_calculator
+import colors_of_meaning.infrastructure.ml.distance_calculator_factory
+from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
+from colors_of_meaning.infrastructure.ml import jensen_shannon_distance_calculator
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
+from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
+    WassersteinDistanceCalculator,
+)
+from ..infrastructure.ml import wasserstein_distance_calculator
+from ...infrastructure.ml.cosine_histogram_distance_calculator import *
+
+
+def build_calculator():
+    from ..infrastructure.ml.jensen_shannon_distance_calculator import JensenShannonDistanceCalculator as Calculator
+
+    return Calculator
+"""
+
+
+PLANTED_MODULES = {
+    PLANTED_HELPERS: PLANTED_HELPER_MODULE,
+    PLANTED_TESTS: PLANTED_TEST_MODULE,
+    PLANTED_INTERFACE: PLANTED_INTERFACE_MODULE,
+}
 
 
 def _planted_suite(root: Path) -> Path:
@@ -830,5 +909,40 @@ def test_should_flag_only_the_planted_global_draws_when_scanning_a_planted_suite
             f"{_planted_location(PLANTED_TESTS, 'np.random.normal()')} normal",
             f"{_planted_location(PLANTED_TESTS, 'np.random.standard_normal()')} standard_normal",
             f"{_planted_location(PLANTED_TESTS, 'np.random.default_rng()')} np.random.default_rng()",
+        ]
+    )
+
+
+def _planted_interface_import(fragment: str, imported: str) -> str:
+    return f"{_planted_location(PLANTED_INTERFACE, fragment)} {imported}"
+
+
+def test_should_flag_only_the_planted_concrete_distance_imports_when_scanning_a_planted_suite(tmp_path: Path):
+    assert_that(_concrete_distance_imports(_planted_suite(tmp_path))).is_equal_to(
+        [
+            _planted_interface_import(
+                "import colors_of_meaning.infrastructure.ml.cosine",
+                "colors_of_meaning.infrastructure.ml.cosine_histogram_distance_calculator",
+            ),
+            _planted_interface_import(
+                "from colors_of_meaning.infrastructure.ml import jensen",
+                "colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator",
+            ),
+            _planted_interface_import(
+                "wasserstein_distance_calculator import (",
+                "colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator.WassersteinDistanceCalculator",
+            ),
+            _planted_interface_import(
+                "from ..infrastructure.ml import wasserstein",
+                "infrastructure.ml.wasserstein_distance_calculator",
+            ),
+            _planted_interface_import(
+                "from ...infrastructure.ml.cosine",
+                "infrastructure.ml.cosine_histogram_distance_calculator.*",
+            ),
+            _planted_interface_import(
+                "import JensenShannonDistanceCalculator as Calculator",
+                "infrastructure.ml.jensen_shannon_distance_calculator.JensenShannonDistanceCalculator",
+            ),
         ]
     )
