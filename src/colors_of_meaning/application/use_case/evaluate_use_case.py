@@ -13,10 +13,14 @@ class EvaluateUseCase:
         classifier: Classifier,
         metrics_calculator: MetricsCalculator,
         dataset_repository: DatasetRepository,
+        train_split: str = "train",
+        test_split: str = "test",
     ) -> None:
         self.classifier = classifier
         self.metrics_calculator = metrics_calculator
         self.dataset_repository = dataset_repository
+        self.train_split = train_split
+        self.test_split = test_split
 
     def execute(
         self,
@@ -24,8 +28,8 @@ class EvaluateUseCase:
         max_samples: Optional[int] = None,
         seed: Optional[int] = None,
     ) -> EvaluationResult:
-        train_samples = self.dataset_repository.get_samples(split="train", max_samples=max_samples, seed=seed)
-        test_samples = self.dataset_repository.get_samples(split="test", max_samples=max_samples, seed=seed)
+        train_samples = self.dataset_repository.get_samples(split=self.train_split, max_samples=max_samples, seed=seed)
+        test_samples = self.dataset_repository.get_samples(split=self.test_split, max_samples=max_samples, seed=seed)
 
         self.classifier.fit(train_samples)
 

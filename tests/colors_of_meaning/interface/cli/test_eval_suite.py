@@ -41,6 +41,9 @@ from colors_of_meaning.interface.cli.eval_suite import (
 
 
 SUITE_MODULE = "colors_of_meaning.interface.cli.eval_suite"
+OTHER_SPLITS_CONFIG = SynestheticConfig().with_overrides(
+    {"dataset.train_split": "validation", "dataset.test_split": "train"}
+)
 
 
 def _resolved(args: EvalSuiteArgs, config: Optional[SynestheticConfig] = None) -> EvalSuiteArgs:
@@ -154,6 +157,16 @@ def _in_memory_dataset(classes: int = 2) -> InMemoryDatasetRepository:
         for index in range(4)
     ]
     return InMemoryDatasetRepository(samples, [f"class-{label}" for label in range(classes)])
+
+
+def _split_labelled_dataset() -> InMemoryDatasetRepository:
+    labels_by_split = {"train": [0, 0, 0, 1], "test": [1, 1, 1, 0], "validation": [0, 1, 2, 2]}
+    samples = [
+        EvaluationSample(text=f"{split} {index}", label=label, split=split)
+        for split, labels in labels_by_split.items()
+        for index, label in enumerate(labels)
+    ]
+    return InMemoryDatasetRepository(samples, ["class-0", "class-1", "class-2"])
 
 
 def _first_heading_after(lines: List[str], marker: str) -> str:
@@ -385,6 +398,30 @@ class TestEvalSuiteHelpers:
             registry.return_value,
         )
 
+    def test_should_evaluate_each_cell_on_the_configured_splits_when_the_config_names_them(self) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository"))
+            stack.enter_context(patch(f"{SUITE_MODULE}._build_classifier"))
+            stack.enter_context(patch(f"{SUITE_MODULE}.SklearnMetricsCalculator"))
+            use_case_class = stack.enter_context(patch(f"{SUITE_MODULE}.EvaluateUseCase"))
+            factory = _build_evaluate_use_case_factory(EvalSuiteArgs(), OTHER_SPLITS_CONFIG, Mock(), Mock(), Mock())
+
+            factory(EvaluationCell(dataset="imdb", method="tfidf", distance="wasserstein", budget=4000))
+
+        assert use_case_class.call_args.kwargs == {"train_split": "validation", "test_split": "train"}
+
+    def test_should_retrieve_on_the_configured_splits_when_the_config_names_them(self) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository"))
+            stack.enter_context(patch(f"{SUITE_MODULE}._build_retriever"))
+            stack.enter_context(patch(f"{SUITE_MODULE}.SklearnMetricsCalculator"))
+            use_case_class = stack.enter_context(patch(f"{SUITE_MODULE}.RetrievalEvaluateUseCase"))
+            factory = _build_retrieval_use_case_factory(EvalSuiteArgs(), OTHER_SPLITS_CONFIG, Mock(), Mock(), Mock())
+
+            factory(EvaluationCell(dataset="newsgroups", method="hnsw", distance="cosine", budget=4000))
+
+        assert use_case_class.call_args.kwargs == {"train_split": "validation", "test_split": "train"}
+
     def test_should_retrieve_from_the_repository_the_registry_builds_for_the_cells_dataset(self) -> None:
         with ExitStack() as stack:
             registry = stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository"))
@@ -402,7 +439,7 @@ class TestEvalSuiteHelpers:
 
     def test_should_name_the_supported_datasets_when_a_floor_is_asked_for_an_unknown_dataset(self) -> None:
         with pytest.raises(ValueError) as raised:
-            _chance_floors(EvalSuiteArgs(datasets=["documents"], k_values=[1]), seed=42)
+            _chance_floors(EvalSuiteArgs(datasets=["documents"], k_values=[1]), SynestheticConfig())
 
         assert str(raised.value) == "Unknown dataset: documents. Supported: ag_news, imdb, newsgroups"
 
@@ -778,7 +815,7 @@ class TestEvalSuiteChanceRows:
             stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository"))
             use_case_class = stack.enter_context(patch(f"{SUITE_MODULE}.ChanceFloorUseCase"))
 
-            _chance_floors(args, seed=42)
+            _chance_floors(args, SynestheticConfig())
 
         assert [call.kwargs for call in use_case_class.return_value.execute.call_args_list] == [
             {"k_values": [1, 5], "max_samples": 4000, "seed": 42},
@@ -787,14 +824,14 @@ class TestEvalSuiteChanceRows:
 
     def test_should_build_each_floor_from_its_own_dataset_adapter_when_several_datasets_run(self) -> None:
         with patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()) as setup_dataset:
-            _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
+            _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), SynestheticConfig())
 
         assert setup_dataset.call_args_list == [call("ag_news"), call("imdb")]
 
     def test_should_compute_each_floor_from_its_own_labels_when_datasets_differ(self) -> None:
         datasets = {"ag_news": _in_memory_dataset(classes=2), "imdb": _in_memory_dataset(classes=3)}
         with patch(f"{SUITE_MODULE}.create_dataset_repository", side_effect=datasets.__getitem__):
-            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
+            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), SynestheticConfig())
 
         assert floors == {
             "ag_news": ChanceFloor.from_labels([0, 1, 0, 1], [0, 1, 0, 1], [1]),
@@ -803,13 +840,29 @@ class TestEvalSuiteChanceRows:
 
     def test_should_key_each_floor_by_its_dataset_when_several_datasets_run(self) -> None:
         with patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()):
-            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
+            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), SynestheticConfig())
 
         assert list(floors) == ["ag_news", "imdb"]
 
+    def test_should_compute_the_floor_from_the_configured_splits_when_the_config_names_them(self) -> None:
+        with patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_split_labelled_dataset()):
+            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news"], k_values=[1]), OTHER_SPLITS_CONFIG)
+
+        assert floors["ag_news"] == ChanceFloor.from_labels([0, 1, 2, 2], [0, 0, 0, 1], [1])
+
+    def test_should_compute_the_floor_with_the_configured_seed(self) -> None:
+        args = EvalSuiteArgs(datasets=["ag_news"], k_values=[1])
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository"))
+            use_case_class = stack.enter_context(patch(f"{SUITE_MODULE}.ChanceFloorUseCase"))
+
+            _chance_floors(args, SynestheticConfig().with_overrides({"training.seed": 7}))
+
+        assert use_case_class.return_value.execute.call_args.kwargs["seed"] == 7
+
     def test_should_compute_the_floor_from_the_dataset_labels_when_one_dataset_runs(self) -> None:
         with patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()):
-            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news"], k_values=[1]), seed=42)
+            floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news"], k_values=[1]), SynestheticConfig())
 
         assert floors["ag_news"] == ChanceFloor.from_labels([0, 1, 0, 1], [0, 1, 0, 1], [1])
 

@@ -9,8 +9,12 @@ logger = logging.getLogger(__name__)
 
 
 class ChanceFloorUseCase:
-    def __init__(self, dataset_repository: DatasetRepository) -> None:
+    def __init__(
+        self, dataset_repository: DatasetRepository, train_split: str = "train", test_split: str = "test"
+    ) -> None:
         self.dataset_repository = dataset_repository
+        self.train_split = train_split
+        self.test_split = test_split
 
     def execute(
         self,
@@ -18,8 +22,8 @@ class ChanceFloorUseCase:
         max_samples: Optional[int] = None,
         seed: Optional[int] = None,
     ) -> ChanceFloor:
-        train_samples = self.dataset_repository.get_samples(split="train", max_samples=max_samples, seed=seed)
-        test_samples = self.dataset_repository.get_samples(split="test", max_samples=max_samples, seed=seed)
+        train_samples = self.dataset_repository.get_samples(split=self.train_split, max_samples=max_samples, seed=seed)
+        test_samples = self.dataset_repository.get_samples(split=self.test_split, max_samples=max_samples, seed=seed)
         reference_labels = [sample.label for sample in train_samples]
         query_labels = [sample.label for sample in test_samples]
 

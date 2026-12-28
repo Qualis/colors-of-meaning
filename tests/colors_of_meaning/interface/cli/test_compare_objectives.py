@@ -56,6 +56,7 @@ from colors_of_meaning.interface.cli.compare_objectives import (
 )
 
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from tests.colors_of_meaning.conftest import TrainingBatchSizes
 
 MODULE = "colors_of_meaning.interface.cli.compare_objectives"
 CHALLENGER_ARM = "delta_e_correlation"
@@ -145,6 +146,14 @@ class TestArmRegistry:
         mapper = _build_mapper(BASELINE_ARM, 42, _config())
 
         assert mapper.network.constrain_to_lab is True
+
+    @pytest.mark.usefixtures("isolated_torch_rng")
+    def test_should_train_an_arm_in_batches_of_the_configured_size(
+        self, training_batch_sizes: TrainingBatchSizes
+    ) -> None:
+        mapper = _build_mapper(BASELINE_ARM, 42, _config(**{"training.batch_size": 8}))
+
+        assert training_batch_sizes(mapper, _embeddings(20)) == [8, 8, 4]
 
 
 class TestTrainedMapperCache:
@@ -641,6 +650,7 @@ class TestCompareObjectivesCli:
         assert len(ids) == 1
 
 
+@pytest.mark.usefixtures("isolated_torch_rng")
 class TestDownstreamFactories:
     def _cache(self, mocker) -> TrainedMapperCache:
         mocker.patch(f"{MODULE}.TrainColorMappingUseCase")
@@ -680,6 +690,17 @@ class TestDownstreamFactories:
         factory(_request(BASELINE_ARM))
 
         distance_factory.assert_called_once_with("cosine", codebook, config.distance)
+
+    @pytest.mark.parametrize("build_factory", [_build_evaluate_factory, _build_retrieval_factory])
+    def test_should_draw_the_configured_splits_when_building_a_downstream_use_case(self, mocker, build_factory) -> None:
+        mocker.patch(f"{MODULE}.create_dataset_repository")
+        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
+        config = _config(**{"dataset.train_split": "validation", "dataset.test_split": "train"})
+        factory = build_factory(self._cache(mocker), CompareObjectivesArgs(), config, Mock(), codebook)
+
+        use_case = factory(_request(BASELINE_ARM))
+
+        assert (use_case.train_split, use_case.test_split) == ("validation", "train")
 
     @pytest.mark.parametrize("build_factory", [_build_evaluate_factory, _build_retrieval_factory])
     def test_should_draw_from_the_repository_the_registry_builds_for_the_named_dataset_when_building_a_use_case(

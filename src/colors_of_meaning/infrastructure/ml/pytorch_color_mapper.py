@@ -93,9 +93,11 @@ class PyTorchColorMapper(ColorMapper):
         seed: int = 42,
         structure_objective: StructureObjective = cosine_centred,
         constrain_to_lab: bool = True,
+        batch_size: int = 32,
     ) -> None:
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
         self.structure_objective = structure_objective
+        self.batch_size = batch_size
         self._generator = seed_everything(seed)
         self.network = LabProjectorNetwork(
             input_dim=input_dim,
@@ -133,7 +135,7 @@ class PyTorchColorMapper(ColorMapper):
 
         optimizer = torch.optim.Adam(self.network.parameters(), lr=learning_rate)
 
-        batch_size = min(32, len(embeddings))
+        batch_size = min(self.batch_size, len(embeddings))
         num_batches = (len(embeddings) + batch_size - 1) // batch_size
 
         self._epoch_checkpoints = []

@@ -71,6 +71,9 @@ DOCUMENTS_ARGS = EvalArgs(
 )
 
 
+OTHER_SPLITS = {"dataset.train_split": "validation", "dataset.test_split": "train"}
+
+
 def _configured(**overrides: object) -> SynestheticConfig:
     return SynestheticConfig().with_overrides(overrides)
 
@@ -200,6 +203,8 @@ class TestEvalCLI:
             patched.TFIDFClassifier.return_value,
             patched.SklearnMetricsCalculator.return_value,
             patched.create_dataset_repository.return_value,
+            train_split="train",
+            test_split="test",
         )
 
     def test_should_evaluate_without_bits_per_token_when_method_is_tfidf(self) -> None:
@@ -208,6 +213,11 @@ class TestEvalCLI:
         patched.EvaluateUseCase.return_value.execute.assert_called_once_with(
             bits_per_token=None, max_samples=400, seed=7
         )
+
+    def test_should_build_the_evaluation_on_the_configured_splits_when_the_config_names_them(self) -> None:
+        patched = _run_classification(EvalArgs(method="tfidf"), _evaluation_result({}), _configured(**OTHER_SPLITS))
+
+        assert patched.EvaluateUseCase.call_args.kwargs == {"train_split": "validation", "test_split": "train"}
 
     def test_should_forward_configured_seed_to_use_case(self) -> None:
         patched = _run_classification(
@@ -318,6 +328,8 @@ class TestEvalCLI:
             patched.HNSWClassifier.return_value,
             patched.SklearnMetricsCalculator.return_value,
             patched.create_dataset_repository.return_value,
+            train_split="train",
+            test_split="test",
         )
         patched.EvaluateUseCase.return_value.execute.assert_called_once_with(
             bits_per_token=None, max_samples=400, seed=7
@@ -459,8 +471,7 @@ class TestRetrievalPrinting:
         assert any("Bits per token" in str(call) for call in print_mock.call_args_list)
 
 
-def _run_retrieval(args: EvalArgs) -> SimpleNamespace:
-    config = _evaluation_config()
+def _run_retrieval(args: EvalArgs, config: Optional[SynestheticConfig] = None) -> SimpleNamespace:
     with ExitStack() as stack:
         patched = SimpleNamespace(
             config_class=stack.enter_context(patch(f"{CLI}.SynestheticConfig")),
@@ -471,7 +482,7 @@ def _run_retrieval(args: EvalArgs) -> SimpleNamespace:
             metrics_class=stack.enter_context(patch(f"{CLI}.SklearnMetricsCalculator")),
         )
         patched.print = stack.enter_context(patch("builtins.print"))
-        patched.config_class.from_yaml.return_value = config
+        patched.config_class.from_yaml.return_value = _evaluation_config() if config is None else config
         patched.dataset_class.return_value = create_autospec(DatasetRepository, instance=True)
         patched.corpus_builder.return_value = create_autospec(DatasetRepository, instance=True)
         patched.metrics_class.return_value = create_autospec(MetricsCalculator, instance=True)
@@ -487,8 +498,18 @@ class TestEvalRetrievalMain:
         patched = _run_retrieval(EvalArgs(method="color", task="retrieval", k_values=[1, 5]))
 
         patched.use_case_class.assert_called_once_with(
-            patched.retriever, patched.metrics_class.return_value, patched.dataset_class.return_value, [1, 5]
+            patched.retriever,
+            patched.metrics_class.return_value,
+            patched.dataset_class.return_value,
+            [1, 5],
+            train_split="train",
+            test_split="test",
         )
+
+    def test_should_build_the_retrieval_evaluation_on_the_configured_splits_when_task_is_retrieval(self) -> None:
+        patched = _run_retrieval(EvalArgs(method="hnsw", task="retrieval"), _configured(**OTHER_SPLITS))
+
+        assert patched.use_case_class.call_args.kwargs == {"train_split": "validation", "test_split": "train"}
 
     def test_should_evaluate_retrieval_at_the_retriever_bits_per_token_when_task_is_retrieval(self) -> None:
         patched = _run_retrieval(EvalArgs(method="color", task="retrieval"))

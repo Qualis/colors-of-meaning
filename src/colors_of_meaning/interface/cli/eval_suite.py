@@ -279,7 +279,13 @@ def _build_evaluate_use_case_factory(
     def build(cell: EvaluationCell) -> EvaluateUseCase:
         dataset_repository = create_dataset_repository(dataset_name_named(cell.dataset))
         classifier = _build_classifier(cell, args, config, embedding_adapter, color_mapper, codebook)
-        return EvaluateUseCase(classifier, SklearnMetricsCalculator(), dataset_repository)
+        return EvaluateUseCase(
+            classifier,
+            SklearnMetricsCalculator(),
+            dataset_repository,
+            train_split=config.dataset.train_split,
+            test_split=config.dataset.test_split,
+        )
 
     return build
 
@@ -294,7 +300,14 @@ def _build_retrieval_use_case_factory(
     def build(cell: EvaluationCell) -> RetrievalEvaluateUseCase:
         dataset_repository = create_dataset_repository(dataset_name_named(cell.dataset))
         retriever = _build_retriever(cell, args, config, embedding_adapter, color_mapper, codebook)
-        return RetrievalEvaluateUseCase(retriever, SklearnMetricsCalculator(), dataset_repository, args.k_values)
+        return RetrievalEvaluateUseCase(
+            retriever,
+            SklearnMetricsCalculator(),
+            dataset_repository,
+            args.k_values,
+            train_split=config.dataset.train_split,
+            test_split=config.dataset.test_split,
+        )
 
     return build
 
@@ -326,11 +339,13 @@ def _build_cells(args: EvalSuiteArgs) -> List[EvaluationCell]:
     ]
 
 
-def _chance_floors(args: EvalSuiteArgs, seed: Optional[int]) -> Dict[str, ChanceFloor]:
+def _chance_floors(args: EvalSuiteArgs, config: SynestheticConfig) -> Dict[str, ChanceFloor]:
     return {
-        dataset_name: ChanceFloorUseCase(create_dataset_repository(dataset_name_named(dataset_name))).execute(
-            k_values=args.k_values, max_samples=budget, seed=seed
-        )
+        dataset_name: ChanceFloorUseCase(
+            create_dataset_repository(dataset_name_named(dataset_name)),
+            train_split=config.dataset.train_split,
+            test_split=config.dataset.test_split,
+        ).execute(k_values=args.k_values, max_samples=budget, seed=config.training.seed)
         for dataset_name, budget in zip(args.datasets, _cell_budgets(args), strict=True)
     }
 
@@ -682,7 +697,7 @@ def _evaluate_suite(args: EvalSuiteArgs, config: SynestheticConfig) -> None:
     retrieval_factory = _build_retrieval_factory_when_requested(args, config, embedding_adapter, color_mapper, codebook)
     suite = EvaluationSuiteUseCase(factory, seed=config.training.seed, retrieval_use_case_factory=retrieval_factory)
     evaluated_cells = suite.execute(_build_cells(args))
-    chance_floors = _chance_floors(args, config.training.seed)
+    chance_floors = _chance_floors(args, config)
     _print_table(evaluated_cells, chance_floors)
     _write_report(args.output_path, evaluated_cells, args, chance_floors, codebook.num_bins)
 

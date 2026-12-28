@@ -19,6 +19,8 @@ class RetrievalEvaluateUseCase:
         metrics_calculator: MetricsCalculator,
         dataset_repository: DatasetRepository,
         k_values: List[int],
+        train_split: str = "train",
+        test_split: str = "test",
     ) -> None:
         if not k_values:
             raise ValueError("k_values must not be empty")
@@ -26,6 +28,8 @@ class RetrievalEvaluateUseCase:
         self.metrics_calculator = metrics_calculator
         self.dataset_repository = dataset_repository
         self.k_values = k_values
+        self.train_split = train_split
+        self.test_split = test_split
 
     def execute(
         self,
@@ -33,8 +37,8 @@ class RetrievalEvaluateUseCase:
         max_samples: Optional[int] = None,
         seed: Optional[int] = None,
     ) -> RetrievalEvaluation:
-        train_samples = self.dataset_repository.get_samples(split="train", max_samples=max_samples, seed=seed)
-        test_samples = self.dataset_repository.get_samples(split="test", max_samples=max_samples, seed=seed)
+        train_samples = self.dataset_repository.get_samples(split=self.train_split, max_samples=max_samples, seed=seed)
+        test_samples = self.dataset_repository.get_samples(split=self.test_split, max_samples=max_samples, seed=seed)
 
         self.retriever.fit(train_samples)
 

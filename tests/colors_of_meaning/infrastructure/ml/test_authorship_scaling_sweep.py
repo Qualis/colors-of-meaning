@@ -2,8 +2,12 @@ import pickle  # nosec B403
 from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
 from typing import List, Tuple
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
+import numpy as np
+import pytest
+
+from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
 from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
     DocumentCorpusDatasetAdapter,
@@ -20,6 +24,7 @@ from colors_of_meaning.infrastructure.ml.cosine_histogram_distance_calculator im
     CosineHistogramDistanceCalculator,
 )
 from colors_of_meaning.shared.synesthetic_config import DistanceConfig, SynestheticConfig
+from tests.colors_of_meaning.conftest import TrainingBatchSizes
 
 MODULE = "colors_of_meaning.infrastructure.ml.authorship_scaling_sweep"
 CONFIGURED_SMOOTHING = 3e-7
@@ -41,6 +46,8 @@ def _build_sweep(**overrides) -> AuthorshipScalingSweep:
         test_fraction=0.2,
         metric="jensen_shannon",
         distance_config=_config().distance,
+        train_split="train",
+        test_split="test",
         k_neighbors=5,
         caps=[60],
         seeds=1,
@@ -76,6 +83,32 @@ def _calculator_signature(calculator: object) -> Tuple[type, float]:
 
 def _texts_echoed_as_embeddings(texts: List[str], batch_size: int) -> Tuple[Tuple[str, ...], int]:
     return tuple(texts), batch_size
+
+
+def _small_projector_config(batch_size: int) -> SynestheticConfig:
+    return _config().with_overrides(
+        {
+            "training.batch_size": batch_size,
+            "projector.embedding_dim": 6,
+            "projector.hidden_dim_1": 8,
+            "projector.hidden_dim_2": 4,
+        }
+    )
+
+
+def _patch_held_out_collaborators(mocker) -> Mock:
+    for name in ("EncodeDocumentUseCase", "QuantizedColorMapper"):
+        mocker.patch(f"{MODULE}.{name}")
+    classifier = mocker.patch(f"{MODULE}.ColorHistogramClassifier").return_value
+    classifier.predict.return_value = []
+    classifier.representation_bits_per_document.return_value = None
+    metrics_calculator = mocker.patch(f"{MODULE}.SklearnMetricsCalculator").return_value
+    metrics_calculator.calculate_classification_metrics.return_value = EvaluationResult(
+        accuracy=0.42, macro_f1=0.4, recall_at_k={}, mrr=0.0
+    )
+    reference_adapter = Mock()
+    reference_adapter.get_samples.return_value = []
+    return reference_adapter
 
 
 class TestRun:
@@ -157,7 +190,7 @@ class TestWorkerConfiguration:
 
 
 class TestPickling:
-    def test_should_restore_the_metric_and_distance_config_when_the_bound_worker_is_pickled(
+    def test_should_restore_the_metric_distance_config_and_split_names_when_the_bound_worker_is_pickled(
         self, tmp_path: Path
     ) -> None:
         distance_config = DistanceConfig(metric="cosine", smoothing_epsilon=CONFIGURED_SMOOTHING)
@@ -166,11 +199,18 @@ class TestPickling:
             embedding_adapter=SentenceEmbeddingAdapter(),
             metric="cosine",
             distance_config=distance_config,
+            train_split="validation",
+            test_split="train",
         )
 
-        restored = pickle.loads(pickle.dumps(sweep._train_and_eval))  # nosec B301  # nosemgrep
+        restored = pickle.loads(pickle.dumps(sweep._train_and_eval)).__self__  # nosec B301  # nosemgrep
 
-        assert (restored.__self__.metric, restored.__self__.distance_config) == ("cosine", distance_config)
+        assert (restored.metric, restored.distance_config, restored.train_split, restored.test_split) == (
+            "cosine",
+            distance_config,
+            "validation",
+            "train",
+        )
 
 
 class TestTrainAndEval:
@@ -253,6 +293,19 @@ class TestTrainProjector:
             CONFIGURED_SMOOTHING,
         )
 
+    def test_should_draw_the_training_paragraphs_from_the_given_train_split(self, mocker) -> None:
+        self._patch_collaborators(mocker)
+        builder = mocker.patch(f"{MODULE}.create_document_corpus")
+        builder.return_value.get_samples.side_effect = _samples_for_split
+        sweep = _build_sweep(train_split="test", test_split="validation")
+
+        sweep._train_projector(60, 0)
+
+        assert [drawn.kwargs["split"] for drawn in builder.return_value.get_samples.call_args_list] == [
+            "test",
+            "validation",
+        ]
+
     def test_should_set_the_train_split_labels_on_the_mapper(self, mocker) -> None:
         self._patch_collaborators(mocker)
         mapper_class = mocker.patch(f"{MODULE}.SupervisedPyTorchColorMapper")
@@ -288,7 +341,32 @@ class TestTrainProjector:
         )
 
 
+@pytest.mark.usefixtures("isolated_torch_rng")
+class TestNewMapper:
+    def test_should_train_in_batches_of_the_configured_size_when_the_config_sets_a_batch_size(
+        self, training_batch_sizes: TrainingBatchSizes
+    ) -> None:
+        sweep = _build_sweep(config=_small_projector_config(8))
+        mapper = sweep._new_mapper(0)
+        mapper.set_training_labels(np.arange(20) % sweep.config.supervised_mapper.num_classes)
+
+        batch_sizes = training_batch_sizes(mapper, np.random.default_rng(0).standard_normal((20, 6)).astype(np.float32))
+
+        assert batch_sizes == [8, 8, 4]
+
+
 class TestHeldOutAccuracy:
+    def test_should_evaluate_on_the_given_train_and_test_splits(self, mocker) -> None:
+        reference_adapter = _patch_held_out_collaborators(mocker)
+        sweep = _build_sweep(reference_adapter=reference_adapter, train_split="test", test_split="validation")
+
+        sweep._held_out_accuracy(Mock(), Mock())
+
+        assert reference_adapter.get_samples.call_args_list == [
+            call(split="test", max_samples=None, seed=sweep.config.training.seed),
+            call(split="validation", max_samples=None, seed=sweep.config.training.seed),
+        ]
+
     def test_should_return_the_evaluated_accuracy(self, mocker) -> None:
         for name in (
             "ColorHistogramClassifier",

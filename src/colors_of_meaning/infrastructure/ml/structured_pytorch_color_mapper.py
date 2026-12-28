@@ -47,8 +47,10 @@ class StructuredPyTorchColorMapper(ColorMapper):
         max_chroma: float = 128.0,
         seed: int = 42,
         concreteness_lexicon: Optional[ConcretenessLexicon] = None,
+        batch_size: int = 32,
     ) -> None:
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
+        self.batch_size = batch_size
         self.alpha = alpha
         self.beta = beta
         self.gamma = gamma
@@ -111,7 +113,7 @@ class StructuredPyTorchColorMapper(ColorMapper):
         optimizer = torch.optim.AdamW(self.network.parameters(), lr=learning_rate, weight_decay=0.01)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
-        batch_size = min(32, len(embeddings))
+        batch_size = min(self.batch_size, len(embeddings))
         num_batches = (len(embeddings) + batch_size - 1) // batch_size
 
         self._epoch_checkpoints = []
