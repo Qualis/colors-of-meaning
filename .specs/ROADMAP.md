@@ -83,6 +83,22 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > after (the one segfaulting mutant counted as detected in both), with every survivor classified. CLAUDE.md states the naming, ceiling, placement and
 > bare-call rules the gate enforces and a focused `tox` command that can pass.
 >
+> `048` merges the CLIs' copied helpers and makes the experiment config authoritative. One factory
+> builds every colour-histogram distance, for the CLIs and the API, from one vocabulary:
+> `wasserstein` (always exact Earth-Mover), `sinkhorn` (the only entropic one), `jensen_shannon` and
+> `cosine`. One registry builds every dataset and the authored corpus, one helper loads any
+> projector type, and architecture tests fail a CLI that imports a concrete calculator or dataset
+> adapter. The config loader is strict and every section checks its own fields; a flag that sets a
+> config value wins when given, and otherwise the YAML, then the schema default, decides; the
+> `compass`, `grounding` and `generation` sections are read at last. `--metric`, `--metrics`,
+> `--mapper` and `--codebook-path` became `--distance`, `--mapper-type` and `--codebook-name`; one
+> renderer writes every reproduce line with every flag; and `colors-of-meaning-cli <command>` runs
+> any of the 23 CLIs in place of the "coconuts" stub, with `click` gone from the dependencies.
+> Among the bugs fixed: the documents rate-distortion report now measures the documents projector,
+> which changes its colour-VQ rows; the scaling manifest records its distance; `ablate`'s default
+> codebooks need no artifacts; `eval` reports real bits per token; `visualize` is seeded; and every
+> CLI's own events are logged once under `python -m`.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

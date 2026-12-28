@@ -791,3 +791,101 @@ combination is refused before any data loads. No `bin/generate` stage uses it.
 ## Open Questions
 
 None.
+
+## Verification of the implementation
+
+The implementation was verified on the development VM (aarch64, 8 CPUs) from 2026-12-25 to
+2026-12-28, with the tox environments from `uv.lock` and the CI toolchain (tox 4.71.1, tox-uv
+1.40.1, uv 0.14.0). One agent implemented each commit test first on its parent's tree. Three more
+reviewed it adversarially, one each against this SPEC, the tests and the gate, and a fifth applied
+the confirmed findings. The commit's tree was then snapshotted from the working tree.
+
+- **Gate after every commit.** Each commit, and `main` for comparison, was checked out into a
+  clean worktree without `artifacts/` and `documents/`, as in CI. Each passed
+  `shellcheck -x ./*.sh bin/*` and the full `tox` gate, with every static gate green, coverage at
+  100.00% and 4 skipped:
+
+  | Commit | Passed | | Commit | Passed |
+  |---|---|---|---|---|
+  | `main` | 3,082 | | 8 | 3,616 |
+  | 1 | 3,250 | | 9 | 3,683 |
+  | 2 | 3,278 | | 10 | 3,765 |
+  | 3 | 3,333 | | 11 | 3,809 |
+  | 4 | 3,349 | | 12 | 3,826 |
+  | 5 | 3,395 | | 13 | 3,873 |
+  | 6 | 3,518 | | 14 | 3,880 |
+  | 7 | 3,585 | | 15 | 3,890 |
+
+- **CI's own script.** Commits 13 and 15 ran `./bin/test` (ansible-lint, shellcheck, `tox`) in the
+  arm64 builder image from a clean clone. Both passed, with 3,873 and 3,890 tests passed and 4
+  skipped each at 100%.
+- **Suite time.** On a quiet machine, back to back, the gate's pytest step took 55.92 s on
+  `main` and 67.56 s on commit 15, 11.64 s more, within the 60 s budget. The gate
+  times recorded while the commits were built ran alongside other agents and are not comparable.
+- **Regeneration (commit 14).** `./bin/generate` with `--only` for `eval-suite`,
+  `interpretability`, `rate-distortion`, `structure-objective`, `compass`, `grounding`,
+  `documents-rate-distortion` and `authorship` ran on commit 14's tree, in a worktree with real
+  copies of `artifacts/` and `documents/` and the CI toolchain. It took 9,063 s (2 h 31 min):
+  eval-suite 4,004 s, structure-objective 3,556 s, rate-distortion 829 s, authorship 402 s,
+  interpretability 189 s, documents-rate-distortion 64 s, grounding 10 s and compass 9 s. It
+  changed ten files, each as Decision 11 predicts, and nothing else:
+  - `eval_results.md`: the reproduce line and the seconds column. Every accuracy, F1, MRR and
+    recall is unchanged.
+  - `interpretability.md` and `structure_objective.md`: the reproduce line.
+  - `rate_distortion.md`: line 7 and the reproduce line.
+  - `story_compass.md` and `grounding_audit.md`: `wasserstein` in place of `exact`, and the
+    reproduce line.
+  - `documents_authorship.md`: line 118 and both reproduce lines.
+  - `documents_rate_distortion.md`: line 7, the scikit-learn version (1.9.0 to 1.9.1), the
+    reproduce line and the colour-VQ rows. Measured with the documents projector, colour-VQ ΔE at
+    3, 6, 9 and 12 bits is 102.09, 33.61, 14.52 and 6.71 (was 143.28, 34.45, 14.39 and 7.01), and
+    k-NN accuracy is 0.053, 0.077, 0.080 and 0.090 (was 0.060, 0.040, 0.053 and 0.070). The gzip
+    and PQ rows are unchanged.
+  - `figures/documents_rate_distortion.png`: the colour-VQ curve and markers.
+    `figures/structure_objective.png`: matplotlib's version stamp (3.11.1 to 3.11.2), 5 bytes.
+
+  `reports/data/authorship_scaling.json` gained `"distance": "jensen_shannon"` in commit 3, and
+  the regeneration left it as it was.
+- **Deviations from the PLAN**, recorded as they were made:
+  - Commit 1: each section raises `ExperimentConfigurationError` itself, rather than a
+    `ValueError` the loader converts, so every way of building a section gives the same error.
+    `{}` still loads as the defaults; only an empty or comment-only file counts as empty.
+  - Commit 3: `compare` loads the default codebook for every distance, because the factory needs
+    one; it used to skip it for Jensen-Shannon. A manifest whose distance differs from the run's is
+    refused by the repository, and earlier by the CLI, before any training.
+  - Commit 7: a text flag backed by the config (`compass --output-path` and `--figure-path`,
+    `grounding --sample` and `--output-path`, `generate --model`) takes `--x None` as the text
+    `None`, because tyro parses `Optional[str]` that way. Every other config-backed flag refuses
+    `None` with exit 2. A test pins the five.
+  - Commit 8: the mini-batch size enters each mapper as a constructor argument (default 32) that
+    the factory fills from `training.batch_size`. The authorship sweep and `compare_objectives`,
+    which build mappers outside the factory, read it too.
+  - Commit 9: `visualize`'s codebook figure keeps `VisualizeCodebookUseCase`'s injected repository
+    rather than `load_codebook`; a missing codebook gives the same error. `grounding`'s default
+    `--mapper-type` stays `unconstrained`, as the PLAN says; `bin/generate` passes `supervised`.
+  - Commit 10: a learned palette needs at least 2 colours. `train` refuses label sentiment on the
+    documents corpus only for the structured mapper, the only one that reads `sentiment_source`.
+    The full default `ablate` run was measured at 6,476 s (1 h 48 min) for 12 cells, and 94 s at
+    200 samples; this SPEC's 6-7 h estimate came from a trial on a loaded machine.
+  - Commit 11: a `None` field renders as `--name None`, which tyro parses back to `None`.
+  - Commit 14: the doc test that compares README's and `docs/cli.md`'s documents command with
+    `bin/generate` runs a copy of `bin/generate` in a temporary checkout with `--dry-run`.
+  - Commit 15: the distance vocabulary is its own `## Distances` section of `docs/cli.md`, and
+    each command links to it. `--source` is taken by three CLIs (`train`, `eval`,
+    `rate_distortion`) and the six corpus options by five; this SPEC said five for both. README's
+    compass example drops `--drift-threshold 48.2`, which the config now carries. New doc tests
+    compare the docs' tables with the code.
+- **A bug on `main`, found here and not fixed.** Commit 10's full-size `ablate` run scored the
+  4,096-colour grid at about 0.42 under every distance. `main` does the same: `eval
+  --max-samples 12000` on that grid gives 0.4199. The colour classifier's hnswlib cosine shortlist
+  over sparse 4,096-bin histograms is trapped above about 4,373 training documents, where the
+  index's entry point sits in a closed island of identical one-hot histograms, and 73% of queries
+  then get the same shortlist. An exact sparse cosine shortlist gives 0.8200 and runs faster. The
+  committed AG News, IMDB and 20 Newsgroups results use 4,000 documents and are not affected. The
+  authorship scaling sweep (5,340 to 25,452 paragraphs) is exposed and has not been measured.
+- **Left for the owner.** `EvaluationSample` accepts only `train`, `test` and `validation`, while
+  `dataset.train_split` and `test_split` accept any string, so a YAML naming another split fails
+  late. Three `.claude/skills/` files are stale and were not edited, because `.claude/` edits need
+  approval: `plan/SKILL.md:62` and `specify/SKILL.md:66` say "Click/tyro CLI commands", and
+  `self-documenting-refactor/references/refactoring-examples-from-codebase.md:421-426` quotes API
+  code commit 4 deleted.

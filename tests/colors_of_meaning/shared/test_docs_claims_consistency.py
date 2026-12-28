@@ -1,14 +1,24 @@
 import os
 import re
 import subprocess
+from dataclasses import fields
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_type_hints
 
 import pytest
 import yaml  # type: ignore
 from assertpy import assert_that
 
+from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
 from colors_of_meaning.interface.api.correlation_id_middleware import CORRELATION_HEADER
+from colors_of_meaning.interface.cli.flag_resolution import (
+    FROM_CONFIG_HELP,
+    WholeSplitSpelling,
+    config_paths,
+    flag_name,
+)
+from colors_of_meaning.interface.cli.main import COMMAND_LOADERS, load_command
+from colors_of_meaning.shared.synesthetic_config import DistanceMetric
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 README_PATH = REPOSITORY_ROOT / "README.MD"
@@ -258,6 +268,158 @@ def _manifest_creation(repository: str, tag: str, architecture_tag_prefix: str) 
         f"manifest create {repository}:{tag} --amend {repository}:{architecture_tag_prefix}amd64"
         f" --amend {repository}:{architecture_tag_prefix}arm64"
     )
+
+
+CONFIG_BACKED_FLAGS_HEADING = "### Config-backed flags"
+UNBACKED_FLAGS_HEADING = "### Flags the config does not set"
+CORPUS_FLAGS_HEADING = "### Authored-corpus flags"
+DISTANCES_HEADING = "## Distances"
+DEFAULT_CONFIGS_HEADING = "### Default configs"
+CONFIG_FIELD = "config"
+BACKTICKED = re.compile(r"`([^`]+)`")
+TABLE_HEADER_ROWS = 2
+FLAG_PREFIX = "--"
+CORPUS_SOURCE_FLAG = "--source"
+PLAIN_FLAG = "plain"
+CONFIG_BACKED_FLAG = "config-backed"
+UNDECLARED_FLAG = "undeclared"
+RETIRED_RETRIEVAL_SKIP_CLAIM = "is skipped, with a reason, under `--task retrieval`"
+CLI_SOURCE_DIRECTORY = REPOSITORY_ROOT / "src" / "colors_of_meaning" / "interface" / "cli"
+PACKAGE_MARKER_STEM = "__init__"
+FILL_ONLY_MARK = "fill-only"
+SAMPLE_CAP_MARK = "(a sample cap)"
+
+ConfigBindingClaim = tuple[str, str, str, bool, bool]
+
+
+def _cli_doc_section(heading: str) -> str:
+    after_heading = _read_cli_doc().partition(f"\n{heading}\n")[2]
+    return after_heading.partition("\n#")[0]
+
+
+def _raw_cells(row: str) -> list[str]:
+    return row.strip().strip("|").split("|")
+
+
+def _backticked_cells(row: str) -> list[list[str]]:
+    return [BACKTICKED.findall(cell) for cell in _raw_cells(row)]
+
+
+def _table_lines(section: str) -> list[str]:
+    rows = [line for line in section.splitlines() if line.startswith("|")]
+    return rows[TABLE_HEADER_ROWS:]
+
+
+def _table_rows(section: str) -> list[list[list[str]]]:
+    return [_backticked_cells(row) for row in _table_lines(section)]
+
+
+def _flags_in(tokens: list[str]) -> list[str]:
+    return [token for token in tokens if token.startswith(FLAG_PREFIX)]
+
+
+def _command_args_types() -> dict[str, type]:
+    return {command: load_command(command)[1] for command in COMMAND_LOADERS}
+
+
+def _declared_flags(args_type: type) -> set[str]:
+    return {flag_name(args_field.name) for args_field in fields(args_type)}
+
+
+def _documented_default_configs() -> dict[str, str]:
+    rows = _table_rows(_cli_doc_section(DEFAULT_CONFIGS_HEADING))
+    return {command: paths[0] for paths, commands in rows for command in commands}
+
+
+def _default_config(args_type: type) -> object:
+    return {args_field.name: args_field.default for args_field in fields(args_type)}.get(CONFIG_FIELD)
+
+
+def _declared_default_configs() -> dict[str, object]:
+    defaults = {command: _default_config(args_type) for command, args_type in _command_args_types().items()}
+    return {command: default for command, default in defaults.items() if default is not None}
+
+
+def _documented_row_bindings(row: str) -> list[ConfigBindingClaim]:
+    flag_cell, field_cell, _ = _raw_cells(row)
+    flags, paths, commands = _backticked_cells(row)
+    is_fill_only = FILL_ONLY_MARK in field_cell
+    is_sample_cap = SAMPLE_CAP_MARK in flag_cell
+    return [(command, _flags_in(flags)[0], paths[0], is_fill_only, is_sample_cap) for command in commands]
+
+
+def _documented_config_bindings() -> list[ConfigBindingClaim]:
+    rows = _table_lines(_cli_doc_section(CONFIG_BACKED_FLAGS_HEADING))
+    return sorted(binding for row in rows for binding in _documented_row_bindings(row))
+
+
+def _takes_whole_split_spelling(args_type: type, field_name: str) -> bool:
+    metadata = get_type_hints(args_type, include_extras=True)[field_name].__metadata__
+    return any(isinstance(entry, WholeSplitSpelling) for entry in metadata)
+
+
+def _declared_config_bindings() -> list[ConfigBindingClaim]:
+    return sorted(
+        (
+            command,
+            flag_name(field_name),
+            marker.path,
+            marker.fill_only,
+            _takes_whole_split_spelling(args_type, field_name),
+        )
+        for command, args_type in _command_args_types().items()
+        for field_name, marker in config_paths(args_type).items()
+    )
+
+
+def _flag_status(args_type: type, flag: str) -> str:
+    if flag not in _declared_flags(args_type):
+        return UNDECLARED_FLAG
+    backed_flags = {flag_name(field_name) for field_name in config_paths(args_type)}
+    return CONFIG_BACKED_FLAG if flag in backed_flags else PLAIN_FLAG
+
+
+def _documented_unbacked_flag_statuses() -> set[str]:
+    args_types = _command_args_types()
+    rows = _table_rows(_cli_doc_section(UNBACKED_FLAGS_HEADING))
+    return {
+        _flag_status(args_types[command], flag)
+        for flags, commands, _ in rows
+        for flag in _flags_in(flags)
+        for command in commands
+    }
+
+
+def _documented_corpus_flag_commands() -> dict[frozenset[str], set[str]]:
+    rows = _table_rows(_cli_doc_section(CORPUS_FLAGS_HEADING))
+    return {frozenset(_flags_in(flags)): set(commands) for flags, commands in rows}
+
+
+def _corpus_option_flags() -> frozenset[str]:
+    return frozenset(flag_name(option.name) for option in fields(DocumentCorpusOptions))
+
+
+def _commands_declaring(flags: frozenset[str]) -> set[str]:
+    return {command for command, args_type in _command_args_types().items() if flags <= _declared_flags(args_type)}
+
+
+def _declared_corpus_flag_commands() -> dict[frozenset[str], set[str]]:
+    corpus_flag_groups = (frozenset({CORPUS_SOURCE_FLAG}), _corpus_option_flags())
+    return {flags: _commands_declaring(flags) for flags in corpus_flag_groups}
+
+
+def _documented_distance_names() -> list[str]:
+    return [names[0] for names, *_ in _table_rows(_cli_doc_section(DISTANCES_HEADING))]
+
+
+def _cli_helper_module_stems() -> list[str]:
+    stems = sorted(path.stem for path in CLI_SOURCE_DIRECTORY.glob("*.py"))
+    return [stem for stem in stems if stem not in COMMAND_LOADERS and stem != PACKAGE_MARKER_STEM]
+
+
+def _cli_helper_modules_missing_from_design_doc() -> list[str]:
+    design_doc = _read_design_doc()
+    return [stem for stem in _cli_helper_module_stems() if f"interface/cli/{stem}" not in design_doc]
 
 
 class TestReadmeClaimsConsistency:
@@ -510,3 +672,45 @@ class TestDocsDescribeTheContractTestsThatExist:
 class TestReadmeNamesTheCorrelationHeader:
     def test_should_name_the_header_the_middleware_reads_when_reading_readme(self) -> None:
         assert_that(_read_readme()).contains(f"`{CORRELATION_HEADER}`")
+
+
+class TestCliDocStatesTheConfigRule:
+    def test_should_name_the_default_config_of_every_command_that_reads_one_when_reading_cli_doc(self) -> None:
+        assert_that(_documented_default_configs()).is_equal_to(_declared_default_configs())
+
+    def test_should_list_every_config_backed_flag_with_its_field_kind_and_commands_when_reading_cli_doc(
+        self,
+    ) -> None:
+        assert_that(_documented_config_bindings()).is_equal_to(_declared_config_bindings())
+
+    def test_should_list_only_declared_flags_the_config_does_not_set_when_reading_cli_doc(self) -> None:
+        assert_that(_documented_unbacked_flag_statuses()).is_equal_to({PLAIN_FLAG})
+
+    def test_should_tell_a_config_backed_flag_from_a_plain_one_when_checking_eval_flags(self) -> None:
+        eval_args_type = load_command("eval")[1]
+
+        statuses = [_flag_status(eval_args_type, flag) for flag in ("--dataset", "--k-neighbors", "--no-such-flag")]
+
+        assert_that(statuses).is_equal_to([CONFIG_BACKED_FLAG, PLAIN_FLAG, UNDECLARED_FLAG])
+
+    def test_should_name_the_commands_that_take_each_authored_corpus_flag_when_reading_cli_doc(self) -> None:
+        assert_that(_documented_corpus_flag_commands()).is_equal_to(_declared_corpus_flag_commands())
+
+    def test_should_quote_the_help_text_of_a_config_backed_flag_when_reading_cli_doc(self) -> None:
+        assert_that(_read_cli_doc()).contains(f"`{FROM_CONFIG_HELP}`")
+
+
+class TestCliDocStatesTheDistanceVocabulary:
+    def test_should_list_the_distance_vocabulary_in_order_when_reading_cli_doc(self) -> None:
+        assert_that(_documented_distance_names()).is_equal_to(list(get_args(DistanceMetric)))
+
+    def test_should_not_say_eval_skips_tfidf_retrieval_when_reading_cli_doc(self) -> None:
+        assert_that(_normalised(_read_cli_doc())).does_not_contain(RETIRED_RETRIEVAL_SKIP_CLAIM)
+
+
+class TestDesignDocNamesTheSharedCliHelpers:
+    def test_should_name_every_cli_module_that_is_not_a_command_when_reading_design_doc(self) -> None:
+        assert_that(_cli_helper_modules_missing_from_design_doc()).is_empty()
+
+    def test_should_find_the_flag_resolver_and_the_dispatcher_when_listing_cli_helper_modules(self) -> None:
+        assert_that(_cli_helper_module_stems()).contains("flag_resolution", "main")
