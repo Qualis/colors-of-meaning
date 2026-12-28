@@ -143,6 +143,7 @@ also_copy = [
     ".gitignore",
     ".github/",
     "README.MD",
+    "bin/",
     "configs/",
     "create-latest.sh",
     "docs/",

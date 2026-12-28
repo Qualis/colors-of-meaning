@@ -2,6 +2,10 @@
 
 set -euo pipefail
 
+if [ -n "${GENERATE_TRACE_FILE:-}" ] && [ "${GENERATE_TRACE_FILE#/}" = "${GENERATE_TRACE_FILE}" ]; then
+  GENERATE_TRACE_FILE="${PWD}/${GENERATE_TRACE_FILE}"
+fi
+
 cd "$(dirname "$0")/.."
 
 DOCUMENTS_DIR="./documents"
@@ -110,6 +114,10 @@ usage() {
   echo "  --dry-run             Print the commands without running them"
   echo "  -l, --list            List the stages and exit"
   echo "  -h, --help            Show this help"
+  echo ""
+  echo "Environment:"
+  echo "  GENERATE_TRACE_FILE   Append every command printed with '+', dry runs included, to this"
+  echo "                        file: each argument NUL-terminated, then a newline per command"
   echo ""
   echo "Notes:"
   echo "  The documents-* stages, authorship and lossless read the git-ignored ./documents/"
@@ -225,8 +233,19 @@ announce() {
   echo "---------------------------------------"
 }
 
+record_call() {
+  if [ -z "${GENERATE_TRACE_FILE:-}" ]; then
+    return 0
+  fi
+  {
+    printf '%s\0' "$@"
+    printf '\n'
+  } >> "${GENERATE_TRACE_FILE}"
+}
+
 run() {
   echo "+ $*"
+  record_call "$@"
   if [ "${DRY_RUN}" = "true" ]; then
     return 0
   fi
