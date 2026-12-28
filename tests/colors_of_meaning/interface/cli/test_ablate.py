@@ -1,7 +1,7 @@
 import json
 from contextlib import ExitStack
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -19,6 +19,9 @@ from colors_of_meaning.interface.cli.ablate import (
     _parse_codebook_specification,
     _structure_sample_budget,
 )
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+
+RUN_CONFIG = SynestheticConfig().with_overrides({"dataset.max_samples": 100})
 
 
 def _scripted_results() -> List[AblationResult]:
@@ -33,18 +36,14 @@ def _run_main(
     tmp_path: Path,
     scripted_results: List[AblationResult],
     distance: Tuple[str, ...] = ("wasserstein", "cosine"),
-    dataset_name: str = "ag_news",
+    dataset_name: Optional[str] = None,
+    config: SynestheticConfig = RUN_CONFIG,
 ) -> Tuple[Mock, Path, Mock, Mock]:
     output_path = tmp_path / "sweep.json"
     args = AblateArgs(
         config="configs/base.yaml", dataset=dataset_name, distance=list(distance), output_path=str(output_path)
     )
     with ExitStack() as stack:
-        config = Mock()
-        config.training.seed = 42
-        config.training.batch_size = 32
-        config.dataset.test_split = "test"
-        config.dataset.max_samples = 100
         stack.enter_context(
             patch("colors_of_meaning.interface.cli.ablate.SynestheticConfig")
         ).from_yaml.return_value = config
@@ -106,7 +105,7 @@ class TestAblateCLI:
         with pytest.raises(ValueError, match="label=path"):
             _parse_codebook_specification("nolabel")
 
-    def test_should_build_color_histogram_classifier_from_factory(self) -> None:
+    def test_should_build_color_histogram_classifier_from_factory(self, experiment_config: SynestheticConfig) -> None:
         with ExitStack() as stack:
             stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.QuantizedColorMapper"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.EncodeDocumentUseCase"))
@@ -114,14 +113,16 @@ class TestAblateCLI:
             classifier_class = stack.enter_context(
                 patch("colors_of_meaning.interface.cli.ablate.ColorHistogramClassifier")
             )
-            factory = _build_classifier_factory(Mock(), Mock(), Mock(), 5)
+            factory = _build_classifier_factory(Mock(), Mock(), experiment_config, 5)
 
             classifier = factory(Mock(), "cosine")
 
         assert classifier is classifier_class.return_value
 
-    def test_should_build_each_cells_distance_over_its_codebook_from_the_config_section(self) -> None:
-        codebook, config = Mock(), Mock()
+    def test_should_build_each_cells_distance_over_its_codebook_from_the_config_section(
+        self, experiment_config: SynestheticConfig
+    ) -> None:
+        codebook, config = Mock(), experiment_config.with_overrides({"distance.smoothing_epsilon": 1e-6})
         with ExitStack() as stack:
             stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.QuantizedColorMapper"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.ablate.EncodeDocumentUseCase"))
@@ -134,15 +135,13 @@ class TestAblateCLI:
 
         distance_factory.assert_called_once_with("sinkhorn", codebook, config.distance)
 
-    def test_should_cap_structure_samples_when_dataset_has_no_limit(self) -> None:
-        config = Mock()
-        config.dataset.max_samples = None
+    def test_should_cap_structure_samples_when_dataset_has_no_limit(self, experiment_config: SynestheticConfig) -> None:
+        config = experiment_config.with_overrides({"dataset.max_samples": None})
 
         assert _structure_sample_budget(config) == MAX_STRUCTURE_SAMPLES
 
-    def test_should_respect_dataset_limit_when_smaller_than_cap(self) -> None:
-        config = Mock()
-        config.dataset.max_samples = 10
+    def test_should_respect_dataset_limit_when_smaller_than_cap(self, experiment_config: SynestheticConfig) -> None:
+        config = experiment_config.with_overrides({"dataset.max_samples": 10})
 
         assert _structure_sample_budget(config) == 10
 
@@ -158,6 +157,13 @@ class TestAblateCLI:
             ("newsgroups",),
             registry.return_value,
         )
+
+    def test_should_sweep_over_the_configured_dataset_when_the_dataset_flag_is_omitted(self, tmp_path: Path) -> None:
+        config = RUN_CONFIG.with_overrides({"dataset.name": "imdb"})
+
+        _, _, _, registry = _run_main(tmp_path, _scripted_results(), config=config)
+
+        registry.assert_called_once_with("imdb")
 
     def test_should_write_artifact_with_row_per_cell_when_main_runs(self, tmp_path: Path) -> None:
         _, output_path, _, _ = _run_main(tmp_path, _scripted_results())

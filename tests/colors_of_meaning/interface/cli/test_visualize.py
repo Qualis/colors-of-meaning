@@ -10,6 +10,7 @@ from colors_of_meaning.domain.repository.dataset_repository import DatasetReposi
 from colors_of_meaning.domain.service.classifier import Classifier
 from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
 from colors_of_meaning.interface.cli.visualize import VisualizeArgs, main
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 VISUALIZE = "colors_of_meaning.interface.cli.visualize"
 LABEL_NAMES = ["World", "Sports"]
@@ -32,7 +33,14 @@ def _dataset() -> Mock:
     return dataset
 
 
-def _run_document_visualization(args: VisualizeArgs) -> SimpleNamespace:
+def _configured(**overrides: object) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(overrides)
+
+
+DEFAULT_CONFIG = SynestheticConfig()
+
+
+def _run_document_visualization(args: VisualizeArgs, config: SynestheticConfig = DEFAULT_CONFIG) -> SimpleNamespace:
     with ExitStack() as stack:
         patched = SimpleNamespace(
             config_class=stack.enter_context(patch(f"{VISUALIZE}.SynestheticConfig")),
@@ -43,6 +51,7 @@ def _run_document_visualization(args: VisualizeArgs) -> SimpleNamespace:
             use_case_class=stack.enter_context(patch(f"{VISUALIZE}.VisualizeDocumentsUseCase", autospec=True)),
         )
         patched.print = stack.enter_context(patch("builtins.print"))
+        patched.config_class.from_yaml.return_value = config
         patched.dataset_class.return_value = _dataset()
         patched.renderer_class.return_value = create_autospec(FigureRenderer, instance=True)
         patched.create_classifier.return_value = create_autospec(Classifier, instance=True)
@@ -67,11 +76,6 @@ class TestVisualizeArgs:
 
         assert args.output_dir == "reports/figures"
 
-    def test_should_have_default_dataset(self) -> None:
-        args = VisualizeArgs()
-
-        assert args.dataset == "ag_news"
-
     def test_should_have_default_max_samples(self) -> None:
         args = VisualizeArgs()
 
@@ -79,6 +83,7 @@ class TestVisualizeArgs:
 
 
 class TestVisualizeCLICodebook:
+    @patch(f"{VISUALIZE}.SynestheticConfig", Mock(from_yaml=Mock(return_value=SynestheticConfig())))
     @patch(f"{VISUALIZE}.MatplotlibFigureRenderer")
     @patch(f"{VISUALIZE}.FileColorCodebookRepository")
     @patch(f"{VISUALIZE}.VisualizeCodebookUseCase", autospec=True)
@@ -98,6 +103,7 @@ class TestVisualizeCLICodebook:
         mock_use_case_class.assert_called_once_with(mock_repo_class.return_value, mock_renderer_class.return_value)
         mock_use_case_class.return_value.execute.assert_called_once_with("codebook_4096", "out/codebook_palette.png")
 
+    @patch(f"{VISUALIZE}.SynestheticConfig", Mock(from_yaml=Mock(return_value=SynestheticConfig())))
     @patch("colors_of_meaning.interface.cli.visualize.MatplotlibFigureRenderer")
     @patch("colors_of_meaning.interface.cli.visualize.FileColorCodebookRepository")
     @patch("colors_of_meaning.interface.cli.visualize.VisualizeCodebookUseCase")
@@ -150,8 +156,7 @@ class TestVisualizeCLIHistograms:
         mock_config_class: Mock,
         mock_encode_samples: Mock,
     ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
+        mock_config_class.from_yaml.return_value = SynestheticConfig()
         mock_dataset = Mock()
         mock_sample = Mock()
         mock_sample.label = 0
@@ -176,6 +181,14 @@ class TestVisualizeDatasetSetup:
         patched = _run_document_visualization(VisualizeArgs(visualization_type=visualization_type, dataset="imdb"))
 
         patched.dataset_class.assert_called_once_with("imdb")
+
+    @pytest.mark.parametrize("visualization_type", ["histograms", "projection", "confusion_matrix"])
+    def test_should_load_the_configured_dataset_when_the_dataset_flag_is_omitted(self, visualization_type: str) -> None:
+        patched = _run_document_visualization(
+            VisualizeArgs(visualization_type=visualization_type), _configured(**{"dataset.name": "newsgroups"})
+        )
+
+        patched.dataset_class.assert_called_once_with("newsgroups")
 
     def test_should_announce_the_dataset_by_its_display_name_when_drawing_documents(self) -> None:
         patched = _run_document_visualization(VisualizeArgs(visualization_type="projection", dataset="imdb"))
@@ -240,12 +253,7 @@ class TestEncodeSamples:
     ) -> None:
         from colors_of_meaning.interface.cli.visualize import _encode_samples
 
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 384
-        mock_config.projector.hidden_dim_1 = 128
-        mock_config.projector.hidden_dim_2 = 64
-        mock_config.projector.dropout_rate = 0.1
-        mock_config.training.device = "cpu"
+        mock_config = SynestheticConfig()
 
         mock_embedding = Mock()
         mock_embedding.encode_document_sentences.return_value = Mock()
@@ -286,12 +294,7 @@ class TestEncodeSamples:
     ) -> None:
         from colors_of_meaning.interface.cli.visualize import _encode_samples
 
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 384
-        mock_config.projector.hidden_dim_1 = 128
-        mock_config.projector.hidden_dim_2 = 64
-        mock_config.projector.dropout_rate = 0.1
-        mock_config.training.device = "cpu"
+        mock_config = SynestheticConfig()
 
         mock_embedding = Mock()
         mock_embedding.encode_document_sentences.return_value = Mock()
@@ -318,7 +321,7 @@ class TestCreateClassifier:
         mock_tfidf_class.return_value = mock_classifier
 
         args = VisualizeArgs(method="tfidf")
-        result = _create_classifier(args, Mock())
+        result = _create_classifier(args, SynestheticConfig())
 
         assert result == mock_classifier
 
@@ -335,7 +338,7 @@ class TestCreateClassifier:
         mock_hnsw_class.return_value = mock_classifier
 
         args = VisualizeArgs(method="hnsw", k_neighbors=3)
-        result = _create_classifier(args, Mock())
+        result = _create_classifier(args, SynestheticConfig())
 
         assert result == mock_classifier
 
@@ -358,12 +361,7 @@ class TestCreateClassifier:
     ) -> None:
         from colors_of_meaning.interface.cli.visualize import _create_classifier
 
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 384
-        mock_config.projector.hidden_dim_1 = 128
-        mock_config.projector.hidden_dim_2 = 64
-        mock_config.projector.dropout_rate = 0.1
-        mock_config.training.device = "cpu"
+        mock_config = SynestheticConfig()
 
         mock_codebook = Mock()
         mock_load_codebook.return_value = mock_codebook
@@ -384,4 +382,4 @@ class TestCreateClassifier:
         args.method = "invalid"  # type: ignore
 
         with pytest.raises(ValueError, match="Unknown method: invalid"):
-            _create_classifier(args, Mock())
+            _create_classifier(args, SynestheticConfig())

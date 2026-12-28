@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Literal
+from typing import Annotated, List, Literal
 
 import yaml  # type: ignore
 
@@ -23,6 +23,7 @@ from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ class GroundingArgs:
     codebook_name: str = "codebook_4096"
     mapper: Literal["structured", "plain"] = "plain"
     threshold: float = 25.0
-    distance: DistanceMetric = "wasserstein"
+    distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     output_path: str = "reports/grounding_audit.md"
 
 
@@ -82,7 +83,7 @@ def _build_mapper(args: GroundingArgs, config: SynestheticConfig) -> ColorMapper
 def _build_pipeline(args: GroundingArgs, config: SynestheticConfig) -> GroundingPipeline:
     codebook = load_codebook(args.codebook_name)
     encode = EncodeDocumentUseCase(QuantizedColorMapper(_build_mapper(args, config), codebook))
-    use_case = EvaluateGroundingUseCase(create_distance_calculator(args.distance, codebook, config.distance))
+    use_case = EvaluateGroundingUseCase(create_distance_calculator(config.distance.metric, codebook, config.distance))
     return GroundingPipeline(embedder=SentenceEmbeddingAdapter(), encode=encode, use_case=use_case)
 
 
@@ -201,7 +202,11 @@ def _audited_sample(args: GroundingArgs, config: SynestheticConfig, sample: RagS
 
 
 def main(args: GroundingArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _audit_grounding(run.args, run.config)
+
+
+def _audit_grounding(args: GroundingArgs, config: SynestheticConfig) -> None:
     sample = _load_sample(args.sample)
     if not sample.answers:
         raise ValueError(f"No candidate answers found in sample: {args.sample}")

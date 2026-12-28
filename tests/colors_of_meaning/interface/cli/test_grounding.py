@@ -1,7 +1,7 @@
 import shlex
 from contextlib import ExitStack
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -33,15 +33,13 @@ from colors_of_meaning.interface.cli.grounding import (
     main,
 )
 
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+
 MODULE = "colors_of_meaning.interface.cli.grounding"
 
 
-def _config() -> Mock:
-    config = Mock()
-    config.training.seed = 42
-    config.distance.smoothing_epsilon = 1e-8
-    config.distance.sinkhorn_reg = None
-    return config
+def _config(**overrides: object) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(overrides)
 
 
 def _sample() -> RagSample:
@@ -72,9 +70,6 @@ class TestGroundingArgs:
 
     def test_should_default_the_flagging_threshold(self) -> None:
         assert GroundingArgs().threshold == 25.0
-
-    def test_should_default_to_the_wasserstein_distance_when_no_distance_is_given(self) -> None:
-        assert GroundingArgs().distance == "wasserstein"
 
     def test_should_exit_with_a_usage_error_when_the_retired_metric_flag_is_given(self) -> None:
         with pytest.raises(SystemExit) as exited:
@@ -130,14 +125,14 @@ class TestBuildPipeline:
     def test_should_score_divergence_with_the_requested_distance_over_the_loaded_codebook_when_building_the_pipeline(
         self,
     ) -> None:
-        config = _config()
+        config = _config(**{"distance.metric": "jensen_shannon"})
         with ExitStack() as stack:
             stack.enter_context(patch(f"{MODULE}.SentenceEmbeddingAdapter"))
             stack.enter_context(patch(f"{MODULE}._build_mapper"))
             stack.enter_context(patch(f"{MODULE}.EvaluateGroundingUseCase"))
             load_codebook = stack.enter_context(patch(f"{MODULE}.load_codebook"))
             distance_factory = stack.enter_context(patch(f"{MODULE}.create_distance_calculator"))
-            _build_pipeline(GroundingArgs(distance="jensen_shannon"), config)
+            _build_pipeline(GroundingArgs(), config)
 
         distance_factory.assert_called_once_with("jensen_shannon", load_codebook.return_value, config.distance)
 
@@ -257,17 +252,26 @@ class TestReporting:
         assert any(line.startswith("| answer | divergence") for line in _printed_lines(print_mock))
 
 
-def _run_main(tmp_path: Path, sample: RagSample, report: GroundingReport) -> Path:
-    output_path = tmp_path / "grounding_audit.md"
-    args = GroundingArgs(output_path=str(output_path))
+def _pipeline_builder_under_main(
+    args: GroundingArgs, sample: RagSample, report: GroundingReport, config: SynestheticConfig
+) -> Mock:
     with ExitStack() as stack:
-        config = Mock()
-        config.training.seed = 42
         stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
         stack.enter_context(patch(f"{MODULE}._load_sample")).return_value = sample
-        stack.enter_context(patch(f"{MODULE}._build_pipeline")).return_value = _mock_pipeline(report)
+        build_pipeline = stack.enter_context(patch(f"{MODULE}._build_pipeline"))
+        build_pipeline.return_value = _mock_pipeline(report)
         stack.enter_context(patch("builtins.print"))
         main(args)
+    return build_pipeline
+
+
+def _run_main(
+    tmp_path: Path, sample: RagSample, report: GroundingReport, config: Optional[SynestheticConfig] = None
+) -> Path:
+    output_path = tmp_path / "grounding_audit.md"
+    _pipeline_builder_under_main(
+        GroundingArgs(output_path=str(output_path)), sample, report, _config() if config is None else config
+    )
     return output_path
 
 
@@ -277,10 +281,28 @@ class TestGroundingMain:
 
         assert output_path.exists()
 
+    def test_should_measure_with_the_configured_distance_when_the_flag_is_omitted(self, tmp_path: Path) -> None:
+        output_path = _run_main(
+            tmp_path, _sample(), GroundingReport(1.0, 20.0), _config(**{"distance.metric": "jensen_shannon"})
+        )
+
+        assert "the retrieved evidence (jensen_shannon);" in output_path.read_text()
+
+    def test_should_measure_with_the_given_distance_over_the_configured_one_when_the_flag_is_given(
+        self, tmp_path: Path
+    ) -> None:
+        args = GroundingArgs(distance="cosine", output_path=str(tmp_path / "grounding_audit.md"))
+
+        build_pipeline = _pipeline_builder_under_main(
+            args, _sample(), GroundingReport(1.0, 20.0), _config(**{"distance.metric": "jensen_shannon"})
+        )
+
+        assert build_pipeline.call_args.args[1] == _config(**{"distance.metric": "cosine"})
+
     def test_should_raise_when_the_sample_has_no_answers(self, tmp_path: Path) -> None:
         empty = RagSample(question="q", passages=["p"], answers=[])
         with ExitStack() as stack:
-            stack.enter_context(patch(f"{MODULE}.SynestheticConfig"))
+            stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = _config()
             stack.enter_context(patch(f"{MODULE}._load_sample")).return_value = empty
             stack.enter_context(patch("builtins.print"))
             with pytest.raises(ValueError, match="No candidate answers"):

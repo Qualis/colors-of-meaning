@@ -33,17 +33,14 @@ from colors_of_meaning.interface.cli.generate import (
     _write_chapter,
     main,
 )
-from colors_of_meaning.shared.synesthetic_config import GenerationConfig
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.generate"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
 
-def _config() -> Mock:
-    config = Mock()
-    config.training.seed = 42
-    config.distance.smoothing_epsilon = 1e-8
-    config.distance.sinkhorn_reg = None
-    return config
+def _config(**overrides: object) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(overrides)
 
 
 def _arc(beat_count: int) -> NarrativeArc:
@@ -69,9 +66,6 @@ def _book(flagged: Optional[List[int]] = None) -> GeneratedBook:
 
 
 class TestGenerateArgs:
-    def test_should_default_to_the_wasserstein_distance_when_no_distance_is_given(self) -> None:
-        assert GenerateArgs().distance == "wasserstein"
-
     def test_should_exit_with_a_usage_error_when_the_retired_metric_flag_is_given(self) -> None:
         with pytest.raises(SystemExit) as exited:
             tyro.cli(GenerateArgs, args=["--metric", "exact"])
@@ -107,20 +101,17 @@ class TestReadSummary:
 
 class TestGenerationConfig:
     def test_should_override_the_model_from_args(self) -> None:
-        config = Mock()
-        config.generation = GenerationConfig()
+        config = _config()
 
         assert _generation_config(GenerateArgs(model="claude-custom"), config).model == "claude-custom"
 
     def test_should_override_the_configured_effort_when_effort_is_given_in_args(self) -> None:
-        config = Mock()
-        config.generation = GenerationConfig(effort="low")
+        config = _config(**{"generation.effort": "low"})
 
         assert_that(_generation_config(GenerateArgs(effort="max"), config).effort).is_equal_to("max")
 
     def test_should_keep_the_configured_token_budgets(self) -> None:
-        config = Mock()
-        config.generation = GenerationConfig(outline_max_tokens=999)
+        config = _config(**{"generation.outline_max_tokens": 999})
 
         assert _generation_config(GenerateArgs(), config).outline_max_tokens == 999
 
@@ -143,14 +134,14 @@ class TestBuildUseCase:
     def test_should_audit_drift_with_the_requested_distance_over_the_loaded_codebook_when_building_the_analyzer(
         self,
     ) -> None:
-        config = _config()
+        config = _config(**{"distance.metric": "jensen_shannon"})
         with ExitStack() as stack:
             stack.enter_context(patch(f"{MODULE}.SentenceEmbeddingAdapter"))
             stack.enter_context(patch(f"{MODULE}._build_mapper"))
             stack.enter_context(patch(f"{MODULE}.AnalyzeNarrativeArcUseCase"))
             load_codebook = stack.enter_context(patch(f"{MODULE}.load_codebook"))
             distance_factory = stack.enter_context(patch(f"{MODULE}.create_distance_calculator"))
-            _build_narrative_arc_analyzer(GenerateArgs(distance="jensen_shannon"), config)
+            _build_narrative_arc_analyzer(GenerateArgs(), config)
 
         distance_factory.assert_called_once_with("jensen_shannon", load_codebook.return_value, config.distance)
 
@@ -170,9 +161,7 @@ class TestBuildUseCase:
             stack.enter_context(patch(f"{MODULE}.AnthropicTextGeneratorAdapter"))
             stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
             use_case_class = stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
-            config = Mock()
-            config.generation = GenerationConfig()
-            use_case = _build_use_case(GenerateArgs(), config)
+            use_case = _build_use_case(GenerateArgs(), _config())
 
         assert use_case is use_case_class.return_value
 
@@ -228,11 +217,26 @@ class TestReporting:
         assert (tmp_path / "01_beat_0.md").exists()
 
 
+def _distance_factory_under_main(args: GenerateArgs, config: SynestheticConfig) -> Mock:
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
+        for collaborator in ("AnthropicTextGeneratorAdapter", "SentenceEmbeddingAdapter", "_build_mapper"):
+            stack.enter_context(patch(f"{MODULE}.{collaborator}"))
+        stack.enter_context(patch(f"{MODULE}.load_codebook"))
+        stack.enter_context(patch(f"{MODULE}.AnalyzeNarrativeArcUseCase"))
+        stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase")).return_value.execute.return_value = _book()
+        distance_factory = stack.enter_context(patch(f"{MODULE}.create_distance_calculator"))
+        stack.enter_context(patch(f"{MODULE}._render_figure"))
+        stack.enter_context(patch("builtins.print"))
+        main(args)
+    return distance_factory
+
+
 def _run_main(tmp_path: Path) -> Path:
     output_dir = tmp_path / "book"
     args = GenerateArgs(summary="A quiet town.", output_dir=str(output_dir), figure_path=str(tmp_path / "fig.png"))
     with ExitStack() as stack:
-        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = Mock()
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = _config()
         use_case = Mock()
         use_case.execute.return_value = _book()
         stack.enter_context(patch(f"{MODULE}._build_use_case")).return_value = use_case
@@ -256,7 +260,7 @@ class TestGenerateMain:
         )
         book = _book()
         with ExitStack() as stack:
-            stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = Mock()
+            stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = _config()
             use_case = Mock()
             use_case.execute.return_value = book
             stack.enter_context(patch(f"{MODULE}._build_use_case")).return_value = use_case
@@ -265,3 +269,28 @@ class TestGenerateMain:
             main(args)
 
         renderer.return_value.render_narrative_arc.assert_called_once_with(book.arc, str(tmp_path / "fig.png"))
+
+    def test_should_audit_drift_with_the_configured_distance_when_the_flag_is_omitted(self, tmp_path: Path) -> None:
+        args = GenerateArgs(summary="A quiet town.", output_dir=str(tmp_path / "book"))
+
+        distance_factory = _distance_factory_under_main(args, _config(**{"distance.metric": "cosine"}))
+
+        assert distance_factory.call_args.args[0] == "cosine"
+
+    def test_should_audit_drift_with_the_given_distance_over_the_configured_one_when_the_flag_is_given(
+        self, tmp_path: Path
+    ) -> None:
+        args = GenerateArgs(summary="A quiet town.", output_dir=str(tmp_path / "book"), distance="jensen_shannon")
+
+        distance_factory = _distance_factory_under_main(args, _config(**{"distance.metric": "cosine"}))
+
+        assert distance_factory.call_args.args[0] == "jensen_shannon"
+
+    def test_should_audit_drift_with_wasserstein_when_the_default_config_is_read(self, tmp_path: Path) -> None:
+        args = GenerateArgs(summary="A quiet town.", output_dir=str(tmp_path / "book"))
+
+        distance_factory = _distance_factory_under_main(
+            args, SynestheticConfig.from_yaml(str(REPOSITORY_ROOT / args.config))
+        )
+
+        assert distance_factory.call_args.args[0] == "wasserstein"

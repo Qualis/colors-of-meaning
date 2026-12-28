@@ -2,7 +2,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Annotated, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy.typing as npt
 
@@ -63,9 +63,10 @@ from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer i
 )
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, SampleCap, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ MAPPER_BACKED_ARMS = KNOWN_ARMS - {PCA_CONTROL, UNCONSTRAINED_HEAD_PRECLAMP}
 @dataclass
 class CompareObjectivesArgs:
     config: str = "configs/base.yaml"
-    dataset: Literal["ag_news", "imdb", "newsgroups"] = "ag_news"
+    dataset: Annotated[FromConfig[DatasetName], ConfigPath("dataset.name")] = None
     arms: List[str] = field(default_factory=lambda: list(DEFAULT_ARMS))
     controls: List[str] = field(default_factory=lambda: list(DEFAULT_CONTROLS))
     seeds: List[int] = field(default_factory=lambda: list(DEFAULT_SEEDS))
@@ -110,11 +111,11 @@ class CompareObjectivesArgs:
     downstream_top_k: int = 2
     downstream_seeds: List[int] = field(default_factory=lambda: list(DEFAULT_DOWNSTREAM_SEEDS))
     budget: int = 4000
-    distance: DistanceMetric = "wasserstein"
+    distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     codebook_path: str = "codebook_4096"
     k_neighbors: int = 5
     k_values: List[int] = field(default_factory=lambda: [1, 5, 10])
-    train_samples: Optional[int] = None
+    train_samples: Annotated[SampleCap, ConfigPath("dataset.max_samples")] = None
     selection_samples: int = 256
     structure_samples: int = 256
     adoption_threshold_sigma: float = 2.0
@@ -270,10 +271,10 @@ def _build_evaluate_factory(
         classifier = ColorHistogramClassifier(
             embedding_adapter,
             encode_use_case,
-            create_distance_calculator(args.distance, codebook, config.distance),
+            create_distance_calculator(config.distance.metric, codebook, config.distance),
             k=args.k_neighbors,
         )
-        return EvaluateUseCase(classifier, SklearnMetricsCalculator(), create_dataset_repository(args.dataset))
+        return EvaluateUseCase(classifier, SklearnMetricsCalculator(), create_dataset_repository(config.dataset.name))
 
     return build
 
@@ -288,10 +289,12 @@ def _build_retrieval_factory(
     def build(request: ArmRequest) -> RetrievalEvaluateUseCase:
         encode_use_case = EncodeDocumentUseCase(QuantizedColorMapper(cache.mapper(request), codebook))
         retriever = ColorHistogramRetriever(
-            embedding_adapter, encode_use_case, create_distance_calculator(args.distance, codebook, config.distance)
+            embedding_adapter,
+            encode_use_case,
+            create_distance_calculator(config.distance.metric, codebook, config.distance),
         )
         return RetrievalEvaluateUseCase(
-            retriever, SklearnMetricsCalculator(), create_dataset_repository(args.dataset), args.k_values
+            retriever, SklearnMetricsCalculator(), create_dataset_repository(config.dataset.name), args.k_values
         )
 
     return build
@@ -626,12 +629,10 @@ def _run_comparison(
     )
 
 
-def main(args: CompareObjectivesArgs) -> None:
-    _reject_unrunnable_request(args)
-    config = SynestheticConfig.from_yaml(args.config)
+def _compare_objectives(args: CompareObjectivesArgs, config: SynestheticConfig) -> None:
     correlation_id = current_correlation_id()
     _log_startup(args, correlation_id)
-    dataset_repository = create_dataset_repository(args.dataset)
+    dataset_repository = create_dataset_repository(config.dataset.name)
     embedding_adapter = SentenceEmbeddingAdapter()
     codebook = load_codebook(args.codebook_path)
     train_embeddings = _encode_split(
@@ -639,7 +640,7 @@ def main(args: CompareObjectivesArgs) -> None:
         embedding_adapter,
         config,
         config.dataset.train_split,
-        args.train_samples if args.train_samples is not None else config.dataset.max_samples,
+        config.dataset.max_samples,
     )
     selection_embeddings, structure_embeddings = _held_out_embeddings(
         dataset_repository, embedding_adapter, args, config
@@ -651,6 +652,12 @@ def main(args: CompareObjectivesArgs) -> None:
     _write_report(args, comparison)
     MatplotlibFigureRenderer().render_objective_comparison(comparison, args.figure_path)
     print(f"Saved {args.figure_path}")
+
+
+def main(args: CompareObjectivesArgs) -> None:
+    _reject_unrunnable_request(args)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _compare_objectives(run.args, run.config)
 
 
 if __name__ == "__main__":

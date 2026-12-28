@@ -1,6 +1,6 @@
 from contextlib import ExitStack
-from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import Mock, call, create_autospec, patch
 
 import pytest
@@ -14,9 +14,8 @@ from colors_of_meaning.interface.cli.eval import (
     _create_color_classifier,
     _create_retriever,
     _print_retrieval_results,
-    _resolve_max_samples,
-    _resolve_paragraphs_per_work,
 )
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.retrieval_evaluation import RetrievalEvaluation
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
@@ -26,6 +25,7 @@ from colors_of_meaning.domain.service.distance_calculator import DistanceCalcula
 from colors_of_meaning.domain.service.metrics_calculator import MetricsCalculator
 from colors_of_meaning.domain.service.retriever import Retriever
 from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 CLI = "colors_of_meaning.interface.cli.eval"
 CLASSIFICATION_COLLABORATORS = (
@@ -71,36 +71,44 @@ DOCUMENTS_ARGS = EvalArgs(
 )
 
 
+def _configured(**overrides: object) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(overrides)
+
+
 class TestEvalDocumentsSource:
     @patch("builtins.print")
     @patch(f"{CLI}.create_document_corpus")
-    def test_should_build_document_corpus_when_source_is_documents(self, mock_builder: Mock, _print: Mock) -> None:
-        result = _build_dataset_repository(EvalArgs(source="documents"), Mock())
+    def test_should_build_document_corpus_when_source_is_documents(
+        self, mock_builder: Mock, _print: Mock, experiment_config: SynestheticConfig
+    ) -> None:
+        result = _build_dataset_repository(EvalArgs(source="documents"), experiment_config)
 
         assert result is mock_builder.return_value
 
     @patch("builtins.print")
     @patch(f"{CLI}.create_dataset_repository")
-    def test_should_build_the_named_dataset_through_the_registry_when_source_is_dataset(
+    def test_should_build_the_configured_dataset_through_the_registry_when_source_is_dataset(
         self, mock_registry: Mock, _print: Mock
     ) -> None:
-        result = _build_dataset_repository(EvalArgs(source="dataset", dataset="imdb"), Mock())
+        result = _build_dataset_repository(EvalArgs(source="dataset"), _configured(**{"dataset.name": "imdb"}))
 
         assert (result, mock_registry.call_args_list) == (mock_registry.return_value, [call("imdb")])
 
     @patch(f"{CLI}.create_dataset_repository")
     def test_should_announce_the_dataset_by_its_display_name_when_source_is_dataset(self, _registry: Mock) -> None:
         with patch("builtins.print") as print_mock:
-            _build_dataset_repository(EvalArgs(source="dataset", dataset="newsgroups"), Mock())
+            _build_dataset_repository(EvalArgs(source="dataset"), _configured(**{"dataset.name": "newsgroups"}))
 
         print_mock.assert_called_once_with("Loading 20 Newsgroups dataset...")
 
     @patch("builtins.print")
     @patch(f"{CLI}.create_document_corpus")
     def test_should_pass_every_corpus_flag_to_the_document_corpus_builder(
-        self, mock_builder: Mock, _print: Mock
+        self, mock_builder: Mock, _print: Mock, experiment_config: SynestheticConfig
     ) -> None:
-        _build_document_corpus(DOCUMENTS_ARGS, Mock())
+        run = resolve_flags(DOCUMENTS_ARGS, experiment_config)
+
+        _build_document_corpus(run.args, run.config)
 
         mock_builder.assert_called_once_with(
             DocumentCorpusOptions(
@@ -113,24 +121,16 @@ class TestEvalDocumentsSource:
             )
         )
 
-    @patch("builtins.print")
-    @patch(f"{CLI}.create_document_corpus")
-    def test_should_take_the_configured_paragraphs_per_work_when_the_flag_is_omitted(
-        self, mock_builder: Mock, _print: Mock
-    ) -> None:
-        config = Mock()
-        config.dataset.paragraphs_per_work = 300
+    def test_should_take_the_configured_paragraphs_per_work_when_the_flag_is_omitted(self) -> None:
+        config = _configured(**{"training.seed": 7, "dataset.paragraphs_per_work": 300})
 
-        _build_document_corpus(EvalArgs(source="documents"), config)
+        patched = _run_classification(EvalArgs(source="documents", method="tfidf"), _evaluation_result({}), config)
 
-        assert mock_builder.call_args.args[0].paragraphs_per_work == 300
+        assert patched.create_document_corpus.call_args.args[0].paragraphs_per_work == 300
 
 
-def _evaluation_config() -> Mock:
-    config = Mock()
-    config.training.seed = 7
-    config.dataset.max_samples = 400
-    return config
+def _evaluation_config() -> SynestheticConfig:
+    return _configured(**{"training.seed": 7, "dataset.max_samples": 400})
 
 
 def _evaluation_result(recall_at_k: dict, bits_per_token=None) -> EvaluationResult:
@@ -139,7 +139,9 @@ def _evaluation_result(recall_at_k: dict, bits_per_token=None) -> EvaluationResu
     )
 
 
-def _run_classification(args: EvalArgs, result: EvaluationResult) -> SimpleNamespace:
+def _run_classification(
+    args: EvalArgs, result: EvaluationResult, config: Optional[SynestheticConfig] = None
+) -> SimpleNamespace:
     with ExitStack() as stack:
         patched = SimpleNamespace(
             **{name: stack.enter_context(patch(f"{CLI}.{name}")) for name in CLASSIFICATION_COLLABORATORS}
@@ -151,7 +153,7 @@ def _run_classification(args: EvalArgs, result: EvaluationResult) -> SimpleNames
         )
         for name, port in PORTS_BUILT_BY.items():
             getattr(patched, name).return_value = create_autospec(port, instance=True)
-        patched.SynestheticConfig.from_yaml.return_value = _evaluation_config()
+        patched.SynestheticConfig.from_yaml.return_value = _evaluation_config() if config is None else config
         patched.create_color_mapper.return_value = create_autospec(ColorMapper, instance=True)
         patched.EvaluateUseCase.return_value.execute.return_value = result
         main(args)
@@ -163,7 +165,7 @@ def _printed_text(print_mock: Mock) -> str:
 
 
 def _run_color_classifier_with_mocked_factory(mapper_type: str) -> tuple:
-    config = Mock()
+    config = SynestheticConfig()
     args = EvalArgs(mapper_type=mapper_type, model_path="models/custom.pth")
     with ExitStack() as stack:
         stack.enter_context(patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter"))
@@ -207,46 +209,14 @@ class TestEvalCLI:
             bits_per_token=None, max_samples=400, seed=7
         )
 
-    @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.eval.create_dataset_repository")
-    @patch("colors_of_meaning.interface.cli.eval.TFIDFClassifier")
-    @patch("colors_of_meaning.interface.cli.eval.EvaluateUseCase")
-    @patch("colors_of_meaning.interface.cli.eval.SklearnMetricsCalculator")
-    @patch("builtins.print")
-    def test_should_forward_configured_seed_to_use_case(
-        self,
-        mock_print: Mock,
-        mock_metrics_class: Mock,
-        mock_use_case_class: Mock,
-        mock_classifier_class: Mock,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
-    ) -> None:
-        mock_config = Mock()
-        mock_config.training.seed = 99
-        mock_config_class.from_yaml.return_value = mock_config
+    def test_should_forward_configured_seed_to_use_case(self) -> None:
+        patched = _run_classification(
+            EvalArgs(method="tfidf"), _evaluation_result({}), _configured(**{"training.seed": 99})
+        )
 
-        mock_use_case = Mock()
-        mock_result = Mock()
-        mock_result.accuracy = 0.85
-        mock_result.macro_f1 = 0.80
-        mock_result.mrr = 0.75
-        mock_result.recall_at_k = {}
-        mock_result.bits_per_token = None
-        mock_use_case.execute.return_value = mock_result
-        mock_use_case_class.return_value = mock_use_case
+        assert patched.EvaluateUseCase.return_value.execute.call_args.kwargs["seed"] == 99
 
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text("dummy")
-
-        args = EvalArgs(config=str(config_path), dataset="ag_news", method="tfidf")
-
-        main(args)
-
-        assert mock_use_case.execute.call_args[1]["seed"] == 99
-
-    @pytest.mark.parametrize("field_name, default", [("dataset", "ag_news"), ("method", "color"), ("k_neighbors", 5)])
+    @pytest.mark.parametrize("field_name, default", [("method", "color"), ("k_neighbors", 5)])
     def test_should_default_the_eval_args_field_when_it_is_not_given(self, field_name: str, default: object) -> None:
         assert getattr(EvalArgs(), field_name) == default
 
@@ -290,7 +260,7 @@ class TestEvalCLI:
 
         patched.load_codebook.assert_called_once_with("codebook_64")
         patched.create_distance_calculator.assert_called_once_with(
-            "sinkhorn", patched.load_codebook.return_value, patched.SynestheticConfig.from_yaml.return_value.distance
+            "sinkhorn", patched.load_codebook.return_value, _configured(**{"distance.metric": "sinkhorn"}).distance
         )
 
     def test_should_classify_color_histograms_with_k_neighbors_when_method_is_color(self) -> None:
@@ -326,21 +296,11 @@ class TestEvalCLI:
     @patch("colors_of_meaning.interface.cli.eval.SynestheticConfig")
     @patch("colors_of_meaning.interface.cli.eval.create_dataset_repository")
     def test_should_raise_error_for_unknown_method(
-        self,
-        mock_dataset_class: Mock,
-        mock_config_class: Mock,
-        tmp_path: Path,
+        self, mock_dataset_class: Mock, mock_config_class: Mock, experiment_config: SynestheticConfig
     ) -> None:
-        mock_config = Mock()
-        mock_config_class.from_yaml.return_value = mock_config
-
-        mock_dataset = Mock()
-        mock_dataset_class.return_value = mock_dataset
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text("dummy")
-
-        args = EvalArgs(config=str(config_path), dataset="ag_news")
+        mock_config_class.from_yaml.return_value = experiment_config
+        mock_dataset_class.return_value = create_autospec(DatasetRepository, instance=True)
+        args = EvalArgs()
         args.method = "invalid_method"  # type: ignore
 
         with pytest.raises(ValueError, match="Unknown method: invalid_method"):
@@ -365,8 +325,12 @@ class TestEvalCLI:
 
 
 class TestEvalDistanceSelection:
-    def test_should_default_distance_to_wasserstein(self) -> None:
-        assert EvalArgs().distance == "wasserstein"
+    def test_should_build_the_configured_distance_when_the_flag_is_omitted(self) -> None:
+        patched = _run_classification(
+            EvalArgs(method="color"), _evaluation_result({}, 12.0), _configured(**{"distance.metric": "jensen_shannon"})
+        )
+
+        assert patched.create_distance_calculator.call_args.args[0] == "jensen_shannon"
 
     def test_should_accept_cosine_when_parsing_the_distance_flag(self) -> None:
         assert tyro.cli(EvalArgs, args=["--distance", "cosine"]).distance == "cosine"
@@ -377,29 +341,36 @@ class TestEvalDistanceSelection:
 
         assert exited.value.code == 2
 
-    def test_should_override_max_samples_when_argument_is_provided(self) -> None:
-        config = Mock()
-        config.dataset.max_samples = 400
+    def test_should_evaluate_at_the_given_cap_when_max_samples_is_given(self) -> None:
+        patched = _run_classification(EvalArgs(method="tfidf", max_samples=2000), _evaluation_result({}))
 
-        assert _resolve_max_samples(EvalArgs(max_samples=2000), config) == 2000
+        assert patched.EvaluateUseCase.return_value.execute.call_args.kwargs["max_samples"] == 2000
 
-    def test_should_fall_back_to_config_max_samples_when_not_overridden(self) -> None:
-        config = Mock()
-        config.dataset.max_samples = 400
+    def test_should_evaluate_the_whole_split_when_max_samples_is_all(self) -> None:
+        patched = _run_classification(EvalArgs(method="tfidf", max_samples="all"), _evaluation_result({}))
 
-        assert _resolve_max_samples(EvalArgs(), config) == 400
+        assert patched.EvaluateUseCase.return_value.execute.call_args.kwargs["max_samples"] is None
 
-    def test_should_override_paragraphs_per_work_when_argument_is_provided(self) -> None:
-        config = Mock()
-        config.dataset.paragraphs_per_work = 60
+    def test_should_announce_no_limit_when_max_samples_is_all(self) -> None:
+        patched = _run_classification(EvalArgs(method="tfidf", max_samples="all"), _evaluation_result({}))
 
-        assert _resolve_paragraphs_per_work(EvalArgs(paragraphs_per_work=300), config) == 300
+        assert _printed_lines_starting(patched.print, "Evaluating") == ["Evaluating on ag_news with tfidf method..."]
 
-    def test_should_fall_back_to_config_paragraphs_per_work_when_not_overridden(self) -> None:
-        config = Mock()
-        config.dataset.paragraphs_per_work = 300
+    def test_should_draw_from_the_configured_dataset_when_the_dataset_flag_is_omitted(self) -> None:
+        patched = _run_classification(
+            EvalArgs(method="tfidf"), _evaluation_result({}), _configured(**{"dataset.name": "newsgroups"})
+        )
 
-        assert _resolve_paragraphs_per_work(EvalArgs(), config) == 300
+        patched.create_dataset_repository.assert_called_once_with("newsgroups")
+
+    def test_should_override_the_configured_paragraphs_per_work_when_the_flag_is_given(self) -> None:
+        config = _configured(**{"dataset.paragraphs_per_work": 60})
+
+        patched = _run_classification(
+            EvalArgs(source="documents", method="tfidf", paragraphs_per_work=300), _evaluation_result({}), config
+        )
+
+        assert patched.create_document_corpus.call_args.args[0].paragraphs_per_work == 300
 
 
 def _create_color_retriever_with_mocked_factory() -> tuple:
@@ -412,7 +383,7 @@ def _create_color_retriever_with_mocked_factory() -> tuple:
         retriever_class = stack.enter_context(patch("colors_of_meaning.interface.cli.eval.ColorHistogramRetriever"))
         stack.enter_context(patch("colors_of_meaning.domain.service.color_mapper.QuantizedColorMapper"))
         stack.enter_context(patch("builtins.print"))
-        retriever, bits = _create_retriever(EvalArgs(method="color"), Mock())
+        retriever, bits = _create_retriever(EvalArgs(method="color"), SynestheticConfig())
     return retriever, bits, retriever_class
 
 
@@ -438,50 +409,52 @@ class TestEvalRetrieverSelection:
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval.SentenceEmbeddingAdapter"))
             retriever_class = stack.enter_context(patch("colors_of_meaning.interface.cli.eval.EmbeddingRetriever"))
             stack.enter_context(patch("builtins.print"))
-            retriever, _ = _create_retriever(EvalArgs(method="hnsw"), Mock())
+            retriever, _ = _create_retriever(EvalArgs(method="hnsw"), SynestheticConfig())
 
         assert retriever is retriever_class.return_value
 
     def test_should_raise_when_retrieval_requested_for_tfidf(self) -> None:
         with pytest.raises(ValueError, match="Retrieval not supported"):
-            _create_retriever(EvalArgs(method="tfidf"), Mock())
+            _create_retriever(EvalArgs(method="tfidf"), SynestheticConfig())
 
     def test_should_raise_for_unknown_method_when_building_retriever(self) -> None:
         args = EvalArgs()
         args.method = "weird"  # type: ignore
 
         with pytest.raises(ValueError, match="Unknown method"):
-            _create_retriever(args, Mock())
+            _create_retriever(args, SynestheticConfig())
 
 
 class TestRetrievalPrinting:
     def test_should_caption_retrieval_output_as_label_based(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_retrieval_results(EvalArgs(method="color"), _retrieval_evaluation())
+            _print_retrieval_results(EvalArgs(method="color"), SynestheticConfig(), _retrieval_evaluation())
 
         assert any("Label-based retrieval" in str(call) for call in print_mock.call_args_list)
 
     def test_should_print_mrr_in_retrieval_output(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_retrieval_results(EvalArgs(method="color"), _retrieval_evaluation())
+            _print_retrieval_results(EvalArgs(method="color"), SynestheticConfig(), _retrieval_evaluation())
 
         assert any("MRR" in str(call) for call in print_mock.call_args_list)
 
     def test_should_print_recall_at_k_in_retrieval_output(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_retrieval_results(EvalArgs(method="color"), _retrieval_evaluation())
+            _print_retrieval_results(EvalArgs(method="color"), SynestheticConfig(), _retrieval_evaluation())
 
         assert any("Recall@1" in str(call) for call in print_mock.call_args_list)
 
     def test_should_print_ndcg_in_retrieval_output(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_retrieval_results(EvalArgs(method="color"), _retrieval_evaluation())
+            _print_retrieval_results(EvalArgs(method="color"), SynestheticConfig(), _retrieval_evaluation())
 
         assert any("NDCG@1" in str(call) for call in print_mock.call_args_list)
 
     def test_should_print_bits_per_token_in_retrieval_output(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_retrieval_results(EvalArgs(method="hnsw"), _retrieval_evaluation(bits_per_token=12.0))
+            _print_retrieval_results(
+                EvalArgs(method="hnsw"), SynestheticConfig(), _retrieval_evaluation(bits_per_token=12.0)
+            )
 
         assert any("Bits per token" in str(call) for call in print_mock.call_args_list)
 
@@ -560,7 +533,9 @@ class TestEvalDatasetLabel:
 
     def test_should_label_the_retrieval_results_with_the_dataset_when_source_is_dataset(self) -> None:
         with patch("builtins.print") as print_mock:
-            _print_retrieval_results(EvalArgs(dataset="newsgroups", method="hnsw"), _retrieval_evaluation())
+            _print_retrieval_results(
+                EvalArgs(method="hnsw"), _configured(**{"dataset.name": "newsgroups"}), _retrieval_evaluation()
+            )
 
         assert _printed_lines_starting(print_mock, "Dataset:") == ["Dataset: newsgroups"]
 
@@ -574,7 +549,9 @@ class TestEvalDatasetLabel:
     def test_should_label_the_retrieval_results_documents_when_source_is_documents(self) -> None:
         with patch("builtins.print") as print_mock:
             _print_retrieval_results(
-                EvalArgs(source="documents", dataset="newsgroups", method="hnsw"), _retrieval_evaluation()
+                EvalArgs(source="documents", method="hnsw"),
+                _configured(**{"dataset.name": "newsgroups"}),
+                _retrieval_evaluation(),
             )
 
         assert _printed_lines_starting(print_mock, "Dataset:") == ["Dataset: documents"]

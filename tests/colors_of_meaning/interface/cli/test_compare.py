@@ -8,13 +8,13 @@ import pytest
 
 from colors_of_meaning.interface.cli.compare import main, CompareArgs
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.compare"
 
 
 def _run_compare(metric: str, tmp_path: Path) -> SimpleNamespace:
-    config = Mock()
-    config.distance.metric = metric
+    config = SynestheticConfig().with_overrides({"distance.metric": metric})
     documents = [
         ColoredDocument(histogram=np.array([0.5, 0.5], dtype=np.float64), document_id="doc1"),
         ColoredDocument(histogram=np.array([0.3, 0.7], dtype=np.float64), document_id="doc2"),
@@ -71,9 +71,7 @@ class TestCompareCLI:
         mock_config_class: Mock,
         tmp_path: Path,
     ) -> None:
-        mock_config = Mock()
-        mock_config.distance.metric = "wasserstein"
-        mock_config_class.from_yaml.return_value = mock_config
+        mock_config_class.from_yaml.return_value = SynestheticConfig()
 
         doc1 = ColoredDocument(histogram=np.array([0.5, 0.5], dtype=np.float64))
         mock_pickle.load.return_value = [doc1]

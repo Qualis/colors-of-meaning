@@ -2,7 +2,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
+from typing import Annotated, Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
 
 from colors_of_meaning.application.use_case.authorship_report_use_case import (
     AuthorshipReportUseCase,
@@ -55,6 +55,7 @@ from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumen
 from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -129,11 +130,11 @@ class AuthorshipArgs:
     mapper_type: str = "supervised"
     documents_dir: str = "./documents"
     min_paragraph_chars: int = 200
-    paragraphs_per_work: int = 60
+    paragraphs_per_work: Annotated[FromConfig[int], ConfigPath("dataset.paragraphs_per_work")] = None
     split_strategy: Literal["work", "paragraph"] = "work"
     validation_fraction: float = 0.2
     test_fraction: float = 0.2
-    distance: DistanceMetric = "jensen_shannon"
+    distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     k_neighbors: int = 5
     methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
     refresh_scaling: bool = False
@@ -145,11 +146,11 @@ class AuthorshipArgs:
     output_path: str = "reports/documents_authorship.md"
 
 
-def _document_corpus_options(args: AuthorshipArgs) -> DocumentCorpusOptions:
+def _document_corpus_options(args: AuthorshipArgs, config: SynestheticConfig) -> DocumentCorpusOptions:
     return DocumentCorpusOptions(
         documents_dir=args.documents_dir,
         min_paragraph_chars=args.min_paragraph_chars,
-        paragraphs_per_work=args.paragraphs_per_work,
+        paragraphs_per_work=config.dataset.paragraphs_per_work,
         split_strategy=args.split_strategy,
         validation_fraction=args.validation_fraction,
         test_fraction=args.test_fraction,
@@ -183,7 +184,7 @@ def _build_color_classifier(
     codebook: ColorCodebook,
 ) -> ColorHistogramClassifier:
     encode_use_case = EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook))
-    distance_calculator = create_distance_calculator(args.distance, codebook, config.distance)
+    distance_calculator = create_distance_calculator(config.distance.metric, codebook, config.distance)
     return ColorHistogramClassifier(embedding_adapter, encode_use_case, distance_calculator, k=args.k_neighbors)
 
 
@@ -253,7 +254,7 @@ def _build_scaling_sweep(
         split_strategy=args.split_strategy,
         validation_fraction=args.validation_fraction,
         test_fraction=args.test_fraction,
-        metric=args.distance,
+        metric=config.distance.metric,
         distance_config=config.distance,
         k_neighbors=args.k_neighbors,
         caps=args.scaling_caps,
@@ -475,7 +476,7 @@ def _held_out_definitions(args: AuthorshipArgs, corpus: AuthorshipCorpus, palett
         "k": args.k_neighbors,
         "bins": palette_size,
         "code_bits": code_bits,
-        "ranking": _colour_ranking(args.distance),
+        "ranking": _colour_ranking(filled(args.distance)),
     }
     paragraphs = [
         *(_owned_sentences(sentences, methods, facts) for sentences in _HELD_OUT_DEFINITIONS),
@@ -588,10 +589,14 @@ def _reject_a_manifest_of_another_distance(
 
 
 def main(args: AuthorshipArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
-    scaling_repository = JsonAuthorshipScalingRepository(args.scaling_manifest, args.distance)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _report_authorship(run.args, run.config)
+
+
+def _report_authorship(args: AuthorshipArgs, config: SynestheticConfig) -> None:
+    scaling_repository = JsonAuthorshipScalingRepository(args.scaling_manifest, config.distance.metric)
     _reject_a_manifest_of_another_distance(args, scaling_repository)
-    reference_adapter = create_document_corpus(_document_corpus_options(args))
+    reference_adapter = create_document_corpus(_document_corpus_options(args, config))
     corpus = _corpus_summary(reference_adapter, config.training.seed)
     if not corpus.authors_works:
         raise ValueError(f"No qualifying authors found in {args.documents_dir}")

@@ -18,9 +18,10 @@ from colors_of_meaning.interface.cli.visualize_documents import (
     _encode_paragraph_documents,
     _leading_text,
     _render_figures,
-    _resolve_paragraphs_per_work,
     main,
 )
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.visualize_documents"
 
@@ -29,11 +30,11 @@ def _book(author: str, work: str) -> BookColour:
     return BookColour(author=author, work=work, sheet_path=f"reports/figures/a4/{author}__{work}.png")
 
 
-def _config(paragraphs_per_work: int = 60) -> Mock:
-    config = Mock()
-    config.dataset.paragraphs_per_work = paragraphs_per_work
-    config.training.seed = 42
-    return config
+def _config(paragraphs_per_work: int = 60) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides({"dataset.paragraphs_per_work": paragraphs_per_work})
+
+
+DEFAULT_CONFIG = _config()
 
 
 class TestVisualizeDocumentsArgs:
@@ -61,17 +62,9 @@ class TestBuildEncoder:
         sentinel = Mock()
         load_codebook.return_value = sentinel
 
-        _use_case, codebook = _build_encoder(VisualizeDocumentsArgs(), Mock())
+        _use_case, codebook = _build_encoder(VisualizeDocumentsArgs(), _config())
 
         assert codebook is sentinel
-
-
-class TestResolveParagraphsPerWork:
-    def test_should_prefer_the_explicit_argument(self) -> None:
-        assert _resolve_paragraphs_per_work(VisualizeDocumentsArgs(paragraphs_per_work=120), _config()) == 120
-
-    def test_should_fall_back_to_the_config_default(self) -> None:
-        assert _resolve_paragraphs_per_work(VisualizeDocumentsArgs(paragraphs_per_work=None), _config(300)) == 300
 
 
 class TestBuildDocumentCorpus:
@@ -86,7 +79,9 @@ class TestBuildDocumentCorpus:
             test_fraction=0.1,
         )
 
-        _build_document_corpus(args, _config())
+        run = resolve_flags(args, _config())
+
+        _build_document_corpus(run.args, run.config)
 
         builder.assert_called_once_with(
             DocumentCorpusOptions(
@@ -98,12 +93,6 @@ class TestBuildDocumentCorpus:
                 test_fraction=0.1,
             )
         )
-
-    @patch(f"{MODULE}.create_document_corpus")
-    def test_should_take_the_configured_cap_when_the_flag_is_omitted(self, builder: Mock) -> None:
-        _build_document_corpus(VisualizeDocumentsArgs(paragraphs_per_work=None), _config(300))
-
-        assert builder.call_args.args[0].paragraphs_per_work == 300
 
     @patch(f"{MODULE}.create_document_corpus")
     def test_should_return_the_corpus_the_builder_made(self, builder: Mock) -> None:
@@ -307,11 +296,11 @@ class TestRenderFigures:
 
 
 class TestVisualizeDocumentsMain:
-    def _patch_main(self, mocker) -> Mock:
-        mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = _config()
+    def _patch_main(self, mocker, config: SynestheticConfig = DEFAULT_CONFIG) -> Mock:
+        mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = config
         mocker.patch(f"{MODULE}._build_encoder", return_value=(Mock(), Mock()))
         mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
-        mocker.patch(f"{MODULE}._build_document_corpus", return_value=create_autospec(DatasetRepository, instance=True))
+        mocker.patch(f"{MODULE}.create_document_corpus", return_value=create_autospec(DatasetRepository, instance=True))
         mocker.patch(f"{MODULE}.EncodeDocumentToImageUseCase")
         return mocker.patch(f"{MODULE}._render_figures")
 
@@ -327,7 +316,31 @@ class TestVisualizeDocumentsMain:
 
         main(args)
 
-        render_figures.assert_called_once_with(args, documents, labels, label_names, books, codebook)
+        render_figures.assert_called_once_with(
+            resolve_flags(args, DEFAULT_CONFIG).args, documents, labels, label_names, books, codebook
+        )
+
+    def _corpus_builder_under_main(self, mocker, args: VisualizeDocumentsArgs, config: SynestheticConfig) -> Mock:
+        self._patch_main(mocker, config)
+        builder = mocker.patch(
+            f"{MODULE}.create_document_corpus", return_value=create_autospec(DatasetRepository, instance=True)
+        )
+        mocker.patch(f"{MODULE}._encode_paragraph_documents", return_value=([Mock()], [0], ["austen"]))
+        mocker.patch(f"{MODULE}._encode_books", return_value=[_book("austen", "emma")])
+        main(args)
+        return builder
+
+    def test_should_cap_each_work_at_the_configured_paragraphs_when_the_flag_is_omitted(self, mocker) -> None:
+        builder = self._corpus_builder_under_main(mocker, VisualizeDocumentsArgs(), _config(300))
+
+        assert builder.call_args.args[0].paragraphs_per_work == 300
+
+    def test_should_cap_each_work_at_the_given_paragraphs_over_the_configured_ones_when_the_flag_is_given(
+        self, mocker
+    ) -> None:
+        builder = self._corpus_builder_under_main(mocker, VisualizeDocumentsArgs(paragraphs_per_work=90), _config(300))
+
+        assert builder.call_args.args[0].paragraphs_per_work == 90
 
     def test_should_raise_when_no_paragraphs_are_encoded(self, mocker) -> None:
         self._patch_main(mocker)

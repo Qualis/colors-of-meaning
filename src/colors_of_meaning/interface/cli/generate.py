@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Literal, Set
+from typing import Annotated, List, Literal, Set
 
 from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case import (
     AnalyzeNarrativeArcUseCase,
@@ -25,6 +25,7 @@ from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.synesthetic_config import DistanceMetric, Effort, GenerationConfig, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ _MAPPER_TYPES = {"structured": "structured", "plain": "unconstrained"}
 class GenerateArgs:
     summary: str = ""
     summary_file: str = ""
-    config: str = "configs/documents.yaml"
+    config: str = "configs/structured.yaml"
     model_path: str = "artifacts/models/structured_projector.pth"
     codebook_name: str = "codebook_4096"
     num_beats: int = 8
@@ -46,7 +47,7 @@ class GenerateArgs:
     model: str = "claude-opus-4-8"
     effort: Effort = "high"
     mapper: Literal["structured", "plain"] = "structured"
-    distance: DistanceMetric = "wasserstein"
+    distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     output_dir: str = "reports/book"
     figure_path: str = "reports/figures/story_book.png"
 
@@ -94,7 +95,7 @@ def _build_narrative_arc_analyzer(args: GenerateArgs, config: SynestheticConfig)
         embedding=SentenceEmbeddingAdapter(),
         structured_mapper=_build_mapper(args, config),
         codebook=codebook,
-        distance_calculator=create_distance_calculator(args.distance, codebook, config.distance),
+        distance_calculator=create_distance_calculator(config.distance.metric, codebook, config.distance),
     )
 
 
@@ -193,7 +194,11 @@ def _log_startup(args: GenerateArgs, correlation_id: str) -> None:
 
 
 def main(args: GenerateArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _generate_book(run.args, run.config)
+
+
+def _generate_book(args: GenerateArgs, config: SynestheticConfig) -> None:
     correlation_id = current_correlation_id()
     specification = _build_specification(args)
     _log_startup(args, correlation_id)

@@ -37,8 +37,18 @@ from colors_of_meaning.interface.cli.authorship import (
     _split_rows,
     main,
 )
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.authorship"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+DOCUMENTS_CONFIG = SynestheticConfig().with_overrides(
+    {"distance.metric": "jensen_shannon", "dataset.paragraphs_per_work": 300}
+)
+
+
+def _resolved(args: AuthorshipArgs, config: SynestheticConfig = DOCUMENTS_CONFIG) -> AuthorshipArgs:
+    return resolve_flags(args, config).args
 
 
 def _corpus(test_works_per_author: Optional[List[Tuple[str, int]]] = None) -> AuthorshipCorpus:
@@ -76,8 +86,10 @@ class TestAuthorshipArgs:
     def test_should_share_the_default_methods_list_when_no_methods_are_given(self) -> None:
         assert AuthorshipArgs().methods == DEFAULT_METHODS
 
-    def test_should_default_the_held_out_distance_to_jensen_shannon_when_none_is_given(self) -> None:
-        assert AuthorshipArgs().distance == "jensen_shannon"
+    def test_should_rank_held_out_paragraphs_by_jensen_shannon_when_the_default_config_runs(self) -> None:
+        config = SynestheticConfig.from_yaml(str(REPOSITORY_ROOT / AuthorshipArgs().config))
+
+        assert _resolved(AuthorshipArgs(), config).distance == "jensen_shannon"
 
 
 class TestFormatBits:
@@ -91,35 +103,34 @@ class TestFormatBits:
         assert _format_bits(78.14) == "78.1"
 
 
-def _config(smoothing_epsilon: float = 1e-6) -> Mock:
-    config = Mock()
-    config.distance.smoothing_epsilon = smoothing_epsilon
-    config.distance.sinkhorn_reg = None
-    return config
+def _config(distance: str, smoothing_epsilon: float = 1e-6) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(
+        {"distance.metric": distance, "distance.smoothing_epsilon": smoothing_epsilon}
+    )
 
 
-def _held_out_distance_calculator(mocker, distance: str, config: Mock) -> object:
+def _held_out_distance_calculator(mocker, config: SynestheticConfig) -> object:
     classifier_class = mocker.patch(f"{MODULE}.ColorHistogramClassifier")
     codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
 
-    _build_color_classifier(AuthorshipArgs(distance=distance), config, Mock(), Mock(), codebook)  # type: ignore[arg-type]
+    _build_color_classifier(AuthorshipArgs(), config, Mock(), Mock(), codebook)
 
     return classifier_class.call_args.args[2]
 
 
 class TestHeldOutDistance:
     def test_should_rank_by_wasserstein_when_the_distance_is_wasserstein(self, mocker) -> None:
-        calculator = _held_out_distance_calculator(mocker, "wasserstein", _config())
+        calculator = _held_out_distance_calculator(mocker, _config("wasserstein"))
 
         assert isinstance(calculator, WassersteinDistanceCalculator)
 
     def test_should_rank_by_jensen_shannon_when_the_distance_is_jensen_shannon(self, mocker) -> None:
-        calculator = _held_out_distance_calculator(mocker, "jensen_shannon", _config())
+        calculator = _held_out_distance_calculator(mocker, _config("jensen_shannon"))
 
         assert isinstance(calculator, JensenShannonDistanceCalculator)
 
     def test_should_smooth_jensen_shannon_with_the_config_epsilon_when_it_is_the_distance(self, mocker) -> None:
-        calculator = _held_out_distance_calculator(mocker, "jensen_shannon", _config(smoothing_epsilon=3e-7))
+        calculator = _held_out_distance_calculator(mocker, _config("jensen_shannon", smoothing_epsilon=3e-7))
 
         assert calculator.smoothing_epsilon == 3e-7  # type: ignore[attr-defined]
 
@@ -127,17 +138,17 @@ class TestHeldOutDistance:
         mocker.patch(f"{MODULE}.ColorHistogramClassifier")
         distance_factory = mocker.patch(f"{MODULE}.create_distance_calculator")
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-        config = _config()
+        config = _config("cosine")
 
-        _build_color_classifier(AuthorshipArgs(distance="cosine"), config, Mock(), Mock(), codebook)
+        _build_color_classifier(AuthorshipArgs(), config, Mock(), Mock(), codebook)
 
         distance_factory.assert_called_once_with("cosine", codebook, config.distance)
 
     def test_should_run_the_scaling_sweep_under_the_runs_distance_and_distance_config(self, mocker) -> None:
         sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
-        config = _config(smoothing_epsilon=3e-7)
+        config = _config("wasserstein", smoothing_epsilon=3e-7)
 
-        _build_scaling_sweep(AuthorshipArgs(distance="wasserstein"), config, Mock(), Mock())
+        _build_scaling_sweep(AuthorshipArgs(), config, Mock(), Mock())
 
         kwargs = sweep.call_args.kwargs
         assert (kwargs["metric"], kwargs["distance_config"]) == ("wasserstein", config.distance)
@@ -193,41 +204,43 @@ CORPUS_FLAG_OPTIONS = DocumentCorpusOptions(
 
 class TestDocumentCorpusOptions:
     def test_should_carry_every_corpus_flag_into_the_document_corpus_options(self) -> None:
-        assert _document_corpus_options(CORPUS_FLAGS) == CORPUS_FLAG_OPTIONS
+        run = resolve_flags(CORPUS_FLAGS, DOCUMENTS_CONFIG)
+
+        assert _document_corpus_options(run.args, run.config) == CORPUS_FLAG_OPTIONS
 
 
 class TestBuildColorMapper:
     def test_should_load_the_trained_weights_into_the_mapper(self, mocker) -> None:
         create = mocker.patch(f"{MODULE}.create_color_mapper")
 
-        _build_color_mapper(AuthorshipArgs(model_path="model.pth"), Mock())
+        _build_color_mapper(AuthorshipArgs(model_path="model.pth"), DOCUMENTS_CONFIG)
 
         create.return_value.load_weights.assert_called_once_with("model.pth")
 
 
 class TestBuildClassifier:
     def test_should_build_the_tfidf_classifier(self) -> None:
-        classifier = _build_classifier("tfidf", AuthorshipArgs(), Mock(), Mock(), Mock(), Mock())
+        classifier = _build_classifier("tfidf", AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock(), Mock())
 
         assert isinstance(classifier, TFIDFClassifier)
 
     def test_should_build_the_color_classifier(self, mocker) -> None:
         color = mocker.patch(f"{MODULE}.ColorHistogramClassifier")
 
-        result = _build_classifier("color", AuthorshipArgs(), Mock(), Mock(), Mock(), Mock())
+        result = _build_classifier("color", AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock(), Mock())
 
         assert result is color.return_value
 
     def test_should_raise_for_an_unknown_method(self) -> None:
         with pytest.raises(ValueError, match="Unknown method"):
-            _build_classifier("bogus", AuthorshipArgs(), Mock(), Mock(), Mock(), Mock())
+            _build_classifier("bogus", AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock(), Mock())
 
     @pytest.mark.parametrize("method", ["document_color", "document_code"])
     def test_should_build_a_document_colour_classifier_when_the_method_is_a_control(self, mocker, method: str) -> None:
         mocker.patch(f"{MODULE}.DocumentColorRetrievalCore")
         classifier_class = mocker.patch(f"{MODULE}.DocumentColorClassifier")
 
-        result = _build_classifier(method, AuthorshipArgs(), Mock(), Mock(), Mock(), Mock())
+        result = _build_classifier(method, AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock(), Mock())
 
         assert result is classifier_class.return_value
 
@@ -235,7 +248,7 @@ class TestBuildClassifier:
         core_class = mocker.patch(f"{MODULE}.DocumentColorRetrievalCore")
         mocker.patch(f"{MODULE}.DocumentColorClassifier")
 
-        _build_classifier("document_color", AuthorshipArgs(), Mock(), Mock(), Mock(), Mock())
+        _build_classifier("document_color", AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock(), Mock())
 
         assert core_class.call_args.kwargs["codebook"] is None
 
@@ -244,7 +257,7 @@ class TestBuildClassifier:
         mocker.patch(f"{MODULE}.DocumentColorClassifier")
         codebook = Mock()
 
-        _build_classifier("document_code", AuthorshipArgs(), Mock(), Mock(), Mock(), codebook)
+        _build_classifier("document_code", AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock(), codebook)
 
         assert core_class.call_args.kwargs["codebook"] is codebook
 
@@ -252,7 +265,7 @@ class TestBuildClassifier:
         mocker.patch(f"{MODULE}.DocumentColorRetrievalCore")
         classifier_class = mocker.patch(f"{MODULE}.DocumentColorClassifier")
 
-        _build_classifier("document_code", AuthorshipArgs(k_neighbors=7), Mock(), Mock(), Mock(), Mock())
+        _build_classifier("document_code", AuthorshipArgs(k_neighbors=7), DOCUMENTS_CONFIG, Mock(), Mock(), Mock())
 
         assert classifier_class.call_args.kwargs["k"] == 7
 
@@ -262,14 +275,14 @@ class TestBuildClassifier:
         hnsw_class = mocker.patch(f"{MODULE}.HNSWClassifier")
         embedding_adapter = Mock()
 
-        _build_classifier("hnsw", AuthorshipArgs(k_neighbors=7), Mock(), embedding_adapter, Mock(), Mock())
+        _build_classifier("hnsw", AuthorshipArgs(k_neighbors=7), DOCUMENTS_CONFIG, embedding_adapter, Mock(), Mock())
 
         assert hnsw_class.call_args == ((embedding_adapter,), {"k": 7})
 
 
 class TestBuildEvaluateFactory:
     def test_should_build_an_evaluate_use_case_for_a_method(self) -> None:
-        factory = _build_evaluate_factory(AuthorshipArgs(), Mock(), Mock(), Mock(), Mock(), Mock())
+        factory = _build_evaluate_factory(AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock(), Mock(), Mock())
 
         assert isinstance(factory("tfidf"), EvaluateUseCase)
 
@@ -278,21 +291,21 @@ class TestBuildScalingSweep:
     def test_should_return_the_sweep_run_callable(self, mocker) -> None:
         sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
 
-        result = _build_scaling_sweep(AuthorshipArgs(), Mock(), Mock(), Mock())
+        result = _build_scaling_sweep(AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock())
 
         assert result is sweep.return_value.run
 
     def test_should_default_the_sweep_to_a_single_worker(self, mocker) -> None:
         sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
 
-        _build_scaling_sweep(AuthorshipArgs(), Mock(), Mock(), Mock())
+        _build_scaling_sweep(AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock())
 
         assert sweep.call_args.kwargs["scaling_workers"] == 1
 
     def test_should_pass_the_requested_scaling_workers_to_the_sweep(self, mocker) -> None:
         sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
 
-        _build_scaling_sweep(AuthorshipArgs(scaling_workers=4), Mock(), Mock(), Mock())
+        _build_scaling_sweep(AuthorshipArgs(scaling_workers=4), DOCUMENTS_CONFIG, Mock(), Mock())
 
         assert sweep.call_args.kwargs["scaling_workers"] == 4
 
@@ -345,17 +358,17 @@ class TestVisualizeCommand:
 
 class TestReportLines:
     def test_should_title_the_report(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report(), 4096, "jensen_shannon")
+        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon")
 
         assert lines[0].startswith("# Authorship by colour")
 
     def test_should_embed_the_a4_gallery_figure(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report(), 4096, "jensen_shannon")
+        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon")
 
         assert "![Per-book A4 colour signatures](figures/documents_a4_gallery.png)" in lines
 
     def test_should_point_to_the_lossless_codec(self) -> None:
-        lines = _report_lines(AuthorshipArgs(), _report(), 4096, "jensen_shannon")
+        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon")
 
         assert any("Lossless A4 colour-barcode" in line for line in lines)
 
@@ -471,7 +484,8 @@ def _report_text(
     palette_size: int = 4096,
     scaling_distance: str = "jensen_shannon",
 ) -> str:
-    return " ".join(_report_lines(args, _report() if report is None else report, palette_size, scaling_distance))
+    resolved = _resolved(args)
+    return " ".join(_report_lines(resolved, _report() if report is None else report, palette_size, scaling_distance))
 
 
 def _jensen_shannon_manifest(tmp_path: Path) -> str:
@@ -488,10 +502,11 @@ class TestMain:
         adapter.get_samples.return_value = [Mock(), Mock()]
         return adapter
 
-    def _patch_main(self, mocker, adapter: Mock, report: AuthorshipReport) -> None:
-        config = mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value
-        config.training.seed = 42
-        mocker.patch(f"{MODULE}.create_document_corpus", return_value=adapter)
+    def _patch_main(
+        self, mocker, adapter: Mock, report: AuthorshipReport, config: SynestheticConfig = DOCUMENTS_CONFIG
+    ) -> Mock:
+        mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = config
+        corpus = mocker.patch(f"{MODULE}.create_document_corpus", return_value=adapter)
         mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
         mocker.patch(f"{MODULE}._build_color_mapper")
         mocker.patch(f"{MODULE}.load_codebook").return_value.num_bins = 4096
@@ -500,6 +515,7 @@ class TestMain:
         use_case = mocker.patch(f"{MODULE}.AuthorshipReportUseCase")
         use_case.return_value.execute.return_value = report
         mocker.patch("builtins.print")
+        return corpus
 
     def test_should_write_the_report_to_the_output_path(self, mocker, tmp_path: Path) -> None:
         self._patch_main(mocker, self._adapter(), _report())
@@ -552,6 +568,23 @@ class TestMain:
         )
 
         assert "Authorship by colour" in output_path.read_text()
+
+    def test_should_refuse_a_manifest_of_another_distance_than_the_configured_one_when_the_flag_is_omitted(
+        self, mocker, tmp_path: Path
+    ) -> None:
+        self._patch_main(mocker, self._adapter(), _report(), _config("wasserstein"))
+
+        with pytest.raises(ValueError, match="but this run uses --distance wasserstein"):
+            main(AuthorshipArgs(scaling_manifest=_jensen_shannon_manifest(tmp_path), output_path=str(tmp_path / "x")))
+
+    def test_should_cap_each_work_at_the_configured_paragraphs_when_the_flag_is_omitted(
+        self, mocker, tmp_path: Path
+    ) -> None:
+        corpus = self._patch_main(mocker, self._adapter(), _report())
+
+        main(AuthorshipArgs(output_path=str(tmp_path / "x.md")))
+
+        assert corpus.call_args.args[0].paragraphs_per_work == 300
 
     def test_should_build_the_reference_corpus_from_the_corpus_flags(self, mocker, tmp_path: Path) -> None:
         self._patch_main(mocker, self._adapter(), _report())

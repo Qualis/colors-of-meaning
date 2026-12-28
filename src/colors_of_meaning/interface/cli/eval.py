@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal
 
 from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
@@ -46,6 +46,7 @@ from colors_of_meaning.domain.repository.dataset_repository import DatasetReposi
 from colors_of_meaning.domain.service.retriever import Retriever
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, SampleCap, resolve_flags
 
 DOCUMENT_CORPUS_LABEL = "documents"
 
@@ -53,20 +54,20 @@ DOCUMENT_CORPUS_LABEL = "documents"
 @dataclass
 class EvalArgs:
     config: str = "configs/base.yaml"
-    dataset: Literal["ag_news", "imdb", "newsgroups"] = "ag_news"
+    dataset: Annotated[FromConfig[DatasetName], ConfigPath("dataset.name")] = None
     method: Literal["color", "tfidf", "hnsw"] = "color"
     task: Literal["classification", "retrieval"] = "classification"
-    distance: DistanceMetric = "wasserstein"
+    distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     model_path: str = "artifacts/models/projector.pth"
     codebook_path: str = "codebook_4096"
     k_neighbors: int = 5
     k_values: List[int] = field(default_factory=lambda: [1, 5, 10])
     mapper_type: str = "unconstrained"
-    max_samples: Optional[int] = None
+    max_samples: Annotated[SampleCap, ConfigPath("dataset.max_samples")] = None
     source: Literal["dataset", "documents"] = "dataset"
     documents_dir: str = "./documents"
     min_paragraph_chars: int = 200
-    paragraphs_per_work: Optional[int] = None
+    paragraphs_per_work: Annotated[FromConfig[int], ConfigPath("dataset.paragraphs_per_work")] = None
     split_strategy: Literal["work", "paragraph"] = "work"
     validation_fraction: float = 0.2
     test_fraction: float = 0.2
@@ -80,13 +81,7 @@ def _setup_dataset(dataset_name: DatasetName) -> DatasetRepository:
 def _build_dataset_repository(args: EvalArgs, config: SynestheticConfig) -> DatasetRepository:
     if args.source == "documents":
         return _build_document_corpus(args, config)
-    return _setup_dataset(args.dataset)
-
-
-def _resolve_paragraphs_per_work(args: EvalArgs, config: SynestheticConfig) -> int:
-    if args.paragraphs_per_work is not None:
-        return args.paragraphs_per_work
-    return config.dataset.paragraphs_per_work
+    return _setup_dataset(config.dataset.name)
 
 
 def _build_document_corpus(args: EvalArgs, config: SynestheticConfig) -> DatasetRepository:
@@ -95,7 +90,7 @@ def _build_document_corpus(args: EvalArgs, config: SynestheticConfig) -> Dataset
         DocumentCorpusOptions(
             documents_dir=args.documents_dir,
             min_paragraph_chars=args.min_paragraph_chars,
-            paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
+            paragraphs_per_work=config.dataset.paragraphs_per_work,
             split_strategy=args.split_strategy,
             validation_fraction=args.validation_fraction,
             test_fraction=args.test_fraction,
@@ -112,7 +107,7 @@ def _build_color_components(args: EvalArgs, config: SynestheticConfig) -> tuple:
     codebook = load_codebook(args.codebook_path)
     quantized_mapper = QuantizedColorMapper(color_mapper, codebook)
     encode_use_case = EncodeDocumentUseCase(quantized_mapper)
-    distance_calculator = create_distance_calculator(args.distance, codebook, config.distance)
+    distance_calculator = create_distance_calculator(config.distance.metric, codebook, config.distance)
     return embedding_adapter, encode_use_case, distance_calculator
 
 
@@ -154,18 +149,18 @@ def _create_retriever(args: EvalArgs, config: SynestheticConfig) -> tuple:
     raise ValueError(f"Unknown method: {args.method}")
 
 
-def _dataset_label(args: EvalArgs) -> str:
+def _dataset_label(args: EvalArgs, config: SynestheticConfig) -> str:
     if args.source == "documents":
         return DOCUMENT_CORPUS_LABEL
-    return args.dataset
+    return config.dataset.name
 
 
-def _print_results(args: EvalArgs, result: EvaluationResult) -> None:
+def _print_results(args: EvalArgs, config: SynestheticConfig, result: EvaluationResult) -> None:
     print("\n=== Evaluation Results ===")
-    print(f"Dataset: {_dataset_label(args)}")
+    print(f"Dataset: {_dataset_label(args, config)}")
     print(f"Method: {args.method}")
     if args.method == "color":
-        print(f"Distance: {args.distance}")
+        print(f"Distance: {config.distance.metric}")
     print(f"Accuracy: {result.accuracy:.4f}")
     print(f"Macro F1: {result.macro_f1:.4f}")
     if result.recall_at_k:
@@ -175,13 +170,13 @@ def _print_results(args: EvalArgs, result: EvaluationResult) -> None:
         print(f"Bits per token: {result.bits_per_token:.2f}")
 
 
-def _print_retrieval_results(args: EvalArgs, evaluation: RetrievalEvaluation) -> None:
+def _print_retrieval_results(args: EvalArgs, config: SynestheticConfig, evaluation: RetrievalEvaluation) -> None:
     result = evaluation.result
     print("\n=== Retrieval Evaluation Results ===")
-    print(f"Dataset: {_dataset_label(args)}")
+    print(f"Dataset: {_dataset_label(args, config)}")
     print(f"Method: {args.method}")
     if args.method == "color":
-        print(f"Distance: {args.distance}")
+        print(f"Distance: {config.distance.metric}")
     print("Label-based retrieval (relevance = shared class label)")
     print(f"MRR: {result.mrr:.4f}")
     for k, recall in sorted(result.recall_at_k.items()):
@@ -192,42 +187,36 @@ def _print_retrieval_results(args: EvalArgs, evaluation: RetrievalEvaluation) ->
         print(f"Bits per token: {result.bits_per_token:.2f}")
 
 
-def _resolve_max_samples(args: EvalArgs, config: SynestheticConfig) -> Optional[int]:
-    if args.max_samples is not None:
-        return args.max_samples
-    return config.dataset.max_samples if hasattr(config.dataset, "max_samples") else None
-
-
 def _run_classification(args: EvalArgs, config: SynestheticConfig, dataset_repo: DatasetRepository) -> None:
     classifier, bits_per_token = _create_classifier(args, config)
     evaluate_use_case = EvaluateUseCase(classifier, SklearnMetricsCalculator(), dataset_repo)
-    max_samples = _resolve_max_samples(args, config)
+    max_samples = config.dataset.max_samples
     limit_msg = f" (limited to {max_samples} samples per split)" if max_samples else ""
-    print(f"Evaluating on {_dataset_label(args)} with {args.method} method{limit_msg}...")
+    print(f"Evaluating on {_dataset_label(args, config)} with {args.method} method{limit_msg}...")
     result = evaluate_use_case.execute(
         bits_per_token=bits_per_token, max_samples=max_samples, seed=config.training.seed
     )
-    _print_results(args, result)
+    _print_results(args, config, result)
 
 
 def _run_retrieval(args: EvalArgs, config: SynestheticConfig, dataset_repo: DatasetRepository) -> None:
     retriever: Retriever
     retriever, bits_per_token = _create_retriever(args, config)
     use_case = RetrievalEvaluateUseCase(retriever, SklearnMetricsCalculator(), dataset_repo, args.k_values)
-    max_samples = _resolve_max_samples(args, config)
+    max_samples = config.dataset.max_samples
     limit_msg = f" (limited to {max_samples} samples per split)" if max_samples else ""
-    print(f"Evaluating retrieval on {_dataset_label(args)} with {args.method} method{limit_msg}...")
+    print(f"Evaluating retrieval on {_dataset_label(args, config)} with {args.method} method{limit_msg}...")
     evaluation = use_case.execute(bits_per_token=bits_per_token, max_samples=max_samples, seed=config.training.seed)
-    _print_retrieval_results(args, evaluation)
+    _print_retrieval_results(args, config, evaluation)
 
 
 def main(args: EvalArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
-    dataset_repo = _build_dataset_repository(args, config)
-    if args.task == "retrieval":
-        _run_retrieval(args, config, dataset_repo)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    dataset_repo = _build_dataset_repository(run.args, run.config)
+    if run.args.task == "retrieval":
+        _run_retrieval(run.args, run.config, dataset_repo)
         return
-    _run_classification(args, config, dataset_repo)
+    _run_classification(run.args, run.config, dataset_repo)
 
 
 if __name__ == "__main__":
