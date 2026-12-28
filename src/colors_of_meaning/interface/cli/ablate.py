@@ -2,7 +2,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Tuple
+from typing import Annotated, Callable, Dict, List, Tuple
 
 import numpy.typing as npt
 
@@ -36,9 +36,10 @@ from colors_of_meaning.infrastructure.ml.distance_calculator_factory import (
     distance_metric_named,
 )
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ MAX_STRUCTURE_SAMPLES = 256
 @dataclass
 class AblateArgs:
     config: str = "configs/base.yaml"
-    dataset: Literal["ag_news", "imdb", "newsgroups"] = "ag_news"
+    dataset: Annotated[FromConfig[DatasetName], ConfigPath("dataset.name")] = None
     codebooks: List[str] = field(default_factory=lambda: list(DEFAULT_CODEBOOKS))
     distance: List[DistanceMetric] = field(default_factory=lambda: list(DEFAULT_DISTANCES))
     model_path: str = "artifacts/models/projector.pth"
@@ -135,7 +136,7 @@ def _log_startup(args: AblateArgs, config: SynestheticConfig) -> None:
         "Starting ablation sweep",
         extra={
             "correlation_id": current_correlation_id(),
-            "dataset": args.dataset,
+            "dataset": config.dataset.name,
             "codebooks": args.codebooks,
             "distances": args.distance,
             "seed": config.training.seed,
@@ -143,9 +144,8 @@ def _log_startup(args: AblateArgs, config: SynestheticConfig) -> None:
     )
 
 
-def main(args: AblateArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
-    dataset_repository = create_dataset_repository(args.dataset)
+def _run_ablation(args: AblateArgs, config: SynestheticConfig) -> None:
+    dataset_repository = create_dataset_repository(config.dataset.name)
     embedding_adapter = SentenceEmbeddingAdapter()
     color_mapper = create_color_mapper(args.mapper_type, config)
     color_mapper.load_weights(args.model_path)
@@ -169,6 +169,11 @@ def main(args: AblateArgs) -> None:
     )
     _print_table(results)
     _write_artifact(results, args.output_path)
+
+
+def main(args: AblateArgs) -> None:
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _run_ablation(run.args, run.config)
 
 
 if __name__ == "__main__":

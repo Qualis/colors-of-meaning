@@ -16,6 +16,7 @@ from colors_of_meaning.interface.cli.compass import CompassArgs
 from colors_of_meaning.interface.cli.decode_lossless import DecodeLosslessArgs
 from colors_of_meaning.interface.cli.encode_lossless import EncodeLosslessArgs
 from colors_of_meaning.interface.cli.eval_suite import EvalSuiteArgs
+from colors_of_meaning.interface.cli.flag_resolution import ResolvedRun, resolve_flags
 from colors_of_meaning.interface.cli.generate import GenerateArgs
 from colors_of_meaning.interface.cli.grounding import GroundingArgs
 from colors_of_meaning.interface.cli.interpretability import InterpretabilityArgs
@@ -23,6 +24,7 @@ from colors_of_meaning.interface.cli.rate_distortion import RateDistortionArgs
 from colors_of_meaning.interface.cli.train import TrainArgs
 from colors_of_meaning.interface.cli.visualize_documents import VisualizeDocumentsArgs
 from colors_of_meaning.interface.cli.visualize_lossless import VisualizeLosslessArgs
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 GENERATE_SCRIPT_PATH = REPOSITORY_ROOT / "bin" / "generate"
@@ -58,6 +60,10 @@ EVERY_STAGE_TOX_CALLS = (
     + BOOK_CALLS
 )
 ONLY_AUTHORSHIP_ENVIRONMENTS = ["authorship"]
+RATE_DISTORTION_RESOLUTIONS = [
+    ("ag_news", 1000, 60, ["jensen_shannon", "wasserstein"], [42, 43, 44]),
+    ("ag_news", 300, 60, ["jensen_shannon"], [42]),
+]
 ONLY_EVAL_SUITE_ENVIRONMENTS = ["eval_suite"]
 
 ARGS_BY_TOX_ENVIRONMENT: Mapping[str, Type[Any]] = {
@@ -107,6 +113,19 @@ class DryRun:
 def _parsed_authorship_call(dry_run: DryRun) -> AuthorshipArgs:
     authorship_flags = [flags for environment, flags in dry_run.tox_calls if environment == "authorship"]
     return tyro.cli(AuthorshipArgs, args=authorship_flags[0])
+
+
+def _resolved_rate_distortion_calls(dry_run: DryRun) -> List[ResolvedRun[RateDistortionArgs]]:
+    flag_lists = [flags for environment, flags in dry_run.tox_calls if environment == "rate_distortion"]
+    parsed_calls = [tyro.cli(RateDistortionArgs, args=flags) for flags in flag_lists]
+    return [
+        resolve_flags(args, SynestheticConfig.from_yaml(str(REPOSITORY_ROOT / args.config))) for args in parsed_calls
+    ]
+
+
+def _rate_distortion_resolution(run: ResolvedRun[RateDistortionArgs]) -> Tuple[object, ...]:
+    dataset = run.config.dataset
+    return (dataset.name, dataset.max_samples, dataset.paragraphs_per_work, run.args.distance, run.args.seeds)
 
 
 def _checkout_status() -> str:
@@ -249,6 +268,12 @@ class TestBinGenerateCommands:
         parsed = _parsed_authorship_call(every_stage_dry_run)
         manifest = JsonAuthorshipScalingRepository(str(REPOSITORY_ROOT / parsed.scaling_manifest), parsed.distance)
         assert parsed.distance == manifest.recorded_distance()
+
+    def test_should_resolve_the_values_each_rate_distortion_call_ran_with_before_the_config_filled_its_flags(
+        self, every_stage_dry_run: DryRun
+    ) -> None:
+        resolved_calls = _resolved_rate_distortion_calls(every_stage_dry_run)
+        assert [_rate_distortion_resolution(run) for run in resolved_calls] == RATE_DISTORTION_RESOLUTIONS
 
     def test_should_leave_the_checkout_as_it_was_when_every_stage_dry_runs(self, every_stage_dry_run: DryRun) -> None:
         assert every_stage_dry_run.checkout_after == every_stage_dry_run.checkout_before

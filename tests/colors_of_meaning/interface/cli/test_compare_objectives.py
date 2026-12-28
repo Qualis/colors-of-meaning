@@ -55,27 +55,33 @@ from colors_of_meaning.interface.cli.compare_objectives import (
     main,
 )
 
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+
 MODULE = "colors_of_meaning.interface.cli.compare_objectives"
 CHALLENGER_ARM = "delta_e_correlation"
 EMBEDDING_DIM = 6
 
 
-def _config(epochs: int = 1) -> Mock:
-    config = Mock()
-    config.projector.embedding_dim = EMBEDDING_DIM
-    config.projector.hidden_dim_1 = 5
-    config.projector.hidden_dim_2 = 4
-    config.projector.dropout_rate = 0.0
-    config.training.device = "cpu"
-    config.training.seed = 42
-    config.training.epochs = epochs
-    config.training.learning_rate = 0.01
-    config.training.batch_size = 4
-    config.codebook.bins_per_dimension = 2
-    config.dataset.train_split = "train"
-    config.dataset.test_split = "test"
-    config.dataset.max_samples = 8
-    return config
+def _config(epochs: int = 1, **overrides: object) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(
+        {
+            "projector.embedding_dim": EMBEDDING_DIM,
+            "projector.hidden_dim_1": 5,
+            "projector.hidden_dim_2": 4,
+            "projector.dropout_rate": 0.0,
+            "training.device": "cpu",
+            "training.seed": 42,
+            "training.epochs": epochs,
+            "training.learning_rate": 0.01,
+            "training.batch_size": 4,
+            "codebook.bins_per_dimension": 2,
+            "codebook.num_bins": 8,
+            "dataset.train_split": "train",
+            "dataset.test_split": "test",
+            "dataset.max_samples": 8,
+            **overrides,
+        }
+    )
 
 
 def _embeddings(count: int = 6) -> np.ndarray:
@@ -111,11 +117,6 @@ def _committed_artifact(tmp_path) -> Path:
 def _stash_checkpoint(train_use_case: Mock) -> float:
     train_use_case.call_args.kwargs["color_mapper"].epoch_checkpoints().append({"weights": 1})
     return 0.0
-
-
-class TestCompareObjectivesArgs:
-    def test_should_default_distance_to_wasserstein_when_no_distance_is_given(self) -> None:
-        assert CompareObjectivesArgs().distance == "wasserstein"
 
 
 class TestArmRegistry:
@@ -423,9 +424,13 @@ class TestHeldOutSplit:
         assert dataset_repository.get_samples.call_args.kwargs["max_samples"] == 6
 
 
+def _training_draw(context: SimpleNamespace) -> object:
+    return context.dataset.return_value.get_samples.call_args_list[0]
+
+
 class TestCompareObjectivesCli:
-    def _setup(self, mocker, tmp_path, **overrides) -> SimpleNamespace:
-        mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = _config()
+    def _setup(self, mocker, tmp_path, config=None, **overrides) -> SimpleNamespace:
+        mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = _config() if config is None else config
         dataset = mocker.patch(
             f"{MODULE}.create_dataset_repository", return_value=create_autospec(DatasetRepository, instance=True)
         )
@@ -455,6 +460,38 @@ class TestCompareObjectivesCli:
         main(context.args)
 
         assert context.dataset.call_args_list == [call("newsgroups")]
+
+    def test_should_draw_the_embeddings_from_the_configured_dataset_when_the_flag_is_omitted(
+        self, mocker, tmp_path
+    ) -> None:
+        context = self._setup(mocker, tmp_path, _config(**{"dataset.name": "imdb"}))
+
+        main(context.args)
+
+        assert context.dataset.call_args_list == [call("imdb")]
+
+    def test_should_cap_the_training_draw_at_the_configured_max_samples_when_train_samples_is_omitted(
+        self, mocker, tmp_path
+    ) -> None:
+        context = self._setup(mocker, tmp_path, _config(**{"dataset.max_samples": 7}))
+
+        main(context.args)
+
+        assert _training_draw(context).kwargs["max_samples"] == 7
+
+    def test_should_draw_the_whole_training_split_when_train_samples_is_all(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path, train_samples="all")
+
+        main(context.args)
+
+        assert _training_draw(context).kwargs["max_samples"] is None
+
+    def test_should_rank_with_the_configured_distance_when_the_flag_is_omitted(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path, _config(**{"distance.metric": "cosine"}))
+
+        main(context.args)
+
+        assert "--distance cosine " in (tmp_path / "structure_objective.md").read_text()
 
     def test_should_write_the_report_to_the_output_path(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path)
@@ -612,8 +649,8 @@ class TestDownstreamFactories:
     def test_should_build_a_classification_use_case_over_the_trained_mapper(self, mocker) -> None:
         factory = _build_evaluate_factory(
             self._cache(mocker),
-            CompareObjectivesArgs(distance="jensen_shannon"),
-            _config(),
+            CompareObjectivesArgs(),
+            _config(**{"distance.metric": "jensen_shannon"}),
             Mock(),
             ColorCodebook.create_uniform_grid(bins_per_dimension=2),
         )
@@ -623,8 +660,8 @@ class TestDownstreamFactories:
     def test_should_build_a_retrieval_use_case_over_the_trained_mapper(self, mocker) -> None:
         factory = _build_retrieval_factory(
             self._cache(mocker),
-            CompareObjectivesArgs(distance="jensen_shannon"),
-            _config(),
+            CompareObjectivesArgs(),
+            _config(**{"distance.metric": "jensen_shannon"}),
             Mock(),
             ColorCodebook.create_uniform_grid(bins_per_dimension=2),
         )
@@ -637,8 +674,8 @@ class TestDownstreamFactories:
     ) -> None:
         distance_factory = mocker.patch(f"{MODULE}.create_distance_calculator")
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-        config = _config()
-        factory = build_factory(self._cache(mocker), CompareObjectivesArgs(distance="cosine"), config, Mock(), codebook)
+        config = _config(**{"distance.metric": "cosine"})
+        factory = build_factory(self._cache(mocker), CompareObjectivesArgs(), config, Mock(), codebook)
 
         factory(_request(BASELINE_ARM))
 
@@ -650,7 +687,8 @@ class TestDownstreamFactories:
     ) -> None:
         registry = mocker.patch(f"{MODULE}.create_dataset_repository")
         codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
-        factory = build_factory(self._cache(mocker), CompareObjectivesArgs(dataset="imdb"), _config(), Mock(), codebook)
+        config = _config(**{"dataset.name": "imdb"})
+        factory = build_factory(self._cache(mocker), CompareObjectivesArgs(), config, Mock(), codebook)
 
         use_case = factory(_request(BASELINE_ARM))
 

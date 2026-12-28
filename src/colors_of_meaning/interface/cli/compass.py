@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Literal
+from typing import Annotated, List, Literal
 
 from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case import (
     AnalyzeNarrativeArcUseCase,
@@ -21,6 +21,7 @@ from colors_of_meaning.shared.outline_parser import parse_outline
 from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ class CompassArgs:
     min_beat_chars: int = 200
     drift_threshold: float = 25.0
     mapper: Literal["structured", "plain"] = "structured"
-    distance: DistanceMetric = "wasserstein"
+    distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     output_path: str = "reports/story_compass.md"
     figure_path: str = "reports/figures/story_compass.png"
 
@@ -58,7 +59,7 @@ def _build_use_case(args: CompassArgs, config: SynestheticConfig) -> AnalyzeNarr
         embedding=SentenceEmbeddingAdapter(),
         structured_mapper=_build_mapper(args, config),
         codebook=codebook,
-        distance_calculator=create_distance_calculator(args.distance, codebook, config.distance),
+        distance_calculator=create_distance_calculator(config.distance.metric, codebook, config.distance),
     )
 
 
@@ -166,7 +167,11 @@ def _log_startup(args: CompassArgs, config: SynestheticConfig, correlation_id: s
 
 
 def main(args: CompassArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _chart_compass(run.args, run.config)
+
+
+def _chart_compass(args: CompassArgs, config: SynestheticConfig) -> None:
     correlation_id = current_correlation_id()
     beats = _read_outline(args.outline, args.min_beat_chars)
     if not beats:

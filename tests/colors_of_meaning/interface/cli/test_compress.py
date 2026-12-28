@@ -6,12 +6,11 @@ import numpy as np
 from colors_of_meaning.interface.cli.compress import main, CompressArgs
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.domain.service.compression_baseline import CompressedResult, CompressionBaseline
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 
-def _patched_config() -> Mock:
-    config = Mock()
-    config.training.seed = 42
-    return config
+def _patched_config() -> SynestheticConfig:
+    return SynestheticConfig()
 
 
 class TestCompressCLI:

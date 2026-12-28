@@ -19,6 +19,8 @@ from colors_of_meaning.interface.cli.encode import (
 )
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+
 MODULE = "colors_of_meaning.interface.cli.encode"
 FIRST_EMBEDDINGS = np.array([[1.0, 2.0]])
 SECOND_EMBEDDINGS = np.array([[3.0, 4.0], [5.0, 6.0]])
@@ -62,16 +64,10 @@ class TestEncodeCLI:
 
     @patch("colors_of_meaning.interface.cli.encode.PyTorchColorMapper")
     def test_should_setup_color_mapper(self, mock_mapper_class: Mock) -> None:
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 384
-        mock_config.projector.hidden_dim_1 = 128
-        mock_config.projector.hidden_dim_2 = 64
-        mock_config.training.device = "cpu"
-
         mock_mapper = Mock()
         mock_mapper_class.return_value = mock_mapper
 
-        result = _setup_color_mapper(mock_config, "model.pth")
+        result = _setup_color_mapper(SynestheticConfig(), "model.pth")
 
         mock_mapper.load_weights.assert_called_once_with("model.pth")
         assert result == mock_mapper
@@ -87,12 +83,12 @@ class TestEncodeCLI:
         mock_load_codebook: Mock,
         mock_setup_mapper: Mock,
     ) -> None:
-        mock_config = Mock()
+        config = SynestheticConfig()
         mock_setup_mapper.return_value = create_autospec(ColorMapper, instance=True)
 
-        _create_use_case(mock_config, "model.pth", "codebook")
+        _create_use_case(config, "model.pth", "codebook")
 
-        mock_setup_mapper.assert_called_once_with(mock_config, "model.pth")
+        mock_setup_mapper.assert_called_once_with(config, "model.pth")
         mock_load_codebook.assert_called_once_with("codebook")
 
     @patch(f"{MODULE}._setup_color_mapper")

@@ -2,7 +2,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
+from typing import Annotated, Callable, Dict, FrozenSet, List, Literal, Optional, Sequence, Set, Tuple
 
 from colors_of_meaning.application.use_case.chance_floor_use_case import ChanceFloorUseCase
 from colors_of_meaning.application.use_case.encode_document_use_case import (
@@ -62,6 +62,7 @@ from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +159,7 @@ class EvalSuiteArgs:
     config: str = "configs/agnews_full.yaml"
     datasets: List[str] = field(default_factory=lambda: list(DEFAULT_DATASETS))
     methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
-    distance: DistanceMetric = "wasserstein"
+    distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
     task: Literal["classification", "both"] = "classification"
     budget: int = 4000
     budgets: Optional[List[int]] = None
@@ -319,7 +320,7 @@ def _build_cell(dataset_name: str, budget: int, method: str, distance: str) -> E
 def _build_cells(args: EvalSuiteArgs) -> List[EvaluationCell]:
     budgets = _cell_budgets(args)
     return [
-        _build_cell(dataset_name, budget, method, args.distance)
+        _build_cell(dataset_name, budget, method, filled(args.distance))
         for dataset_name, budget in zip(args.datasets, budgets, strict=True)
         for method in args.methods
     ]
@@ -508,7 +509,7 @@ def _ranking_statement(distance: str, palette_size: int) -> str:
 def _color_ranking_lines(args: EvalSuiteArgs, palette_size: int) -> List[str]:
     if "color" not in args.methods:
         return []
-    return [_ranking_statement(args.distance, palette_size)]
+    return [_ranking_statement(filled(args.distance), palette_size)]
 
 
 def _code_bits(palette_size: int) -> str:
@@ -667,7 +668,11 @@ def _build_retrieval_factory_when_requested(
 
 
 def main(args: EvalSuiteArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _evaluate_suite(run.args, run.config)
+
+
+def _evaluate_suite(args: EvalSuiteArgs, config: SynestheticConfig) -> None:
     embedding_adapter = SentenceEmbeddingAdapter()
     color_mapper = create_color_mapper(args.mapper_type, config)
     color_mapper.load_weights(args.model_path)

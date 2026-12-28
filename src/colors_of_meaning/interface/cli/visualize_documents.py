@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Literal, Optional, Tuple
+from typing import Annotated, List, Literal, Optional, Tuple
 
 from colors_of_meaning.application.use_case.encode_document_to_image_use_case import (
     EncodeDocumentToImageUseCase,
@@ -40,6 +40,7 @@ from colors_of_meaning.shared.document_corpus import (
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ class VisualizeDocumentsArgs:
     mapper_type: str = "supervised"
     documents_dir: str = "./documents"
     min_paragraph_chars: int = 200
-    paragraphs_per_work: Optional[int] = None
+    paragraphs_per_work: Annotated[FromConfig[int], ConfigPath("dataset.paragraphs_per_work")] = None
     split_strategy: Literal["work", "paragraph"] = "work"
     validation_fraction: float = 0.2
     test_fraction: float = 0.2
@@ -81,18 +82,12 @@ def _build_encoder(
     return EncodeDocumentUseCase(QuantizedColorMapper(color_mapper, codebook)), codebook
 
 
-def _resolve_paragraphs_per_work(args: VisualizeDocumentsArgs, config: SynestheticConfig) -> int:
-    if args.paragraphs_per_work is not None:
-        return args.paragraphs_per_work
-    return config.dataset.paragraphs_per_work
-
-
 def _build_document_corpus(args: VisualizeDocumentsArgs, config: SynestheticConfig) -> DatasetRepository:
     return create_document_corpus(
         DocumentCorpusOptions(
             documents_dir=args.documents_dir,
             min_paragraph_chars=args.min_paragraph_chars,
-            paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
+            paragraphs_per_work=config.dataset.paragraphs_per_work,
             split_strategy=args.split_strategy,
             validation_fraction=args.validation_fraction,
             test_fraction=args.test_fraction,
@@ -210,7 +205,11 @@ def _log_startup(args: VisualizeDocumentsArgs, paragraph_count: int, book_count:
 
 
 def main(args: VisualizeDocumentsArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _visualize_documents(run.args, run.config)
+
+
+def _visualize_documents(args: VisualizeDocumentsArgs, config: SynestheticConfig) -> None:
     encode_use_case, codebook = _build_encoder(args, config)
     embedding_adapter = SentenceEmbeddingAdapter()
     adapter = _build_document_corpus(args, config)

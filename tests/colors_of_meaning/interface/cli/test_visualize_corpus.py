@@ -16,6 +16,8 @@ from colors_of_meaning.interface.cli.visualize_corpus import (
     _encode_corpora,
 )
 
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+
 MODULE = "colors_of_meaning.interface.cli.visualize_corpus"
 
 
@@ -169,7 +171,7 @@ class TestVisualizeCorpusMain:
     @patch(f"{MODULE}.VisualizeDocumentsUseCase", autospec=True)
     @patch(f"{MODULE}.MatplotlibFigureRenderer")
     @patch(f"{MODULE}._encode_corpora")
-    @patch(f"{MODULE}.SynestheticConfig")
+    @patch(f"{MODULE}.SynestheticConfig", **{"from_yaml.return_value": SynestheticConfig()})
     @patch("builtins.print")
     def test_should_render_the_corpus_signatures_into_the_output_dir_when_documents_are_encoded(
         self,
@@ -192,7 +194,7 @@ class TestVisualizeCorpusMain:
     @patch(f"{MODULE}.VisualizeDocumentsUseCase", autospec=True)
     @patch(f"{MODULE}.MatplotlibFigureRenderer")
     @patch(f"{MODULE}._encode_corpora")
-    @patch(f"{MODULE}.SynestheticConfig")
+    @patch(f"{MODULE}.SynestheticConfig", **{"from_yaml.return_value": SynestheticConfig()})
     @patch("builtins.print")
     def test_should_project_the_documents_into_the_output_dir_when_multiple_documents_are_encoded(
         self,
@@ -215,7 +217,7 @@ class TestVisualizeCorpusMain:
     @patch(f"{MODULE}.VisualizeDocumentsUseCase")
     @patch(f"{MODULE}.MatplotlibFigureRenderer")
     @patch(f"{MODULE}._encode_corpora")
-    @patch(f"{MODULE}.SynestheticConfig")
+    @patch(f"{MODULE}.SynestheticConfig", **{"from_yaml.return_value": SynestheticConfig()})
     @patch("builtins.print")
     def test_should_skip_projection_when_single_document(
         self,
@@ -236,7 +238,7 @@ class TestVisualizeCorpusMain:
     @patch(f"{MODULE}.VisualizeDocumentsUseCase")
     @patch(f"{MODULE}.MatplotlibFigureRenderer")
     @patch(f"{MODULE}._encode_corpora")
-    @patch(f"{MODULE}.SynestheticConfig")
+    @patch(f"{MODULE}.SynestheticConfig", **{"from_yaml.return_value": SynestheticConfig()})
     @patch("builtins.print")
     def test_should_raise_when_no_documents_encoded(
         self,

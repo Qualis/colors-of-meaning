@@ -15,6 +15,8 @@ from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.infrastructure.persistence.in_memory.in_memory_dataset_repository import (
     InMemoryDatasetRepository,
 )
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 from colors_of_meaning.interface.cli.eval_suite import (
     DEFAULT_METHODS,
     EvalSuiteArgs,
@@ -39,6 +41,12 @@ from colors_of_meaning.interface.cli.eval_suite import (
 
 
 SUITE_MODULE = "colors_of_meaning.interface.cli.eval_suite"
+
+
+def _resolved(args: EvalSuiteArgs, config: Optional[SynestheticConfig] = None) -> EvalSuiteArgs:
+    return resolve_flags(args, SynestheticConfig() if config is None else config).args
+
+
 AG_NEWS_FLOOR = ChanceFloor(
     accuracy=0.25, majority_class_accuracy=0.2625, mrr=0.4580, recall_at_k={1: 0.25, 5: 0.7629, 10: 0.9439}
 )
@@ -110,7 +118,10 @@ def _written_report_lines(
 ) -> List[str]:
     output_path = tmp_path / "eval_results.md"
     cells = [_header_cell(method, args.task) for method in args.methods]
-    _write_report(str(output_path), cells, args, {"ag_news": AG_NEWS_FLOOR} if floors is None else floors, palette_size)
+    resolved = _resolved(args)
+    _write_report(
+        str(output_path), cells, resolved, {"ag_news": AG_NEWS_FLOOR} if floors is None else floors, palette_size
+    )
     return output_path.read_text(encoding="utf-8").splitlines()
 
 
@@ -155,9 +166,6 @@ def _ranking_statements(lines: List[str]) -> List[str]:
 
 
 class TestEvalSuiteArgs:
-    def test_should_default_distance_to_wasserstein_when_no_distance_is_given(self) -> None:
-        assert EvalSuiteArgs().distance == "wasserstein"
-
     def test_should_run_both_colour_controls_by_default_when_no_methods_are_given(self) -> None:
         assert EvalSuiteArgs().methods == ["color", "document_color", "document_code", "tfidf", "hnsw"]
 
@@ -167,24 +175,26 @@ class TestEvalSuiteArgs:
 
 class TestEvalSuiteHelpers:
     def test_should_build_one_cell_per_dataset(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news", "imdb", "newsgroups"], methods=["color"]))
+        cells = _build_cells(_resolved(EvalSuiteArgs(datasets=["ag_news", "imdb", "newsgroups"], methods=["color"])))
 
         assert [cell.dataset for cell in cells] == ["ag_news", "imdb", "newsgroups"]
 
     def test_should_apply_uniform_budget_when_per_dataset_budgets_absent(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news", "imdb"], methods=["color"], budget=1500))
+        cells = _build_cells(_resolved(EvalSuiteArgs(datasets=["ag_news", "imdb"], methods=["color"], budget=1500)))
 
         assert [cell.budget for cell in cells] == [1500, 1500]
 
     def test_should_apply_per_dataset_budgets_when_provided(self) -> None:
         cells = _build_cells(
-            EvalSuiteArgs(datasets=["ag_news", "imdb", "newsgroups"], methods=["color"], budgets=[4000, 600, 600])
+            _resolved(
+                EvalSuiteArgs(datasets=["ag_news", "imdb", "newsgroups"], methods=["color"], budgets=[4000, 600, 600])
+            )
         )
 
         assert [cell.budget for cell in cells] == [4000, 600, 600]
 
     def test_should_build_one_cell_per_method_per_dataset(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news", "imdb"], methods=["color", "tfidf", "hnsw"]))
+        cells = _build_cells(_resolved(EvalSuiteArgs(datasets=["ag_news", "imdb"], methods=["color", "tfidf", "hnsw"])))
 
         assert [(cell.dataset, cell.method) for cell in cells] == [
             ("ag_news", "color"),
@@ -196,17 +206,19 @@ class TestEvalSuiteHelpers:
         ]
 
     def test_should_share_one_budget_across_methods_of_a_dataset(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=["color", "tfidf", "hnsw"], budget=4000))
+        cells = _build_cells(
+            _resolved(EvalSuiteArgs(datasets=["ag_news"], methods=["color", "tfidf", "hnsw"], budget=4000))
+        )
 
         assert {cell.budget for cell in cells} == {4000}
 
     def test_should_mark_color_document_color_and_hnsw_as_retrieval_capable_when_building_cells(self) -> None:
-        cells = _build_cells(EvalSuiteArgs(datasets=["ag_news"], methods=list(DEFAULT_METHODS)))
+        cells = _build_cells(_resolved(EvalSuiteArgs(datasets=["ag_news"], methods=list(DEFAULT_METHODS))))
 
         assert [cell.method for cell in cells if cell.supports_retrieval] == ["color", "document_color", "hnsw"]
 
     def test_should_produce_identical_cells_across_repeat_builds(self) -> None:
-        args = EvalSuiteArgs(datasets=["ag_news", "imdb"], methods=["color", "tfidf", "hnsw"])
+        args = _resolved(EvalSuiteArgs(datasets=["ag_news", "imdb"], methods=["color", "tfidf", "hnsw"]))
 
         assert _build_cells(args) == _build_cells(args)
 
@@ -356,7 +368,7 @@ class TestEvalSuiteHelpers:
 
     def test_should_raise_when_per_dataset_budgets_length_mismatches_datasets(self) -> None:
         with pytest.raises(ValueError, match="one budget per dataset"):
-            _build_cells(EvalSuiteArgs(datasets=["ag_news", "imdb"], budgets=[4000]))
+            _build_cells(_resolved(EvalSuiteArgs(datasets=["ag_news", "imdb"], budgets=[4000])))
 
     def test_should_evaluate_on_the_repository_the_registry_builds_for_the_cells_dataset(self) -> None:
         with ExitStack() as stack:
@@ -410,7 +422,7 @@ class TestEvalSuiteHelpers:
     def test_should_build_the_cells_distance_over_the_codebook_from_the_config_section_when_building_color_rows(
         self,
     ) -> None:
-        codebook, config = Mock(), Mock()
+        codebook, config = Mock(), SynestheticConfig()
         with ExitStack() as stack:
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.QuantizedColorMapper"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.EncodeDocumentUseCase"))
@@ -427,7 +439,7 @@ class TestEvalSuiteHelpers:
     def test_should_build_the_distance_the_cell_names_when_building_a_color_cell(
         self, build: Callable[..., object]
     ) -> None:
-        codebook, config = Mock(), Mock()
+        codebook, config = Mock(), SynestheticConfig()
         cell = EvaluationCell(dataset="ag_news", method="color", distance="cosine", budget=4000)
         with ExitStack() as stack:
             for patched_name in COLOR_ROW_COLLABORATORS:
@@ -634,7 +646,11 @@ class TestEvalSuiteReporting:
         output_path = tmp_path / "eval_results.md"
 
         _write_report(
-            str(output_path), [_evaluated_cell("ag_news"), _evaluated_cell("imdb")], EvalSuiteArgs(), {}, 4096
+            str(output_path),
+            [_evaluated_cell("ag_news"), _evaluated_cell("imdb")],
+            _resolved(EvalSuiteArgs()),
+            {},
+            4096,
         )
 
         rendered = output_path.read_text()
@@ -798,13 +814,18 @@ class TestEvalSuiteChanceRows:
         assert floors["ag_news"] == ChanceFloor.from_labels([0, 1, 0, 1], [0, 1, 0, 1], [1])
 
 
-def _run_main(tmp_path: Path, evaluated: List[EvaluatedCell], task: str = "classification") -> Mock:
+def _run_main(
+    tmp_path: Path,
+    evaluated: List[EvaluatedCell],
+    task: str = "classification",
+    config: Optional[SynestheticConfig] = None,
+) -> Mock:
     output_path = tmp_path / "eval_results.md"
     args = EvalSuiteArgs(datasets=["ag_news"], methods=["color"], task=task, output_path=str(output_path))  # type: ignore[arg-type]
     with ExitStack() as stack:
-        config = Mock()
-        config.training.seed = 42
-        stack.enter_context(patch(f"{SUITE_MODULE}.SynestheticConfig")).from_yaml.return_value = config
+        stack.enter_context(patch(f"{SUITE_MODULE}.SynestheticConfig")).from_yaml.return_value = (
+            SynestheticConfig() if config is None else config
+        )
         stack.enter_context(patch(f"{SUITE_MODULE}.SentenceEmbeddingAdapter"))
         stack.enter_context(patch(f"{SUITE_MODULE}.create_color_mapper"))
         stack.enter_context(patch(f"{SUITE_MODULE}.load_codebook")).return_value.num_bins = 4096
@@ -839,3 +860,12 @@ class TestEvalSuiteMain:
         suite_class = _run_main(tmp_path, [_evaluated_cell("ag_news")], task="both")
 
         assert suite_class.call_args.kwargs["retrieval_use_case_factory"] is not None
+
+    def test_should_rank_the_color_cells_by_the_configured_distance_when_the_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        config = SynestheticConfig().with_overrides({"distance.metric": "jensen_shannon"})
+
+        suite_class = _run_main(tmp_path, [_evaluated_cell("ag_news")], config=config)
+
+        assert [cell.distance for cell in suite_class.return_value.execute.call_args.args[0]] == ["jensen_shannon"]

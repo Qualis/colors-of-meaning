@@ -51,7 +51,8 @@ tox -e train -- --config configs/interpretability.yaml --mapper-type structured 
 - `--select-on` (`structure`) — select the checkpoint on the structure metric or on `validation`
 - `--selection-train-samples` (`300`), `--selection-validation-samples` (`150`), `--selection-k` (`5`)
 - `--source` (`dataset`), `--documents-dir` (`./documents`), `--min-paragraph-chars` (`200`),
-  `--paragraphs-per-work`, `--split-strategy` (`work`), `--validation-fraction` (`0.2`),
+  `--paragraphs-per-work` (the configured `dataset.paragraphs_per_work`), `--split-strategy` (`work`),
+  `--validation-fraction` (`0.2`),
   `--test-fraction` (`0.2`) — the authored-corpus source, shared with `eval`, `rate_distortion`,
   `authorship`, and `visualize_documents`
 
@@ -139,13 +140,15 @@ tox -e eval -- --dataset ag_news --method color --task retrieval --k-values 1 5 
 tox -e eval -- --dataset newsgroups --method hnsw --k-neighbors 10
 ```
 
-- `--dataset` (`ag_news`) — `ag_news`, `imdb`, `newsgroups`
+- `--dataset` (the configured `dataset.name`) — `ag_news`, `imdb`, `newsgroups`
 - `--method` (`color`) — `color`, `tfidf`, `hnsw`
 - `--task` (`classification`) — or `retrieval`
-- `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`
+- `--distance` (the configured `distance.metric`) — `wasserstein`, `sinkhorn`, `jensen_shannon`,
+  `cosine`
 - `--k-neighbors` (`5`), `--k-values` (`1 5 10`) — neighbours for k-NN, cut-offs for recall@k and
   NDCG@k
-- `--max-samples` (the configured `dataset.max_samples`), `--mapper-type` (`unconstrained`),
+- `--max-samples` (the configured `dataset.max_samples`; `all` for the whole split),
+  `--mapper-type` (`unconstrained`),
   `--model-path`, `--codebook-path` (`codebook_4096`)
 - the authored-corpus source flags listed under `train`
 
@@ -181,7 +184,8 @@ tox -e eval_suite -- --datasets ag_news imdb newsgroups \
   hnsw`)
 - `--budget` (`4000`) — uniform sample budget; `--budgets` sets one per dataset instead
 - `--task` (`classification`) — or `both`, which adds in-suite retrieval metrics
-- `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`
+- `--distance` (the configured `distance.metric`) — `wasserstein`, `sinkhorn`, `jensen_shannon`,
+  `cosine`
 - `--k-values` (`1 5 10`), `--k-neighbors` (`5`)
 - `--mapper-type` (`unconstrained`), `--model-path` (`artifacts/models/projector.pth`),
   `--codebook-path` (`codebook_4096`)
@@ -200,8 +204,8 @@ tox -e ablate -- --dataset ag_news --distance wasserstein jensen_shannon cosine
   `label=codebook_name` pairs
 - `--distance` (`wasserstein jensen_shannon cosine`) — any of `wasserstein`, `sinkhorn`,
   `jensen_shannon`, `cosine`; `--k-neighbors` (`5`)
-- `--model-path`, `--mapper-type` (`unconstrained`), `--output-path`
-  (`artifacts/ablations/sweep.json`)
+- `--dataset` (the configured `dataset.name`), `--model-path`, `--mapper-type` (`unconstrained`),
+  `--output-path` (`artifacts/ablations/sweep.json`)
 
 ### `rate_distortion`
 
@@ -218,9 +222,11 @@ tox -e rate_distortion -- --source documents --documents-dir ./documents --with-
 ```
 
 - `--budgets` (`2 4 8 16`) — bins per dimension, not bits
-- `--methods` (`color_vq gzip pq`), `--with-accuracy` (off), `--distance` (`wasserstein`;
-  repeatable, any of `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`), `--seeds` (the
-  configured seed), `--k-neighbors` (`5`), `--max-samples` (`1000`)
+- `--dataset` (the configured `dataset.name`) — `ag_news`, `imdb`, `newsgroups`
+- `--methods` (`color_vq gzip pq`), `--with-accuracy` (off), `--distance` (the configured
+  `distance.metric` alone; repeatable, any of `wasserstein`, `sinkhorn`, `jensen_shannon`,
+  `cosine`), `--seeds` (the configured `training.seed` alone), `--k-neighbors` (`5`),
+  `--max-samples` (the configured `dataset.max_samples`; `all` for the whole split)
 - `--output-path` (`reports/rate_distortion.md`), `--figure-path`
   (`reports/figures/rate_distortion.png`)
 - the authored-corpus source flags listed under `train`
@@ -256,10 +262,12 @@ tox -e compare_objectives -- --dataset ag_news --arms cosine_centred delta_e_cor
   unconstrained_head unconstrained_head_preclamp committed`), `--seeds` (`42`–`49`) — the
   `committed` control reads the shipped projector off disk and scores it on the same held-out slice
 - `--downstream-arms` (empty), `--downstream-top-k` (`2`), `--downstream-controls` (`committed`),
-  `--downstream-seeds` (`42 43 44`), `--budget` (`4000`), `--distance` (`wasserstein`), `--k-neighbors` (`5`),
+  `--downstream-seeds` (`42 43 44`), `--budget` (`4000`), `--distance` (the configured `distance.metric`),
+  `--dataset` (the configured `dataset.name`), `--k-neighbors` (`5`),
   `--k-values` (`1 5 10`) — the nominated arms are the baseline plus the strongest challengers, and every
   listed control is measured downstream too, so the decision can be read against the shipped artifact
-- `--train-samples` (the configured `dataset.max_samples`), `--selection-samples` (`256`),
+- `--train-samples` (the configured `dataset.max_samples`; `all` for the whole split),
+  `--selection-samples` (`256`),
   `--structure-samples` (`256`) — the selection and structure slices are disjoint halves of one
   held-out draw from the test split
 - `--adoption-threshold-sigma` (`2.0`), `--max-accuracy-drop` (`0.01`), `--model-dir`
@@ -332,15 +340,17 @@ tox -e authorship -- --config configs/documents.yaml \
 ```
 
 - `--methods` (`color document_color document_code tfidf hnsw`)
-- `--distance` (`jensen_shannon`) — `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`;
-  applies to the held-out colour row and the scaling sweep
+- `--distance` (the configured `distance.metric`, `jensen_shannon` in `configs/documents.yaml`) —
+  `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`; applies to the held-out colour row and the
+  scaling sweep
 - `--k-neighbors` (`5`), `--split-strategy` (`work`)
 - `--refresh-scaling` (off) — re-run the seeds × caps training sweep instead of reading the
   manifest. This is the expensive path; see the benchmark note in the README
 - `--scaling-seeds` (`8`), `--scaling-caps` (`60 150 300`), `--scaling-workers` (`1`),
   `--scaling-manifest` (`reports/data/authorship_scaling.json`),
   `--scaling-scratch-dir` (`artifacts/scaling_sweep`)
-- `--paragraphs-per-work` (`60`), `--output-path` (`reports/documents_authorship.md`)
+- `--paragraphs-per-work` (the configured `dataset.paragraphs_per_work`), `--output-path`
+  (`reports/documents_authorship.md`)
 
 ---
 
@@ -359,7 +369,8 @@ tox -e visualize -- --visualization-type confusion_matrix --dataset ag_news --me
 
 - `--visualization-type` (`codebook`) — `codebook`, `histograms`, `projection`,
   `confusion_matrix`
-- `--dataset` (`ag_news`), `--method` (`color`), `--k-neighbors` (`5`), `--max-samples` (`500`)
+- `--dataset` (the configured `dataset.name`), `--method` (`color`), `--k-neighbors` (`5`),
+  `--max-samples` (`500`)
 - `--model-path`, `--codebook-name`, `--output-dir` (`reports/figures`)
 
 ### `visualize_corpus`
@@ -487,8 +498,8 @@ tox -e compass -- --outline outlines/sample_story.md --config configs/structured
 ```
 
 - `--outline` (`outlines/sample_story.md`), `--min-beat-chars` (`200`)
-- `--mapper` (`structured`) — or `plain`; `--distance` (`wasserstein`) — `wasserstein`,
-  `sinkhorn`, `jensen_shannon`, `cosine`
+- `--mapper` (`structured`) — or `plain`; `--distance` (the configured `distance.metric`) —
+  `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`
 - `--drift-threshold` (`25.0`) — metric- and corpus-dependent; the `25.0` default is uncalibrated
 - `--output-path` (`reports/story_compass.md`), `--figure-path`
   (`reports/figures/story_compass.png`)
@@ -513,8 +524,8 @@ tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.ya
 
 - `--sample` (`samples/rag_grounding.yaml`) — question, retrieved passages, and candidate answers
 - `--threshold` (`25.0`) — metric- and corpus-dependent; the `25.0` default is uncalibrated
-- `--mapper` (`plain`), `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`,
-  `jensen_shannon`, `cosine`
+- `--mapper` (`plain`), `--distance` (the configured `distance.metric`) — `wasserstein`,
+  `sinkhorn`, `jensen_shannon`, `cosine`
 - `--output-path` (`reports/grounding_audit.md`)
 
 A large divergence means the answer is topically unsupported by the retrieved passages. A small
@@ -545,8 +556,8 @@ tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends
 - `--num-beats` (`8`), `--words-per-beat` (`400`), `--tone` (empty)
 - `--retry-budget` (`2`), `--drift-threshold` (`25.0`) — uncalibrated, as under `compass`
 - `--model` (`claude-opus-4-8`), `--effort` (`high`) — or `low`, `medium`, `xhigh`, `max`
-- `--mapper` (`structured`), `--distance` (`wasserstein`) — `wasserstein`, `sinkhorn`,
-  `jensen_shannon`, `cosine`
+- `--mapper` (`structured`), `--distance` (the configured `distance.metric`) — `wasserstein`,
+  `sinkhorn`, `jensen_shannon`, `cosine`
 - `--output-dir` (`reports/book`), `--figure-path` (`reports/figures/story_book.png`)
 
 Chapters are written to `reports/book/NN_<title>.md` and the compass audit to

@@ -2,7 +2,7 @@ import logging
 import numpy as np
 import numpy.typing as npt
 from dataclasses import dataclass
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 from colors_of_meaning.shared.determinism import seed_everything
@@ -47,6 +47,7 @@ from colors_of_meaning.infrastructure.dataset.dataset_registry import (
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ class TrainArgs:
     source: Literal["dataset", "documents"] = "dataset"
     documents_dir: str = "./documents"
     min_paragraph_chars: int = 200
-    paragraphs_per_work: Optional[int] = None
+    paragraphs_per_work: Annotated[FromConfig[int], ConfigPath("dataset.paragraphs_per_work")] = None
     split_strategy: Literal["work", "paragraph"] = "work"
     validation_fraction: float = 0.2
     test_fraction: float = 0.2
@@ -137,18 +138,12 @@ def _uses_label_sentiment(args: TrainArgs, config: SynestheticConfig) -> bool:
     return args.mapper_type == "structured" and config.structured_mapper.sentiment_source == "labels"
 
 
-def _resolve_paragraphs_per_work(args: TrainArgs, config: SynestheticConfig) -> int:
-    if args.paragraphs_per_work is not None:
-        return args.paragraphs_per_work
-    return config.dataset.paragraphs_per_work
-
-
 def _build_document_corpus(args: TrainArgs, config: SynestheticConfig) -> DatasetRepository:
     return create_document_corpus(
         DocumentCorpusOptions(
             documents_dir=args.documents_dir,
             min_paragraph_chars=args.min_paragraph_chars,
-            paragraphs_per_work=_resolve_paragraphs_per_work(args, config),
+            paragraphs_per_work=config.dataset.paragraphs_per_work,
             split_strategy=args.split_strategy,
             validation_fraction=args.validation_fraction,
             test_fraction=args.test_fraction,
@@ -220,7 +215,11 @@ def _reject_selection_on_a_learned_codebook(args: TrainArgs) -> None:
 
 def main(args: TrainArgs) -> None:
     _reject_selection_on_a_learned_codebook(args)
-    config = SynestheticConfig.from_yaml(args.config)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _train(run.args, run.config)
+
+
+def _train(args: TrainArgs, config: SynestheticConfig) -> None:
     _apply_determinism(args, config)
 
     texts, labels, sentiment_scores = _load_training_data(args, config)

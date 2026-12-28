@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import List, Literal
+from typing import Annotated, List, Literal
 
 from colors_of_meaning.shared.synesthetic_config import DatasetName, SynestheticConfig
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
@@ -42,13 +42,14 @@ from colors_of_meaning.domain.repository.dataset_repository import DatasetReposi
 from colors_of_meaning.domain.service.color_mapper import QuantizedColorMapper
 from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
 
 
 @dataclass
 class VisualizeArgs:
     visualization_type: Literal["codebook", "histograms", "projection", "confusion_matrix"] = "codebook"
     config: str = "configs/base.yaml"
-    dataset: Literal["ag_news", "imdb", "newsgroups"] = "ag_news"
+    dataset: Annotated[FromConfig[DatasetName], ConfigPath("dataset.name")] = None
     method: Literal["color", "tfidf", "hnsw"] = "color"
     model_path: str = "artifacts/models/projector.pth"
     codebook_name: str = "codebook_4096"
@@ -91,7 +92,7 @@ def _encode_samples(
     return documents
 
 
-def _run_codebook_visualization(args: VisualizeArgs) -> None:
+def _run_codebook_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
     renderer = MatplotlibFigureRenderer()
     codebook_repo = FileColorCodebookRepository()
     use_case = VisualizeCodebookUseCase(codebook_repo, renderer)
@@ -101,9 +102,8 @@ def _run_codebook_visualization(args: VisualizeArgs) -> None:
     print("Done.")
 
 
-def _run_histograms_visualization(args: VisualizeArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
-    dataset_repo = _setup_dataset(args.dataset)
+def _run_histograms_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
+    dataset_repo = _setup_dataset(config.dataset.name)
     samples = dataset_repo.get_samples(split="test", max_samples=args.max_samples)
     label_names = dataset_repo.get_label_names()
 
@@ -119,9 +119,8 @@ def _run_histograms_visualization(args: VisualizeArgs) -> None:
     print("Done.")
 
 
-def _run_projection_visualization(args: VisualizeArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
-    dataset_repo = _setup_dataset(args.dataset)
+def _run_projection_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
+    dataset_repo = _setup_dataset(config.dataset.name)
     samples = dataset_repo.get_samples(split="test", max_samples=args.max_samples)
     label_names = dataset_repo.get_label_names()
 
@@ -137,9 +136,8 @@ def _run_projection_visualization(args: VisualizeArgs) -> None:
     print("Done.")
 
 
-def _run_confusion_matrix_visualization(args: VisualizeArgs) -> None:
-    config = SynestheticConfig.from_yaml(args.config)
-    dataset_repo = _setup_dataset(args.dataset)
+def _run_confusion_matrix_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
+    dataset_repo = _setup_dataset(config.dataset.name)
     label_names = dataset_repo.get_label_names()
 
     train_samples = dataset_repo.get_samples(split="train", max_samples=args.max_samples)
@@ -193,7 +191,8 @@ def main(args: VisualizeArgs) -> None:
     handler = visualization_handlers.get(args.visualization_type)
     if handler is None:
         raise ValueError(f"Unknown visualization type: {args.visualization_type}")
-    handler(args)
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    handler(run.args, run.config)
 
 
 if __name__ == "__main__":

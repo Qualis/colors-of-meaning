@@ -1,6 +1,7 @@
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import ANY, Mock, create_autospec, patch
 import numpy as np
 import pytest
@@ -17,7 +18,6 @@ from colors_of_meaning.interface.cli.train import (
     _load_training_data,
     _load_documents_data,
     _build_document_corpus,
-    _resolve_paragraphs_per_work,
     _maybe_build_validation_selector,
     _build_validation_selector,
     _print_selection_score,
@@ -39,23 +39,45 @@ from colors_of_meaning.infrastructure.ml.supervised_pytorch_color_mapper import 
 )
 from colors_of_meaning.domain.repository.color_codebook_repository import ColorCodebookRepository
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 TRAIN = "colors_of_meaning.interface.cli.train"
 EMBEDDED_TEXTS = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
 
 
-def _training_config() -> Mock:
-    config = Mock()
-    config.training.batch_size = 16
-    config.training.epochs = 10
-    config.training.learning_rate = 0.001
-    config.training.seed = 42
-    config.codebook.bins_per_dimension = 4
-    config.codebook.num_bins = 64
-    return config
+def _configured(**overrides: object) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(overrides)
 
 
-def _run_training_main(args: TrainArgs) -> SimpleNamespace:
+def _training_config() -> SynestheticConfig:
+    return _configured(
+        **{
+            "training.batch_size": 16,
+            "training.epochs": 10,
+            "training.learning_rate": 0.001,
+            "training.seed": 42,
+            "codebook.bins_per_dimension": 4,
+            "codebook.num_bins": 64,
+        }
+    )
+
+
+def _mapper_config(**overrides: object) -> SynestheticConfig:
+    return _configured(
+        **{
+            "projector.embedding_dim": 10,
+            "projector.hidden_dim_1": 8,
+            "projector.hidden_dim_2": 4,
+            "projector.dropout_rate": 0.1,
+            "training.device": "cpu",
+            "training.seed": 42,
+            **overrides,
+        }
+    )
+
+
+def _run_training_main(args: TrainArgs, config: Optional[SynestheticConfig] = None) -> SimpleNamespace:
     with ExitStack() as stack:
         patched = SimpleNamespace(
             config_class=stack.enter_context(patch(f"{TRAIN}.SynestheticConfig")),
@@ -64,9 +86,11 @@ def _run_training_main(args: TrainArgs) -> SimpleNamespace:
             create_mapper=stack.enter_context(patch(f"{TRAIN}._create_color_mapper")),
             repository_class=stack.enter_context(patch(f"{TRAIN}.FileColorCodebookRepository")),
             use_case_class=stack.enter_context(patch(f"{TRAIN}.TrainColorMappingUseCase", autospec=True)),
+            corpus_builder=stack.enter_context(patch(f"{TRAIN}.create_document_corpus")),
         )
         stack.enter_context(patch("builtins.print"))
-        patched.config_class.from_yaml.return_value = _training_config()
+        patched.config_class.from_yaml.return_value = _training_config() if config is None else config
+        patched.corpus_builder.return_value.get_samples.return_value = [Mock(text="text1", label=0)]
         patched.repository_class.return_value = create_autospec(ColorCodebookRepository, instance=True)
         patched.adapter_class.return_value.encode_batch.return_value = EMBEDDED_TEXTS
         patched.create_mapper.return_value = create_autospec(ColorMapper, instance=True)
@@ -94,7 +118,9 @@ class TestDocumentsSource:
             test_fraction=0.1,
         )
 
-        _build_document_corpus(args, Mock())
+        run = resolve_flags(args, SynestheticConfig())
+
+        _build_document_corpus(run.args, run.config)
 
         mock_builder.assert_called_once_with(
             DocumentCorpusOptions(
@@ -107,18 +133,21 @@ class TestDocumentsSource:
             )
         )
 
-    @patch(f"{TRAIN}.create_document_corpus")
-    def test_should_take_the_configured_paragraphs_per_work_when_the_flag_is_omitted(self, mock_builder: Mock) -> None:
-        config = Mock()
-        config.dataset.paragraphs_per_work = 300
+    def test_should_take_the_configured_paragraphs_per_work_when_the_flag_is_omitted(self) -> None:
+        patched = _run_training_main(TrainArgs(source="documents"), _configured(**{"dataset.paragraphs_per_work": 300}))
 
-        _build_document_corpus(TrainArgs(source="documents"), config)
+        assert patched.corpus_builder.call_args.args[0].paragraphs_per_work == 300
 
-        assert mock_builder.call_args.args[0].paragraphs_per_work == 300
+    def test_should_take_the_given_paragraphs_per_work_over_the_configured_one(self) -> None:
+        patched = _run_training_main(
+            TrainArgs(source="documents", paragraphs_per_work=90), _configured(**{"dataset.paragraphs_per_work": 300})
+        )
+
+        assert patched.corpus_builder.call_args.args[0].paragraphs_per_work == 90
 
     @patch(f"{TRAIN}.create_document_corpus")
     def test_should_return_the_corpus_the_builder_made(self, mock_builder: Mock) -> None:
-        assert _build_document_corpus(TrainArgs(source="documents"), Mock()) is mock_builder.return_value
+        assert _build_document_corpus(TrainArgs(source="documents"), SynestheticConfig()) is mock_builder.return_value
 
     @patch("builtins.print")
     @patch(f"{TRAIN}.create_document_corpus")
@@ -126,7 +155,7 @@ class TestDocumentsSource:
         mock_adapter.return_value.get_samples.return_value = [Mock(text="a", label=0), Mock(text="b", label=1)]
 
         _texts, labels, _sentiment = _load_documents_data(
-            TrainArgs(source="documents", mapper_type="supervised"), Mock()
+            TrainArgs(source="documents", mapper_type="supervised"), SynestheticConfig()
         )
 
         assert list(labels) == [0, 1]
@@ -137,7 +166,7 @@ class TestDocumentsSource:
         mock_adapter.return_value.get_samples.return_value = [Mock(text="a", label=0)]
 
         _texts, labels, _sentiment = _load_documents_data(
-            TrainArgs(source="documents", mapper_type="unconstrained"), Mock()
+            TrainArgs(source="documents", mapper_type="unconstrained"), SynestheticConfig()
         )
 
         assert labels is None
@@ -146,27 +175,15 @@ class TestDocumentsSource:
     def test_should_route_to_documents_loader_when_source_is_documents(self, mock_load_documents: Mock) -> None:
         mock_load_documents.return_value = (["t"], None, None)
 
-        result = _load_training_data(TrainArgs(source="documents"), Mock())
+        result = _load_training_data(TrainArgs(source="documents"), SynestheticConfig())
 
         assert result == (["t"], None, None)
-
-    def test_should_override_paragraphs_per_work_when_argument_is_provided(self) -> None:
-        config = Mock()
-        config.dataset.paragraphs_per_work = 60
-
-        assert _resolve_paragraphs_per_work(TrainArgs(paragraphs_per_work=300), config) == 300
-
-    def test_should_fall_back_to_config_paragraphs_per_work_when_not_overridden(self) -> None:
-        config = Mock()
-        config.dataset.paragraphs_per_work = 300
-
-        assert _resolve_paragraphs_per_work(TrainArgs(), config) == 300
 
 
 class TestValidationSelection:
     def test_should_return_no_selector_when_selecting_on_structure(self) -> None:
         result = _maybe_build_validation_selector(
-            TrainArgs(select_on="structure"), Mock(), Mock(), np.zeros((2, 2)), np.array([0, 1])
+            TrainArgs(select_on="structure"), SynestheticConfig(), Mock(), np.zeros((2, 2)), np.array([0, 1])
         )
 
         assert result is None
@@ -174,19 +191,31 @@ class TestValidationSelection:
     def test_should_raise_when_validation_selection_lacks_documents_source(self) -> None:
         with pytest.raises(ValueError, match="requires --source documents"):
             _maybe_build_validation_selector(
-                TrainArgs(select_on="validation", source="dataset"), Mock(), Mock(), np.zeros((2, 2)), np.array([0, 1])
+                TrainArgs(select_on="validation", source="dataset"),
+                SynestheticConfig(),
+                Mock(),
+                np.zeros((2, 2)),
+                np.array([0, 1]),
             )
 
     def test_should_raise_when_validation_selection_lacks_labels(self) -> None:
         with pytest.raises(ValueError, match="requires --mapper-type supervised"):
             _maybe_build_validation_selector(
-                TrainArgs(select_on="validation", source="documents"), Mock(), Mock(), np.zeros((2, 2)), None
+                TrainArgs(select_on="validation", source="documents"),
+                SynestheticConfig(),
+                Mock(),
+                np.zeros((2, 2)),
+                None,
             )
 
     @patch("colors_of_meaning.interface.cli.train._build_validation_selector")
     def test_should_build_selector_for_valid_validation_selection(self, mock_build: Mock) -> None:
         result = _maybe_build_validation_selector(
-            TrainArgs(select_on="validation", source="documents"), Mock(), Mock(), np.zeros((2, 2)), np.array([0, 1])
+            TrainArgs(select_on="validation", source="documents"),
+            SynestheticConfig(),
+            Mock(),
+            np.zeros((2, 2)),
+            np.array([0, 1]),
         )
 
         assert result is mock_build.return_value
@@ -211,9 +240,7 @@ class TestValidationSelection:
         mock_selector: Mock,
     ) -> None:
         mock_corpus.return_value.get_samples.return_value = [Mock(text="a", label=0), Mock(text="b", label=1)]
-        config = Mock()
-        config.training.batch_size = 8
-        config.codebook.bins_per_dimension = 2
+        config = _configured(**{"training.batch_size": 8, "codebook.bins_per_dimension": 2, "codebook.num_bins": 8})
 
         result = _build_validation_selector(
             TrainArgs(source="documents"), config, Mock(), np.zeros((4, 2)), np.array([0, 0, 1, 1])
@@ -222,10 +249,14 @@ class TestValidationSelection:
         assert result is mock_selector.return_value
 
     def test_should_score_checkpoints_with_the_configured_distance_over_the_configured_uniform_grid(self) -> None:
-        config = Mock()
-        config.training.batch_size = 8
-        config.codebook.bins_per_dimension = 2
-        config.distance.metric = "cosine"
+        config = _configured(
+            **{
+                "training.batch_size": 8,
+                "codebook.bins_per_dimension": 2,
+                "codebook.num_bins": 8,
+                "distance.metric": "cosine",
+            }
+        )
         with ExitStack() as stack:
             stack.enter_context(patch("builtins.print"))
             stack.enter_context(patch(f"{TRAIN}.SentenceEmbeddingAdapter"))
@@ -263,83 +294,25 @@ class TestValidationSelection:
 
 
 class TestCreateColorMapper:
-    @patch("colors_of_meaning.interface.cli.train.SynestheticConfig")
-    def test_should_create_unconstrained_mapper(self, mock_config_class: Mock) -> None:
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 10
-        mock_config.projector.hidden_dim_1 = 8
-        mock_config.projector.hidden_dim_2 = 4
-        mock_config.projector.dropout_rate = 0.1
-        mock_config.training.device = "cpu"
-        mock_config.training.seed = 42
-
-        args = TrainArgs(mapper_type="unconstrained")
-
-        mapper = _create_color_mapper(args, mock_config)
+    def test_should_create_unconstrained_mapper(self) -> None:
+        mapper = _create_color_mapper(TrainArgs(mapper_type="unconstrained"), _mapper_config())
 
         assert isinstance(mapper, PyTorchColorMapper)
 
-    @patch("colors_of_meaning.interface.cli.train.SynestheticConfig")
-    def test_should_create_structured_mapper(self, mock_config_class: Mock) -> None:
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 10
-        mock_config.projector.hidden_dim_1 = 8
-        mock_config.projector.hidden_dim_2 = 4
-        mock_config.projector.dropout_rate = 0.1
-        mock_config.training.device = "cpu"
-        mock_config.training.seed = 42
-        mock_config.structured_mapper.alpha = 1.0
-        mock_config.structured_mapper.beta = 1.0
-        mock_config.structured_mapper.gamma = 1.0
-        mock_config.structured_mapper.num_clusters = 16
-        mock_config.structured_mapper.max_chroma = 128.0
-        mock_config.structured_mapper.sentiment_source = "none"
-        mock_config.structured_mapper.concreteness_resource = "concreteness_placeholder.tsv"
-
-        args = TrainArgs(mapper_type="structured")
-
-        mapper = _create_color_mapper(args, mock_config)
+    def test_should_create_structured_mapper(self) -> None:
+        mapper = _create_color_mapper(TrainArgs(mapper_type="structured"), _mapper_config())
 
         assert isinstance(mapper, StructuredPyTorchColorMapper)
 
-    @patch("colors_of_meaning.interface.cli.train.SynestheticConfig")
-    def test_should_inject_concreteness_lexicon_into_structured_mapper_when_creating_mapper(
-        self, mock_config_class: Mock
-    ) -> None:
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 10
-        mock_config.projector.hidden_dim_1 = 8
-        mock_config.projector.hidden_dim_2 = 4
-        mock_config.projector.dropout_rate = 0.1
-        mock_config.training.device = "cpu"
-        mock_config.training.seed = 42
-        mock_config.structured_mapper.alpha = 1.0
-        mock_config.structured_mapper.beta = 1.0
-        mock_config.structured_mapper.gamma = 1.0
-        mock_config.structured_mapper.num_clusters = 16
-        mock_config.structured_mapper.max_chroma = 128.0
-        mock_config.structured_mapper.sentiment_source = "none"
-        mock_config.structured_mapper.concreteness_resource = "concreteness_placeholder.tsv"
-
-        mapper = _create_color_mapper(TrainArgs(mapper_type="structured"), mock_config)
+    def test_should_inject_concreteness_lexicon_into_structured_mapper_when_creating_mapper(self) -> None:
+        mapper = _create_color_mapper(TrainArgs(mapper_type="structured"), _mapper_config())
 
         assert mapper._concreteness_lexicon is not None
 
-    @patch("colors_of_meaning.interface.cli.train.SynestheticConfig")
-    def test_should_create_supervised_mapper(self, mock_config_class: Mock) -> None:
-        mock_config = Mock()
-        mock_config.projector.embedding_dim = 10
-        mock_config.projector.hidden_dim_1 = 8
-        mock_config.projector.hidden_dim_2 = 4
-        mock_config.projector.dropout_rate = 0.1
-        mock_config.training.device = "cpu"
-        mock_config.training.seed = 42
-        mock_config.supervised_mapper.classification_weight = 0.1
-        mock_config.supervised_mapper.num_classes = 4
+    def test_should_create_supervised_mapper(self) -> None:
+        config = _mapper_config(**{"supervised_mapper.classification_weight": 0.1, "supervised_mapper.num_classes": 4})
 
-        args = TrainArgs(mapper_type="supervised")
-
-        mapper = _create_color_mapper(args, mock_config)
+        mapper = _create_color_mapper(TrainArgs(mapper_type="supervised"), config)
 
         assert isinstance(mapper, SupervisedPyTorchColorMapper)
 
@@ -348,10 +321,8 @@ class TestLoadSupervisedData:
     @patch(f"{TRAIN}.create_dataset_repository")
     def test_should_load_the_configured_dataset_through_the_registry(self, mock_registry: Mock) -> None:
         mock_registry.return_value.get_samples.return_value = [Mock(text="hello", label=0)]
-        config = Mock()
-        config.dataset.name = "newsgroups"
 
-        _load_supervised_data(config)
+        _load_supervised_data(_configured(**{"dataset.name": "newsgroups"}))
 
         mock_registry.assert_called_once_with("newsgroups")
 
@@ -363,12 +334,7 @@ class TestLoadSupervisedData:
         mock_adapter.get_samples.return_value = [mock_sample_1, mock_sample_2]
         mock_create_adapter.return_value = mock_adapter
 
-        mock_config = Mock()
-        mock_config.dataset.name = "ag_news"
-        mock_config.dataset.train_split = "train"
-        mock_config.dataset.max_samples = None
-
-        texts, labels = _load_supervised_data(mock_config)
+        texts, labels = _load_supervised_data(SynestheticConfig())
 
         assert texts == ["hello world", "foo bar"]
         assert list(labels) == [0, 1]
@@ -379,13 +345,7 @@ class TestLoadSupervisedData:
         mock_adapter.get_samples.return_value = [Mock(text="hello", label=0)]
         mock_create_adapter.return_value = mock_adapter
 
-        mock_config = Mock()
-        mock_config.dataset.name = "ag_news"
-        mock_config.dataset.train_split = "train"
-        mock_config.dataset.max_samples = 5
-        mock_config.training.seed = 7
-
-        _load_supervised_data(mock_config)
+        _load_supervised_data(_configured(**{"dataset.max_samples": 5, "training.seed": 7}))
 
         assert mock_adapter.get_samples.call_args[1]["seed"] == 7
 
@@ -480,14 +440,7 @@ class TestExecuteTraining:
         mock_use_case.execute.return_value = -0.5
         mock_use_case_class.return_value = mock_use_case
 
-        mock_config = Mock()
-        mock_config.training.epochs = 10
-        mock_config.training.learning_rate = 0.001
-        mock_config.training.seed = 42
-        mock_config.codebook.bins_per_dimension = 4
-        mock_config.codebook.num_bins = 64
-
-        _execute_training(TrainArgs(), mock_config, Mock(), np.array([[1.0, 2.0], [3.0, 4.0]]))
+        _execute_training(TrainArgs(), _training_config(), Mock(), np.array([[1.0, 2.0], [3.0, 4.0]]))
 
         assert isinstance(mock_use_case_class.call_args.kwargs["codebook_factory"], LearnedColorCodebookFactory)
 
@@ -504,14 +457,7 @@ class TestExecuteTraining:
         mock_use_case.execute.return_value = -0.5
         mock_use_case_class.return_value = mock_use_case
 
-        mock_config = Mock()
-        mock_config.training.epochs = 10
-        mock_config.training.learning_rate = 0.001
-        mock_config.training.seed = 42
-        mock_config.codebook.bins_per_dimension = 4
-        mock_config.codebook.num_bins = 64
-
-        _execute_training(TrainArgs(codebook_mode="learned"), mock_config, Mock(), np.array([[1.0, 2.0]]))
+        _execute_training(TrainArgs(codebook_mode="learned"), _training_config(), Mock(), np.array([[1.0, 2.0]]))
 
         assert mock_use_case.execute.call_args.kwargs["codebook_mode"] == "learned"
 
@@ -561,11 +507,8 @@ class TestTrainCLI:
         mock_config_class: Mock,
         tmp_path: Path,
     ) -> None:
-        mock_config = Mock()
-        mock_config.training.batch_size = 32
-        mock_config.training.seed = 42
-        mock_config.dataset.name = "ag_news"
-        mock_config_class.from_yaml.return_value = mock_config
+        config = _configured(**{"training.batch_size": 32})
+        mock_config_class.from_yaml.return_value = config
 
         mock_load_supervised.return_value = (["text1", "text2"], np.array([0, 1]))
 
@@ -586,26 +529,20 @@ class TestTrainCLI:
 
         main(args)
 
-        mock_load_supervised.assert_called_once_with(mock_config)
+        mock_load_supervised.assert_called_once_with(config)
         assert mock_mapper._training_labels is not None
 
 
 class TestApplyDeterminism:
     def test_should_enable_deterministic_algorithms_when_flag_is_set(self) -> None:
-        mock_config = Mock()
-        mock_config.training.seed = 42
-
         with patch("torch.use_deterministic_algorithms") as mock_use_deterministic:
-            _apply_determinism(TrainArgs(deterministic=True), mock_config)
+            _apply_determinism(TrainArgs(deterministic=True), SynestheticConfig())
 
         mock_use_deterministic.assert_called_once_with(True)
 
     def test_should_not_enable_deterministic_algorithms_by_default(self) -> None:
-        mock_config = Mock()
-        mock_config.training.seed = 42
-
         with patch("torch.use_deterministic_algorithms") as mock_use_deterministic:
-            _apply_determinism(TrainArgs(), mock_config)
+            _apply_determinism(TrainArgs(), SynestheticConfig())
 
         mock_use_deterministic.assert_not_called()
 
@@ -652,14 +589,12 @@ class TestConfigureStructuredMapper:
 
 class TestUsesLabelSentiment:
     def test_should_use_label_sentiment_when_structured_source_is_labels(self) -> None:
-        config = Mock()
-        config.structured_mapper.sentiment_source = "labels"
+        config = _configured(**{"structured_mapper.sentiment_source": "labels"})
 
         assert _uses_label_sentiment(TrainArgs(mapper_type="structured"), config) is True
 
     def test_should_not_use_label_sentiment_when_source_is_none(self) -> None:
-        config = Mock()
-        config.structured_mapper.sentiment_source = "none"
+        config = _configured(**{"structured_mapper.sentiment_source": "none"})
 
         assert _uses_label_sentiment(TrainArgs(mapper_type="structured"), config) is False
 
@@ -671,8 +606,7 @@ class TestLoadTrainingData:
         self, mock_print: Mock, mock_load: Mock
     ) -> None:
         mock_load.return_value = (["t1", "t2"], np.array([0, 1]))
-        config = Mock()
-        config.structured_mapper.sentiment_source = "labels"
+        config = _configured(**{"structured_mapper.sentiment_source": "labels"})
 
         _, labels, sentiment = _load_training_data(TrainArgs(mapper_type="structured"), config)
 
@@ -684,8 +618,7 @@ class TestLoadTrainingData:
         self, mock_print: Mock, mock_load: Mock
     ) -> None:
         mock_load.return_value = (["t1", "t2"], np.array([3, 1]))
-        config = Mock()
-        config.structured_mapper.sentiment_source = "none"
+        config = _configured(**{"structured_mapper.sentiment_source": "none"})
 
         texts, _, _ = _load_training_data(TrainArgs(mapper_type="structured"), config)
 
@@ -697,8 +630,7 @@ class TestLoadTrainingData:
         self, mock_print: Mock, mock_load: Mock
     ) -> None:
         mock_load.return_value = (["t1", "t2"], np.array([3, 1]))
-        config = Mock()
-        config.structured_mapper.sentiment_source = "none"
+        config = _configured(**{"structured_mapper.sentiment_source": "none"})
 
         _, labels, sentiment = _load_training_data(TrainArgs(mapper_type="structured"), config)
 
@@ -710,8 +642,7 @@ class TestLoadTrainingData:
         self, mock_print: Mock, mock_load: Mock, tmp_path: Path
     ) -> None:
         mock_load.return_value = (["t1"], np.array([0]))
-        config = Mock()
-        config.structured_mapper.sentiment_source = "none"
+        config = _configured(**{"structured_mapper.sentiment_source": "none"})
         args = TrainArgs(mapper_type="structured", dataset_path=str(tmp_path / "absent.txt"))
 
         _load_training_data(args, config)
@@ -724,6 +655,6 @@ class TestLoadTrainingData:
         dataset_path.write_text("a\nb\n")
         args = TrainArgs(mapper_type="unconstrained", dataset_path=str(dataset_path))
 
-        texts, _, _ = _load_training_data(args, Mock())
+        texts, _, _ = _load_training_data(args, SynestheticConfig())
 
         assert texts == ["a", "b"]

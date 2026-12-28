@@ -36,12 +36,13 @@ from colors_of_meaning.interface.cli.rate_distortion import (
     _inversion_summary,
     _pq_subquantizers,
     _reject_empty_sweep_axes,
-    _resolved_seeds,
     _run_methods,
     _source_flags,
     _sweep_grid,
     main,
 )
+from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.rate_distortion"
 
@@ -56,17 +57,18 @@ def _frontier() -> RateDistortionFrontier:
     )
 
 
-def _distance_config() -> Mock:
-    config = Mock()
-    config.distance.sinkhorn_reg = 1.0
-    config.distance.smoothing_epsilon = 1e-8
-    return config
+SEED = 42
+
+
+def _distance_config() -> SynestheticConfig:
+    return SynestheticConfig().with_overrides({"distance.sinkhorn_reg": 1.0})
+
+
+def _resolved_args(**fields: object) -> RateDistortionArgs:
+    return resolve_flags(RateDistortionArgs(**fields), SynestheticConfig()).args
 
 
 class TestRateDistortionArgs:
-    def test_should_default_max_samples_to_one_thousand_when_no_cap_is_given(self) -> None:
-        assert RateDistortionArgs().max_samples == 1000
-
     def test_should_accept_every_name_of_the_distance_vocabulary_when_parsing_the_distance_flag(self) -> None:
         args = tyro.cli(RateDistortionArgs, args=["--distance", "wasserstein", "sinkhorn", "jensen_shannon", "cosine"])
 
@@ -86,37 +88,37 @@ class TestPqSubquantizers:
 
 class TestBuildBaselineFactory:
     def test_should_build_color_vq_baseline(self) -> None:
-        factory = _build_baseline_factory(Mock(), _distance_config(), primary_budget=2)
+        factory = _build_baseline_factory(Mock(), SEED, primary_budget=2)
 
         assert isinstance(factory("color_vq", 2), ColorVqCompressionBaseline)
 
     def test_should_build_pq_baseline_for_pq_method(self) -> None:
-        factory = _build_baseline_factory(Mock(), _distance_config(), primary_budget=2)
+        factory = _build_baseline_factory(Mock(), SEED, primary_budget=2)
 
         assert isinstance(factory("pq", 16), PQCompressionBaseline)
 
     def test_should_match_pq_subquantizers_to_color_bits(self) -> None:
-        factory = _build_baseline_factory(Mock(), _distance_config(), primary_budget=2)
+        factory = _build_baseline_factory(Mock(), SEED, primary_budget=2)
 
         assert factory("pq", 16).num_subspaces == 4
 
     def test_should_set_pq_centroids_for_three_bit_subquantizers(self) -> None:
-        factory = _build_baseline_factory(Mock(), _distance_config(), primary_budget=2)
+        factory = _build_baseline_factory(Mock(), SEED, primary_budget=2)
 
         assert factory("pq", 16).num_centroids == 8
 
     def test_should_build_gzip_baseline_only_at_primary_budget(self) -> None:
-        factory = _build_baseline_factory(Mock(), _distance_config(), primary_budget=2)
+        factory = _build_baseline_factory(Mock(), SEED, primary_budget=2)
 
         assert isinstance(factory("gzip", 2), GzipCompressionBaseline)
 
     def test_should_skip_gzip_at_non_primary_budget(self) -> None:
-        factory = _build_baseline_factory(Mock(), _distance_config(), primary_budget=2)
+        factory = _build_baseline_factory(Mock(), SEED, primary_budget=2)
 
         assert factory("gzip", 4) is None
 
     def test_should_raise_for_unknown_method(self) -> None:
-        factory = _build_baseline_factory(Mock(), _distance_config(), primary_budget=2)
+        factory = _build_baseline_factory(Mock(), SEED, primary_budget=2)
 
         with pytest.raises(ValueError, match="Unknown method"):
             factory("unknown", 2)
@@ -149,14 +151,20 @@ class TestBuildEvaluateFactory:
 
 
 class TestBuildDatasetRepository:
-    def test_should_build_the_document_corpus_for_documents_source(self, mocker) -> None:
+    def test_should_build_the_document_corpus_for_documents_source(
+        self, mocker, experiment_config: SynestheticConfig
+    ) -> None:
         builder = mocker.patch(f"{MODULE}.create_document_corpus")
 
-        result = _build_dataset_repository(RateDistortionArgs(source="documents", documents_dir="docs"))
+        result = _build_dataset_repository(
+            RateDistortionArgs(source="documents", documents_dir="docs"), experiment_config
+        )
 
         assert result is builder.return_value
 
-    def test_should_pass_every_corpus_flag_to_the_document_corpus_builder(self, mocker) -> None:
+    def test_should_pass_every_corpus_flag_to_the_document_corpus_builder(
+        self, mocker, experiment_config: SynestheticConfig
+    ) -> None:
         builder = mocker.patch(f"{MODULE}.create_document_corpus")
         args = RateDistortionArgs(
             source="documents",
@@ -168,7 +176,9 @@ class TestBuildDatasetRepository:
             test_fraction=0.1,
         )
 
-        _build_dataset_repository(args)
+        run = resolve_flags(args, experiment_config)
+
+        _build_dataset_repository(run.args, run.config)
 
         builder.assert_called_once_with(
             DocumentCorpusOptions(
@@ -181,10 +191,14 @@ class TestBuildDatasetRepository:
             )
         )
 
-    def test_should_build_the_named_dataset_through_the_registry_for_dataset_source(self, mocker) -> None:
+    def test_should_build_the_configured_dataset_through_the_registry_for_dataset_source(
+        self, mocker, experiment_config: SynestheticConfig
+    ) -> None:
         registry = mocker.patch(f"{MODULE}.create_dataset_repository")
 
-        result = _build_dataset_repository(RateDistortionArgs(source="dataset", dataset="newsgroups"))
+        result = _build_dataset_repository(
+            RateDistortionArgs(source="dataset"), experiment_config.with_overrides({"dataset.name": "newsgroups"})
+        )
 
         assert (result, registry.call_args.args) == (registry.return_value, ("newsgroups",))
 
@@ -201,8 +215,10 @@ class TestSourceFlags:
 
 
 class TestRateDistortionCli:
-    def _setup(self, mocker, tmp_path, frontier, **overrides) -> SimpleNamespace:
-        mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = Mock()
+    def _setup(self, mocker, tmp_path, frontier, config=None, **overrides) -> SimpleNamespace:
+        mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = (
+            SynestheticConfig() if config is None else config
+        )
         dataset = mocker.patch(
             f"{MODULE}.create_dataset_repository", return_value=create_autospec(DatasetRepository, instance=True)
         )
@@ -225,7 +241,7 @@ class TestRateDistortionCli:
             figure_path=str(tmp_path / "rate_distortion.png"),
             **overrides,
         )
-        return SimpleNamespace(use_case=use_case, renderer=renderer, documents=documents, args=args)
+        return SimpleNamespace(use_case=use_case, renderer=renderer, dataset=dataset, documents=documents, args=args)
 
     def test_should_pass_budgets_to_the_sweep(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, _frontier())
@@ -317,18 +333,90 @@ def _accuracy_frontier(accuracies: dict) -> RateDistortionFrontier:
     )
 
 
-def _seeded_config(seed: int = 42) -> Mock:
-    config = Mock()
-    config.training.seed = seed
-    return config
+def _configured(**overrides: object) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(overrides)
 
 
-class TestResolvedSeeds:
-    def test_should_fall_back_to_the_configured_seed_when_none_are_requested(self) -> None:
-        assert _resolved_seeds(RateDistortionArgs(), _seeded_config(7)) == [7]
+def _swept_seeds(context: SimpleNamespace) -> list:
+    return [call.kwargs["seed"] for call in context.use_case.return_value.execute.call_args_list]
 
-    def test_should_honour_the_requested_seeds(self) -> None:
-        assert _resolved_seeds(RateDistortionArgs(seeds=[1, 2]), _seeded_config()) == [1, 2]
+
+class TestConfigBackedFlags:
+    def test_should_sweep_the_configured_seed_alone_when_no_seeds_are_given(self, mocker, tmp_path) -> None:
+        context = TestRateDistortionCli()._setup(mocker, tmp_path, _frontier(), _configured(**{"training.seed": 7}))
+
+        main(context.args)
+
+        assert _swept_seeds(context) == [7]
+
+    def test_should_sweep_the_given_seeds_when_seeds_are_given(self, mocker, tmp_path) -> None:
+        context = TestRateDistortionCli()._setup(
+            mocker, tmp_path, _frontier(), _configured(**{"training.seed": 7}), seeds=[1, 2], with_accuracy=True
+        )
+
+        main(context.args)
+
+        assert _swept_seeds(context) == [1, 2]
+
+    def test_should_sweep_the_configured_distance_alone_when_no_distance_is_given(self, mocker, tmp_path) -> None:
+        factory = mocker.patch(f"{MODULE}._build_evaluate_factory")
+        context = TestRateDistortionCli()._setup(
+            mocker, tmp_path, _frontier(), _configured(**{"distance.metric": "cosine"})
+        )
+
+        main(context.args)
+
+        assert [call.args[-1] for call in factory.call_args_list] == ["cosine"]
+
+    def test_should_draw_the_configured_cap_when_max_samples_is_omitted(self, mocker, tmp_path) -> None:
+        context = TestRateDistortionCli()._setup(
+            mocker, tmp_path, _frontier(), _configured(**{"dataset.max_samples": 400})
+        )
+
+        main(context.args)
+
+        assert context.dataset.return_value.get_samples.call_args.kwargs["max_samples"] == 400
+
+    def test_should_draw_the_whole_split_when_max_samples_is_all(self, mocker, tmp_path) -> None:
+        context = TestRateDistortionCli()._setup(
+            mocker, tmp_path, _frontier(), _configured(**{"dataset.max_samples": 400}), max_samples="all"
+        )
+
+        main(context.args)
+
+        assert context.dataset.return_value.get_samples.call_args.kwargs["max_samples"] is None
+
+    def test_should_record_the_whole_split_cap_as_all_in_the_reproduce_command(self, mocker, tmp_path) -> None:
+        context = TestRateDistortionCli()._setup(mocker, tmp_path, _frontier(), max_samples="all")
+
+        main(context.args)
+
+        assert "--max-samples all " in (tmp_path / "rate_distortion.md").read_text()
+
+    def test_should_draw_from_the_configured_dataset_when_the_dataset_flag_is_omitted(self, mocker, tmp_path) -> None:
+        context = TestRateDistortionCli()._setup(mocker, tmp_path, _frontier(), _configured(**{"dataset.name": "imdb"}))
+
+        main(context.args)
+
+        context.dataset.assert_called_once_with("imdb")
+
+    def test_should_cap_each_work_at_the_configured_paragraphs_when_the_flag_is_omitted(self, mocker, tmp_path) -> None:
+        context = TestRateDistortionCli()._setup(
+            mocker, tmp_path, _frontier(), _configured(**{"dataset.paragraphs_per_work": 300}), source="documents"
+        )
+
+        main(context.args)
+
+        assert context.documents.call_args.args[0].paragraphs_per_work == 300
+
+    def test_should_record_the_configured_seed_in_the_reproduce_command_when_no_seeds_are_given(
+        self, mocker, tmp_path
+    ) -> None:
+        context = TestRateDistortionCli()._setup(mocker, tmp_path, _frontier(), _configured(**{"training.seed": 7}))
+
+        main(context.args)
+
+        assert " --seeds 7 " in (tmp_path / "rate_distortion.md").read_text()
 
     def test_should_reject_a_sweep_axis_before_any_encoding(self, mocker, tmp_path) -> None:
         context = TestRateDistortionCli()._setup(mocker, tmp_path, _frontier(), methods=[])
@@ -341,7 +429,7 @@ class TestSweepGrid:
     def test_should_cross_every_distance_with_every_seed(self) -> None:
         args = RateDistortionArgs(distance=["jensen_shannon", "wasserstein"], seeds=[1, 2], with_accuracy=True)
 
-        assert _sweep_grid(args, _seeded_config()) == [
+        assert _sweep_grid(args) == [
             ("jensen_shannon", 1),
             ("jensen_shannon", 2),
             ("wasserstein", 1),
@@ -351,7 +439,7 @@ class TestSweepGrid:
     def test_should_sweep_a_single_cell_when_no_accuracy_is_requested(self) -> None:
         args = RateDistortionArgs(distance=["jensen_shannon", "wasserstein"], seeds=[1, 2], with_accuracy=False)
 
-        assert _sweep_grid(args, _seeded_config()) == [("jensen_shannon", 1)]
+        assert _sweep_grid(args) == [("jensen_shannon", 1)]
 
     def test_should_sweep_every_method_only_on_the_primary_run(self) -> None:
         args = RateDistortionArgs(methods=["color_vq", "gzip"])
@@ -473,34 +561,38 @@ class TestComparableDiagnosis:
 class TestSweepAxisValidation:
     def test_should_reject_an_empty_distance_list(self) -> None:
         with pytest.raises(ValueError, match="distance must name at least one value"):
-            _reject_empty_sweep_axes(RateDistortionArgs(distance=[]))
+            _reject_empty_sweep_axes(_resolved_args(distance=[]))
 
     def test_should_reject_an_empty_seed_list(self) -> None:
         with pytest.raises(ValueError, match="seeds must name at least one value"):
-            _reject_empty_sweep_axes(RateDistortionArgs(seeds=[]))
+            _reject_empty_sweep_axes(_resolved_args(seeds=[]))
 
     def test_should_reject_an_empty_budget_list(self) -> None:
         with pytest.raises(ValueError, match="budgets must name at least one value"):
-            _reject_empty_sweep_axes(RateDistortionArgs(budgets=[]))
+            _reject_empty_sweep_axes(_resolved_args(budgets=[]))
 
     def test_should_reject_a_repeated_distance(self) -> None:
         with pytest.raises(ValueError, match="distance must not repeat a value"):
-            _reject_empty_sweep_axes(RateDistortionArgs(distance=["wasserstein", "wasserstein"]))
+            _reject_empty_sweep_axes(_resolved_args(distance=["wasserstein", "wasserstein"]))
 
     def test_should_reject_a_repeated_seed(self) -> None:
         with pytest.raises(ValueError, match="seeds must not repeat a value"):
-            _reject_empty_sweep_axes(RateDistortionArgs(seeds=[42, 42]))
+            _reject_empty_sweep_axes(_resolved_args(seeds=[42, 42]))
 
     def test_should_reject_an_unknown_method(self) -> None:
         with pytest.raises(ValueError, match="Unknown method: bogus"):
-            _reject_empty_sweep_axes(RateDistortionArgs(methods=["bogus"]))
+            _reject_empty_sweep_axes(_resolved_args(methods=["bogus"]))
 
     def test_should_reject_a_budget_below_two_bins_per_dimension(self) -> None:
         with pytest.raises(ValueError, match="budgets must be at least 2"):
-            _reject_empty_sweep_axes(RateDistortionArgs(budgets=[0]))
+            _reject_empty_sweep_axes(_resolved_args(budgets=[0]))
+
+    def test_should_refuse_sweep_axes_that_were_not_resolved(self) -> None:
+        with pytest.raises(ValueError, match="read before resolve_flags filled it"):
+            _reject_empty_sweep_axes(RateDistortionArgs())
 
     def test_should_accept_the_default_sweep_axes(self) -> None:
-        assert _reject_empty_sweep_axes(RateDistortionArgs()) is None
+        assert _reject_empty_sweep_axes(_resolved_args()) is None
 
 
 class TestSweepFanOut:

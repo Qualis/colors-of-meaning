@@ -3,7 +3,7 @@ import math
 import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Annotated, Dict, List, Literal, Optional, Sequence, Tuple
 
 import numpy.typing as npt
 
@@ -52,9 +52,16 @@ from colors_of_meaning.infrastructure.ml.pq_compression_baseline import (
 from colors_of_meaning.infrastructure.visualization.matplotlib_figure_renderer import (
     MatplotlibFigureRenderer,
 )
-from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
+from colors_of_meaning.shared.synesthetic_config import DatasetName, DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
+from colors_of_meaning.interface.cli.flag_resolution import (
+    ConfigPath,
+    FromConfig,
+    SampleCap,
+    filled,
+    resolve_flags,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +70,6 @@ GZIP = "gzip"
 PQ = "pq"
 DEFAULT_BUDGETS = [2, 4, 8, 16]
 DEFAULT_METHODS = [COLOR_VQ, GZIP, PQ]
-DEFAULT_DISTANCES: List[DistanceMetric] = ["wasserstein"]
 NO_INVERSION_SUMMARY = (
     "No distance inverts: accuracy is highest at the widest budget, so the earlier inversion was a metric artifact."
 )
@@ -96,11 +102,11 @@ class RateAccuracyPoint:
 @dataclass
 class RateDistortionArgs:
     config: str = "configs/base.yaml"
-    dataset: Literal["ag_news", "imdb", "newsgroups"] = "ag_news"
+    dataset: Annotated[FromConfig[DatasetName], ConfigPath("dataset.name")] = None
     source: Literal["dataset", "documents"] = "dataset"
     documents_dir: str = "./documents"
     min_paragraph_chars: int = 200
-    paragraphs_per_work: int = 60
+    paragraphs_per_work: Annotated[FromConfig[int], ConfigPath("dataset.paragraphs_per_work")] = None
     split_strategy: Literal["work", "paragraph"] = "work"
     validation_fraction: float = 0.2
     test_fraction: float = 0.2
@@ -108,28 +114,28 @@ class RateDistortionArgs:
     methods: List[str] = field(default_factory=lambda: list(DEFAULT_METHODS))
     model_path: str = "artifacts/models/projector.pth"
     mapper_type: str = "unconstrained"
-    distance: List[DistanceMetric] = field(default_factory=lambda: list(DEFAULT_DISTANCES))
-    seeds: Optional[List[int]] = None
+    distance: Annotated[FromConfig[List[DistanceMetric]], ConfigPath("distance.metric", fill_only=True)] = None
+    seeds: Annotated[FromConfig[List[int]], ConfigPath("training.seed", fill_only=True)] = None
     k_neighbors: int = 5
     with_accuracy: bool = False
-    max_samples: Optional[int] = 1000
+    max_samples: Annotated[SampleCap, ConfigPath("dataset.max_samples")] = None
     output_path: str = "reports/rate_distortion.md"
     figure_path: str = "reports/figures/rate_distortion.png"
 
 
-def _build_dataset_repository(args: RateDistortionArgs) -> DatasetRepository:
+def _build_dataset_repository(args: RateDistortionArgs, config: SynestheticConfig) -> DatasetRepository:
     if args.source == "documents":
         return create_document_corpus(
             DocumentCorpusOptions(
                 documents_dir=args.documents_dir,
                 min_paragraph_chars=args.min_paragraph_chars,
-                paragraphs_per_work=args.paragraphs_per_work,
+                paragraphs_per_work=config.dataset.paragraphs_per_work,
                 split_strategy=args.split_strategy,
                 validation_fraction=args.validation_fraction,
                 test_fraction=args.test_fraction,
             )
         )
-    return create_dataset_repository(args.dataset)
+    return create_dataset_repository(config.dataset.name)
 
 
 def _pq_subquantizers(budget: int) -> int:
@@ -179,11 +185,10 @@ def _build_evaluate_factory(
 def _encode_evaluation_embeddings(
     dataset_repository: DatasetRepository,
     embedding_adapter: SentenceEmbeddingAdapter,
-    args: RateDistortionArgs,
     config: SynestheticConfig,
 ) -> npt.NDArray:
     samples = dataset_repository.get_samples(
-        split=config.dataset.test_split, max_samples=args.max_samples, seed=config.training.seed
+        split=config.dataset.test_split, max_samples=config.dataset.max_samples, seed=config.training.seed
     )
     texts = [sample.text for sample in samples]
     return embedding_adapter.encode_batch(texts, batch_size=config.training.batch_size)
@@ -198,10 +203,6 @@ class SweepInputs:
     color_mapper: ColorMapper
     embeddings: npt.NDArray
     correlation_id: str
-
-
-def _resolved_seeds(args: RateDistortionArgs, config: SynestheticConfig) -> List[int]:
-    return list(args.seeds) if args.seeds else [config.training.seed]
 
 
 def _reject_repeats(name: str, values: Sequence[object]) -> None:
@@ -224,10 +225,10 @@ def _reject_unusable_budgets(budgets: Sequence[int]) -> None:
 
 def _reject_empty_axes(args: RateDistortionArgs) -> None:
     axes = (
-        ("distance", args.distance),
+        ("distance", filled(args.distance)),
         ("budgets", args.budgets),
         ("methods", args.methods),
-        ("seeds", args.seeds if args.seeds is not None else DEFAULT_DISTANCES),
+        ("seeds", filled(args.seeds)),
     )
     for name, values in axes:
         if not values:
@@ -236,17 +237,18 @@ def _reject_empty_axes(args: RateDistortionArgs) -> None:
 
 def _reject_empty_sweep_axes(args: RateDistortionArgs) -> None:
     _reject_empty_axes(args)
-    _reject_repeats("distance", args.distance)
-    _reject_repeats("seeds", args.seeds or [])
+    _reject_repeats("distance", filled(args.distance))
+    _reject_repeats("seeds", filled(args.seeds))
     _reject_unknown_methods(args.methods)
     _reject_unusable_budgets(args.budgets)
 
 
-def _sweep_grid(args: RateDistortionArgs, config: SynestheticConfig) -> List[Tuple[DistanceMetric, int]]:
-    seeds = _resolved_seeds(args, config)
+def _sweep_grid(args: RateDistortionArgs) -> List[Tuple[DistanceMetric, int]]:
+    distances = filled(args.distance)
+    seeds = filled(args.seeds)
     if not args.with_accuracy:
-        return [(args.distance[0], seeds[0])]
-    return [(distance, seed) for distance in args.distance for seed in seeds]
+        return [(distances[0], seeds[0])]
+    return [(distance, seed) for distance in distances for seed in seeds]
 
 
 def _run_sweep(
@@ -263,14 +265,14 @@ def _run_sweep(
         budgets=args.budgets,
         methods=list(methods),
         with_accuracy=args.with_accuracy,
-        max_samples=args.max_samples,
+        max_samples=inputs.config.dataset.max_samples,
         seed=seed,
         correlation_id=inputs.correlation_id,
     )
 
 
 def _run_all_sweeps(inputs: SweepInputs) -> List[SweepRun]:
-    grid = _sweep_grid(inputs.args, inputs.config)
+    grid = _sweep_grid(inputs.args)
     return [
         SweepRun(distance, seed, _run_sweep(inputs, distance, seed, _run_methods(inputs.args, index)))
         for index, (distance, seed) in enumerate(grid)
@@ -310,7 +312,7 @@ def _rate_accuracy_point(distance: str, bits: float, values: List[float]) -> Rat
 
 
 def _diagnosis(args: RateDistortionArgs, runs: Sequence[SweepRun]) -> List[RateAccuracyPoint]:
-    return [point for distance in args.distance for point in _rate_accuracy_points(runs, distance)]
+    return [point for distance in filled(args.distance) for point in _rate_accuracy_points(runs, distance)]
 
 
 def _diagnosis_rows(diagnosis: Sequence[RateAccuracyPoint]) -> List[str]:
@@ -367,7 +369,7 @@ def _measured_by_distance(
     args: RateDistortionArgs, diagnosis: Sequence[RateAccuracyPoint]
 ) -> Dict[str, List[RateAccuracyPoint]]:
     measured: Dict[str, List[RateAccuracyPoint]] = {}
-    for distance in args.distance:
+    for distance in filled(args.distance):
         points = _rate_accuracy_points_for(diagnosis, distance)
         if points:
             measured[distance] = points
@@ -476,7 +478,7 @@ def _source_flags(args: RateDistortionArgs) -> str:
 
 
 def _seed_flag(args: RateDistortionArgs) -> str:
-    return "" if not args.seeds else f" --seeds {' '.join(str(seed) for seed in args.seeds)}"
+    return f" --seeds {' '.join(str(seed) for seed in filled(args.seeds))}"
 
 
 def _reproduce_command(args: RateDistortionArgs) -> str:
@@ -485,7 +487,7 @@ def _reproduce_command(args: RateDistortionArgs) -> str:
     accuracy_flag = " --with-accuracy" if args.with_accuracy else ""
     return (
         f"tox -e rate_distortion -- {_source_flags(args)} --budgets {budgets} "
-        f"--methods {methods}{accuracy_flag} --distance {' '.join(args.distance)}{_seed_flag(args)} "
+        f"--methods {methods}{accuracy_flag} --distance {' '.join(filled(args.distance))}{_seed_flag(args)} "
         f"--max-samples {args.max_samples} --config {args.config} "
         f"--output-path {args.output_path} --figure-path {args.figure_path}"
     )
@@ -562,18 +564,18 @@ def _log_startup(args: RateDistortionArgs, config: SynestheticConfig, correlatio
         extra={
             "correlation_id": correlation_id,
             "source": args.source,
-            "dataset": args.dataset,
+            "dataset": config.dataset.name,
             "budgets": args.budgets,
             "methods": args.methods,
             "with_accuracy": args.with_accuracy,
             "distances": args.distance,
-            "seeds": _resolved_seeds(args, config),
+            "seeds": args.seeds,
         },
     )
 
 
 def _build_sweep_inputs(args: RateDistortionArgs, config: SynestheticConfig, correlation_id: str) -> SweepInputs:
-    dataset_repository = _build_dataset_repository(args)
+    dataset_repository = _build_dataset_repository(args, config)
     embedding_adapter = SentenceEmbeddingAdapter()
     color_mapper = create_color_mapper(args.mapper_type, config)
     color_mapper.load_weights(args.model_path)
@@ -584,7 +586,7 @@ def _build_sweep_inputs(args: RateDistortionArgs, config: SynestheticConfig, cor
         dataset_repository=dataset_repository,
         embedding_adapter=embedding_adapter,
         color_mapper=color_mapper,
-        embeddings=_encode_evaluation_embeddings(dataset_repository, embedding_adapter, args, config),
+        embeddings=_encode_evaluation_embeddings(dataset_repository, embedding_adapter, config),
         correlation_id=correlation_id,
     )
 
@@ -596,15 +598,15 @@ def _comparable_diagnosis(args: RateDistortionArgs, runs: Sequence[SweepRun]) ->
 
 
 def main(args: RateDistortionArgs) -> None:
-    _reject_empty_sweep_axes(args)
-    config = SynestheticConfig.from_yaml(args.config)
-    inputs = _build_sweep_inputs(args, config, current_correlation_id())
+    run = resolve_flags(args, SynestheticConfig.from_yaml(args.config))
+    _reject_empty_sweep_axes(run.args)
+    inputs = _build_sweep_inputs(run.args, run.config, current_correlation_id())
     runs = _run_all_sweeps(inputs)
     frontier = runs[0].frontier
-    diagnosis = _comparable_diagnosis(args, runs)
+    diagnosis = _comparable_diagnosis(run.args, runs)
     _print_table(frontier)
-    _write_report(args, frontier, diagnosis)
-    _render_figure(frontier, args.figure_path)
+    _write_report(run.args, frontier, diagnosis)
+    _render_figure(frontier, run.args.figure_path)
 
 
 if __name__ == "__main__":
