@@ -34,7 +34,6 @@ from colors_of_meaning.interface.cli.eval_suite import (
     _result_row,
     _result_rows,
     _results_note,
-    _setup_dataset,
     _write_report,
 )
 
@@ -328,7 +327,7 @@ class TestEvalSuiteHelpers:
 
     def test_should_build_retrieval_use_case_for_a_capable_cell(self) -> None:
         with ExitStack() as stack:
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._setup_dataset"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_dataset_repository"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._build_retriever"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SklearnMetricsCalculator"))
             use_case_class = stack.enter_context(
@@ -359,11 +358,41 @@ class TestEvalSuiteHelpers:
         with pytest.raises(ValueError, match="one budget per dataset"):
             _build_cells(EvalSuiteArgs(datasets=["ag_news", "imdb"], budgets=[4000]))
 
-    def test_should_return_dataset_adapter_instance_when_setting_up_dataset(self) -> None:
-        with patch("colors_of_meaning.interface.cli.eval_suite.IMDBDatasetAdapter") as adapter_class:
-            adapter = _setup_dataset("imdb")
+    def test_should_evaluate_on_the_repository_the_registry_builds_for_the_cells_dataset(self) -> None:
+        with ExitStack() as stack:
+            registry = stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository"))
+            stack.enter_context(patch(f"{SUITE_MODULE}._build_classifier"))
+            stack.enter_context(patch(f"{SUITE_MODULE}.SklearnMetricsCalculator"))
+            use_case_class = stack.enter_context(patch(f"{SUITE_MODULE}.EvaluateUseCase"))
+            factory = _build_evaluate_use_case_factory(EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock())
 
-        assert adapter is adapter_class.return_value
+            factory(EvaluationCell(dataset="imdb", method="tfidf", distance="wasserstein", budget=4000))
+
+        assert (registry.call_args_list, use_case_class.call_args.args[2]) == (
+            [call("imdb")],
+            registry.return_value,
+        )
+
+    def test_should_retrieve_from_the_repository_the_registry_builds_for_the_cells_dataset(self) -> None:
+        with ExitStack() as stack:
+            registry = stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository"))
+            stack.enter_context(patch(f"{SUITE_MODULE}._build_retriever"))
+            stack.enter_context(patch(f"{SUITE_MODULE}.SklearnMetricsCalculator"))
+            use_case_class = stack.enter_context(patch(f"{SUITE_MODULE}.RetrievalEvaluateUseCase"))
+            factory = _build_retrieval_use_case_factory(EvalSuiteArgs(), Mock(), Mock(), Mock(), Mock())
+
+            factory(EvaluationCell(dataset="newsgroups", method="hnsw", distance="cosine", budget=4000))
+
+        assert (registry.call_args_list, use_case_class.call_args.args[2]) == (
+            [call("newsgroups")],
+            registry.return_value,
+        )
+
+    def test_should_name_the_supported_datasets_when_a_floor_is_asked_for_an_unknown_dataset(self) -> None:
+        with pytest.raises(ValueError) as raised:
+            _chance_floors(EvalSuiteArgs(datasets=["documents"], k_values=[1]), seed=42)
+
+        assert str(raised.value) == "Unknown dataset: documents. Supported: ag_news, imdb, newsgroups"
 
     def test_should_build_color_histogram_classifier(self) -> None:
         with ExitStack() as stack:
@@ -411,7 +440,7 @@ class TestEvalSuiteHelpers:
 
     def test_should_build_evaluate_use_case_for_a_cell(self) -> None:
         with ExitStack() as stack:
-            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._setup_dataset"))
+            stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.create_dataset_repository"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite._build_color_classifier"))
             stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.SklearnMetricsCalculator"))
             use_case_class = stack.enter_context(patch("colors_of_meaning.interface.cli.eval_suite.EvaluateUseCase"))
@@ -730,7 +759,7 @@ class TestEvalSuiteChanceRows:
     def test_should_compute_one_floor_per_dataset_when_budgets_differ_by_dataset(self) -> None:
         args = EvalSuiteArgs(datasets=["ag_news", "imdb"], budgets=[4000, 600], k_values=[1, 5])
         with ExitStack() as stack:
-            stack.enter_context(patch(f"{SUITE_MODULE}._setup_dataset"))
+            stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository"))
             use_case_class = stack.enter_context(patch(f"{SUITE_MODULE}.ChanceFloorUseCase"))
 
             _chance_floors(args, seed=42)
@@ -741,14 +770,14 @@ class TestEvalSuiteChanceRows:
         ]
 
     def test_should_build_each_floor_from_its_own_dataset_adapter_when_several_datasets_run(self) -> None:
-        with patch(f"{SUITE_MODULE}._setup_dataset", return_value=_in_memory_dataset()) as setup_dataset:
+        with patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()) as setup_dataset:
             _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
 
         assert setup_dataset.call_args_list == [call("ag_news"), call("imdb")]
 
     def test_should_compute_each_floor_from_its_own_labels_when_datasets_differ(self) -> None:
         datasets = {"ag_news": _in_memory_dataset(classes=2), "imdb": _in_memory_dataset(classes=3)}
-        with patch(f"{SUITE_MODULE}._setup_dataset", side_effect=datasets.__getitem__):
+        with patch(f"{SUITE_MODULE}.create_dataset_repository", side_effect=datasets.__getitem__):
             floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
 
         assert floors == {
@@ -757,13 +786,13 @@ class TestEvalSuiteChanceRows:
         }
 
     def test_should_key_each_floor_by_its_dataset_when_several_datasets_run(self) -> None:
-        with patch(f"{SUITE_MODULE}._setup_dataset", return_value=_in_memory_dataset()):
+        with patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()):
             floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news", "imdb"], k_values=[1]), seed=42)
 
         assert list(floors) == ["ag_news", "imdb"]
 
     def test_should_compute_the_floor_from_the_dataset_labels_when_one_dataset_runs(self) -> None:
-        with patch(f"{SUITE_MODULE}._setup_dataset", return_value=_in_memory_dataset()):
+        with patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()):
             floors = _chance_floors(EvalSuiteArgs(datasets=["ag_news"], k_values=[1]), seed=42)
 
         assert floors["ag_news"] == ChanceFloor.from_labels([0, 1, 0, 1], [0, 1, 0, 1], [1])
@@ -780,7 +809,7 @@ def _run_main(tmp_path: Path, evaluated: List[EvaluatedCell], task: str = "class
         stack.enter_context(patch(f"{SUITE_MODULE}.create_color_mapper"))
         stack.enter_context(patch(f"{SUITE_MODULE}.load_codebook")).return_value.num_bins = 4096
         stack.enter_context(patch(f"{SUITE_MODULE}._build_evaluate_use_case_factory"))
-        stack.enter_context(patch(f"{SUITE_MODULE}._setup_dataset", return_value=_in_memory_dataset()))
+        stack.enter_context(patch(f"{SUITE_MODULE}.create_dataset_repository", return_value=_in_memory_dataset()))
         suite_class = stack.enter_context(patch(f"{SUITE_MODULE}.EvaluationSuiteUseCase"))
         suite_class.return_value.execute.return_value = evaluated
         stack.enter_context(patch("builtins.print"))

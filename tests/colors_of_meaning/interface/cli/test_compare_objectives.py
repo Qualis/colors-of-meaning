@@ -1,6 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import ANY, Mock, create_autospec
+from unittest.mock import ANY, Mock, call, create_autospec
 
 import numpy as np
 import pytest
@@ -13,9 +13,6 @@ from colors_of_meaning.domain.model.objective_comparison import (
 )
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.figure_renderer import FigureRenderer
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
-    AGNewsDatasetAdapter,
-)
 from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
 from colors_of_meaning.infrastructure.ml.structure_objectives import (
     cosine_centred,
@@ -54,7 +51,6 @@ from colors_of_meaning.interface.cli.compare_objectives import (
     _margin_rows,
     _reject_unrunnable_request,
     _reproduce_command,
-    _setup_dataset,
     _training_arm,
     main,
 )
@@ -148,9 +144,6 @@ class TestArmRegistry:
         mapper = _build_mapper(BASELINE_ARM, 42, _config())
 
         assert mapper.network.constrain_to_lab is True
-
-    def test_should_resolve_the_dataset_adapter_by_name(self) -> None:
-        assert isinstance(_setup_dataset("ag_news"), AGNewsDatasetAdapter)
 
 
 class TestTrainedMapperCache:
@@ -434,7 +427,7 @@ class TestCompareObjectivesCli:
     def _setup(self, mocker, tmp_path, **overrides) -> SimpleNamespace:
         mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = _config()
         dataset = mocker.patch(
-            f"{MODULE}.AGNewsDatasetAdapter", return_value=create_autospec(DatasetRepository, instance=True)
+            f"{MODULE}.create_dataset_repository", return_value=create_autospec(DatasetRepository, instance=True)
         )
         dataset.return_value.get_samples.return_value = [Mock(text="a")] * 6
         embedding = mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
@@ -454,7 +447,14 @@ class TestCompareObjectivesCli:
             structure_samples=4,
             **overrides,
         )
-        return SimpleNamespace(use_case=use_case, renderer=renderer, embedding=embedding, args=args)
+        return SimpleNamespace(use_case=use_case, renderer=renderer, embedding=embedding, dataset=dataset, args=args)
+
+    def test_should_draw_the_embeddings_from_the_named_dataset_through_the_registry(self, mocker, tmp_path) -> None:
+        context = self._setup(mocker, tmp_path, dataset="newsgroups")
+
+        main(context.args)
+
+        assert context.dataset.call_args_list == [call("newsgroups")]
 
     def test_should_write_the_report_to_the_output_path(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path)
@@ -643,6 +643,18 @@ class TestDownstreamFactories:
         factory(_request(BASELINE_ARM))
 
         distance_factory.assert_called_once_with("cosine", codebook, config.distance)
+
+    @pytest.mark.parametrize("build_factory", [_build_evaluate_factory, _build_retrieval_factory])
+    def test_should_draw_from_the_repository_the_registry_builds_for_the_named_dataset_when_building_a_use_case(
+        self, mocker, build_factory
+    ) -> None:
+        registry = mocker.patch(f"{MODULE}.create_dataset_repository")
+        codebook = ColorCodebook.create_uniform_grid(bins_per_dimension=2)
+        factory = build_factory(self._cache(mocker), CompareObjectivesArgs(dataset="imdb"), _config(), Mock(), codebook)
+
+        use_case = factory(_request(BASELINE_ARM))
+
+        assert (registry.call_args.args, use_case.dataset_repository) == (("imdb",), registry.return_value)
 
 
 class TestCommittedControl:

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from typing import List, Optional, Tuple
 from unittest.mock import Mock
@@ -12,6 +13,7 @@ from colors_of_meaning.domain.model.authorship_report import (
     AuthorshipScalingPoint,
 )
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
+from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
 from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFClassifier
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import JensenShannonDistanceCalculator
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import WassersteinDistanceCalculator
@@ -22,10 +24,10 @@ from colors_of_meaning.interface.cli.authorship import (
     _build_classifier,
     _build_color_classifier,
     _build_color_mapper,
-    _build_document_corpus,
     _build_evaluate_factory,
     _build_scaling_sweep,
     _corpus_summary,
+    _document_corpus_options,
     _format_bits,
     _held_out_rows,
     _provenance_line,
@@ -171,13 +173,27 @@ class TestCorpusSummary:
         assert corpus.test_works_per_author == [("austen", 1)]
 
 
-class TestBuildDocumentCorpus:
-    def test_should_pass_the_cap_to_the_document_corpus_adapter(self, mocker) -> None:
-        adapter = mocker.patch(f"{MODULE}.DocumentCorpusDatasetAdapter")
+CORPUS_FLAGS = AuthorshipArgs(
+    documents_dir="docs",
+    min_paragraph_chars=150,
+    paragraphs_per_work=90,
+    split_strategy="paragraph",
+    validation_fraction=0.3,
+    test_fraction=0.1,
+)
+CORPUS_FLAG_OPTIONS = DocumentCorpusOptions(
+    documents_dir="docs",
+    min_paragraph_chars=150,
+    paragraphs_per_work=90,
+    split_strategy="paragraph",
+    validation_fraction=0.3,
+    test_fraction=0.1,
+)
 
-        _build_document_corpus(AuthorshipArgs(), cap=60)
 
-        assert adapter.call_args.kwargs["paragraphs_per_work"] == 60
+class TestDocumentCorpusOptions:
+    def test_should_carry_every_corpus_flag_into_the_document_corpus_options(self) -> None:
+        assert _document_corpus_options(CORPUS_FLAGS) == CORPUS_FLAG_OPTIONS
 
 
 class TestBuildColorMapper:
@@ -475,7 +491,7 @@ class TestMain:
     def _patch_main(self, mocker, adapter: Mock, report: AuthorshipReport) -> None:
         config = mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value
         config.training.seed = 42
-        mocker.patch(f"{MODULE}._build_document_corpus", return_value=adapter)
+        mocker.patch(f"{MODULE}.create_document_corpus", return_value=adapter)
         mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
         mocker.patch(f"{MODULE}._build_color_mapper")
         mocker.patch(f"{MODULE}.load_codebook").return_value.num_bins = 4096
@@ -507,7 +523,7 @@ class TestMain:
         self, mocker, tmp_path: Path
     ) -> None:
         self._patch_main(mocker, self._adapter(), _report())
-        corpus = mocker.patch(f"{MODULE}._build_document_corpus")
+        corpus = mocker.patch(f"{MODULE}.create_document_corpus")
 
         with pytest.raises(ValueError, match="computed with jensen_shannon, but this run uses --distance wasserstein"):
             main(
@@ -536,6 +552,23 @@ class TestMain:
         )
 
         assert "Authorship by colour" in output_path.read_text()
+
+    def test_should_build_the_reference_corpus_from_the_corpus_flags(self, mocker, tmp_path: Path) -> None:
+        self._patch_main(mocker, self._adapter(), _report())
+        builder = mocker.patch(f"{MODULE}.create_document_corpus", return_value=self._adapter())
+
+        main(replace(CORPUS_FLAGS, output_path=str(tmp_path / "x.md")))
+
+        builder.assert_called_once_with(CORPUS_FLAG_OPTIONS)
+
+    def test_should_evaluate_against_the_corpus_the_registry_built(self, mocker, tmp_path: Path) -> None:
+        adapter = self._adapter()
+        self._patch_main(mocker, adapter, _report())
+        evaluate_factory = mocker.patch(f"{MODULE}._build_evaluate_factory")
+
+        main(AuthorshipArgs(output_path=str(tmp_path / "x.md")))
+
+        assert evaluate_factory.call_args.args[2] is adapter
 
     def test_should_raise_when_no_authors_qualify(self, mocker, tmp_path: Path) -> None:
         adapter = Mock()

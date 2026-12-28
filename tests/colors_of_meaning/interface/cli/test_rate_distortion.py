@@ -13,6 +13,7 @@ from colors_of_meaning.domain.model.rate_distortion_point import (
     RateDistortionFrontier,
     RateDistortionPoint,
 )
+from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
 from colors_of_meaning.infrastructure.ml.color_vq_compression_baseline import (
     ColorVqCompressionBaseline,
 )
@@ -148,33 +149,44 @@ class TestBuildEvaluateFactory:
 
 
 class TestBuildDatasetRepository:
-    def test_should_build_document_corpus_adapter_for_documents_source(self, mocker) -> None:
-        adapter = mocker.patch(f"{MODULE}.DocumentCorpusDatasetAdapter")
+    def test_should_build_the_document_corpus_for_documents_source(self, mocker) -> None:
+        builder = mocker.patch(f"{MODULE}.create_document_corpus")
 
         result = _build_dataset_repository(RateDistortionArgs(source="documents", documents_dir="docs"))
 
-        assert result is adapter.return_value
+        assert result is builder.return_value
 
-    def test_should_pass_documents_dir_to_the_corpus_adapter(self, mocker) -> None:
-        adapter = mocker.patch(f"{MODULE}.DocumentCorpusDatasetAdapter")
+    def test_should_pass_every_corpus_flag_to_the_document_corpus_builder(self, mocker) -> None:
+        builder = mocker.patch(f"{MODULE}.create_document_corpus")
+        args = RateDistortionArgs(
+            source="documents",
+            documents_dir="docs",
+            min_paragraph_chars=150,
+            paragraphs_per_work=300,
+            split_strategy="paragraph",
+            validation_fraction=0.3,
+            test_fraction=0.1,
+        )
 
-        _build_dataset_repository(RateDistortionArgs(source="documents", documents_dir="docs"))
+        _build_dataset_repository(args)
 
-        assert adapter.call_args.kwargs["documents_dir"] == "docs"
+        builder.assert_called_once_with(
+            DocumentCorpusOptions(
+                documents_dir="docs",
+                min_paragraph_chars=150,
+                paragraphs_per_work=300,
+                split_strategy="paragraph",
+                validation_fraction=0.3,
+                test_fraction=0.1,
+            )
+        )
 
-    def test_should_pass_split_strategy_to_the_corpus_adapter(self, mocker) -> None:
-        adapter = mocker.patch(f"{MODULE}.DocumentCorpusDatasetAdapter")
+    def test_should_build_the_named_dataset_through_the_registry_for_dataset_source(self, mocker) -> None:
+        registry = mocker.patch(f"{MODULE}.create_dataset_repository")
 
-        _build_dataset_repository(RateDistortionArgs(source="documents", split_strategy="paragraph"))
+        result = _build_dataset_repository(RateDistortionArgs(source="dataset", dataset="newsgroups"))
 
-        assert adapter.call_args.kwargs["split_strategy"] == "paragraph"
-
-    def test_should_build_hugging_face_adapter_for_dataset_source(self, mocker) -> None:
-        agnews = mocker.patch(f"{MODULE}.AGNewsDatasetAdapter")
-
-        result = _build_dataset_repository(RateDistortionArgs(source="dataset", dataset="ag_news"))
-
-        assert result is agnews.return_value
+        assert (result, registry.call_args.args) == (registry.return_value, ("newsgroups",))
 
 
 class TestSourceFlags:
@@ -192,11 +204,11 @@ class TestRateDistortionCli:
     def _setup(self, mocker, tmp_path, frontier, **overrides) -> SimpleNamespace:
         mocker.patch(f"{MODULE}.SynestheticConfig").from_yaml.return_value = Mock()
         dataset = mocker.patch(
-            f"{MODULE}.AGNewsDatasetAdapter", return_value=create_autospec(DatasetRepository, instance=True)
+            f"{MODULE}.create_dataset_repository", return_value=create_autospec(DatasetRepository, instance=True)
         )
         dataset.return_value.get_samples.return_value = [Mock(text="a"), Mock(text="b")]
         documents = mocker.patch(
-            f"{MODULE}.DocumentCorpusDatasetAdapter", return_value=create_autospec(DatasetRepository, instance=True)
+            f"{MODULE}.create_document_corpus", return_value=create_autospec(DatasetRepository, instance=True)
         )
         documents.return_value.get_samples.return_value = [Mock(text="a"), Mock(text="b")]
         embedding = mocker.patch(f"{MODULE}.SentenceEmbeddingAdapter")
@@ -266,12 +278,12 @@ class TestRateDistortionCli:
             _frontier_arg(context), str(tmp_path / "rate_distortion.png")
         )
 
-    def test_should_build_the_document_corpus_adapter_when_source_is_documents(self, mocker, tmp_path) -> None:
+    def test_should_build_the_document_corpus_when_source_is_documents(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, _frontier(), source="documents", documents_dir="mydocs")
 
         main(context.args)
 
-        assert context.documents.call_args.kwargs["documents_dir"] == "mydocs"
+        assert context.documents.call_args.args[0].documents_dir == "mydocs"
 
     def test_should_record_the_documents_source_in_the_reproduce_command(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, _frontier(), source="documents")

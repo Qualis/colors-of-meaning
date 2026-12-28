@@ -17,10 +17,13 @@ from colors_of_meaning.domain.model.authorship_report import (
     AuthorshipScalingPoint,
 )
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.classifier import Classifier
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
-from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
-    DocumentCorpusDatasetAdapter,
+from colors_of_meaning.infrastructure.dataset.dataset_registry import (
+    DocumentCorpus,
+    DocumentCorpusOptions,
+    create_document_corpus,
 )
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
@@ -142,22 +145,22 @@ class AuthorshipArgs:
     output_path: str = "reports/documents_authorship.md"
 
 
-def _build_document_corpus(args: AuthorshipArgs, cap: int) -> DocumentCorpusDatasetAdapter:
-    return DocumentCorpusDatasetAdapter(
+def _document_corpus_options(args: AuthorshipArgs) -> DocumentCorpusOptions:
+    return DocumentCorpusOptions(
         documents_dir=args.documents_dir,
         min_paragraph_chars=args.min_paragraph_chars,
-        paragraphs_per_work=cap,
+        paragraphs_per_work=args.paragraphs_per_work,
         split_strategy=args.split_strategy,
         validation_fraction=args.validation_fraction,
         test_fraction=args.test_fraction,
     )
 
 
-def _split_count(adapter: DocumentCorpusDatasetAdapter, split: str, seed: int) -> int:
+def _split_count(adapter: DocumentCorpus, split: str, seed: int) -> int:
     return len(adapter.get_samples(split=split, seed=seed))
 
 
-def _corpus_summary(adapter: DocumentCorpusDatasetAdapter, seed: int) -> AuthorshipCorpus:
+def _corpus_summary(adapter: DocumentCorpus, seed: int) -> AuthorshipCorpus:
     split_counts = [(split, _split_count(adapter, split, seed)) for split in ("train", "validation", "test")]
     return AuthorshipCorpus(
         authors_works=adapter.works_per_author(),
@@ -223,7 +226,7 @@ def _build_classifier(
 def _build_evaluate_factory(
     args: AuthorshipArgs,
     config: SynestheticConfig,
-    reference_adapter: DocumentCorpusDatasetAdapter,
+    reference_adapter: DatasetRepository,
     embedding_adapter: SentenceEmbeddingAdapter,
     color_mapper: ColorMapper,
     codebook: ColorCodebook,
@@ -238,7 +241,7 @@ def _build_evaluate_factory(
 def _build_scaling_sweep(
     args: AuthorshipArgs,
     config: SynestheticConfig,
-    reference_adapter: DocumentCorpusDatasetAdapter,
+    reference_adapter: DatasetRepository,
     embedding_adapter: SentenceEmbeddingAdapter,
 ) -> Callable[[], List[AuthorshipScalingPoint]]:
     sweep = AuthorshipScalingSweep(
@@ -588,7 +591,7 @@ def main(args: AuthorshipArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
     scaling_repository = JsonAuthorshipScalingRepository(args.scaling_manifest, args.distance)
     _reject_a_manifest_of_another_distance(args, scaling_repository)
-    reference_adapter = _build_document_corpus(args, args.paragraphs_per_work)
+    reference_adapter = create_document_corpus(_document_corpus_options(args))
     corpus = _corpus_summary(reference_adapter, config.training.seed)
     if not corpus.authors_works:
         raise ValueError(f"No qualifying authors found in {args.documents_dir}")

@@ -3,7 +3,7 @@ import sys
 from functools import cache
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Dict, FrozenSet, List, Set, Tuple, TypeGuard, Union
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple, TypeGuard, Union
 
 from assertpy import assert_that
 from pytest_archon.collect import ImportMap, collect_imports, recurse_imports, walk
@@ -692,21 +692,25 @@ def _imported_names(node: Union[ast.Import, ast.ImportFrom]) -> List[str]:
     return _from_import_names(node) if isinstance(node, ast.ImportFrom) else _plain_import_names(node)
 
 
-def _names_a_concrete_distance_calculator(imported: str) -> bool:
-    return not CONCRETE_DISTANCE_CALCULATOR_NAMES.isdisjoint(imported.split("."))
+def _names_any_of(forbidden: FrozenSet[str], imported: str) -> bool:
+    return not forbidden.isdisjoint(imported.split("."))
 
 
-def _concrete_distance_imports_in(root: Path, path: Path) -> List[str]:
+def _imports_naming_in(root: Path, path: Path, forbidden: FrozenSet[str]) -> List[str]:
     return [
         f"{_located(root, path, node.lineno)} {imported}"
         for node in _of_types(_walked(_parsed(path)), (ast.Import, ast.ImportFrom))
         for imported in _imported_names(node)
-        if _names_a_concrete_distance_calculator(imported)
+        if _names_any_of(forbidden, imported)
     ]
 
 
+def _imports_naming(root: Path, forbidden: FrozenSet[str]) -> List[str]:
+    return [found for path in _python_modules(root) for found in _imports_naming_in(root, path, forbidden)]
+
+
 def _concrete_distance_imports(root: Path) -> List[str]:
-    return [found for path in _python_modules(root) for found in _concrete_distance_imports_in(root, path)]
+    return _imports_naming(root, CONCRETE_DISTANCE_CALCULATOR_NAMES)
 
 
 def test_should_import_no_concrete_distance_calculator_when_scanning_interface_modules():
@@ -715,6 +719,110 @@ def test_should_import_no_concrete_distance_calculator_when_scanning_interface_m
 
 def test_should_scan_the_api_composition_root_when_listing_interface_modules():
     assert_that(_python_modules(INTERFACE_ROOT)).contains(INTERFACE_ROOT / "api" / "main.py")
+
+
+INFRASTRUCTURE_ROOT = SOURCE_ROOT / "infrastructure"
+DATASET_REPOSITORY_PORT = "DatasetRepository"
+
+
+def _base_names(class_node: ast.ClassDef) -> List[str]:
+    return [ast.unparse(base).rsplit(".", 1)[-1] for base in class_node.bases]
+
+
+def _implementations_in(path: Path, port: str) -> List[str]:
+    return [
+        class_node.name
+        for class_node in _of_types(_walked(_parsed(path)), (ast.ClassDef,))
+        if port in _base_names(class_node)
+    ]
+
+
+def _implementation_classes_and_modules(root: Path, port: str) -> FrozenSet[str]:
+    return frozenset(
+        name
+        for path in _python_modules(root)
+        for class_name in _implementations_in(path, port)
+        for name in (class_name, path.stem)
+    )
+
+
+def _bound_name(value: Optional[ast.expr]) -> str:
+    if isinstance(value, (ast.Name, ast.Attribute)):
+        return ast.unparse(value).rsplit(".", 1)[-1]
+    return ""
+
+
+def _assignment_targets(node: Union[ast.Assign, ast.AnnAssign]) -> List[ast.expr]:
+    return node.targets if isinstance(node, ast.Assign) else [node.target]
+
+
+def _assigned_aliases(node: Union[ast.Assign, ast.AnnAssign], names: FrozenSet[str]) -> List[str]:
+    if _bound_name(node.value) not in names:
+        return []
+    return [target.id for target in _assignment_targets(node) if isinstance(target, ast.Name)]
+
+
+def _imported_aliases(node: Union[ast.Import, ast.ImportFrom], names: FrozenSet[str]) -> List[str]:
+    return [
+        alias.asname
+        for alias, imported in zip(node.names, _imported_names(node), strict=True)
+        if alias.asname and _names_any_of(names, imported)
+    ]
+
+
+def _statement_aliases(statement: ast.stmt, names: FrozenSet[str]) -> List[str]:
+    if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+        return _assigned_aliases(statement, names)
+    if isinstance(statement, (ast.Import, ast.ImportFrom)):
+        return _imported_aliases(statement, names)
+    return []
+
+
+def _module_level_aliases(root: Path, names: FrozenSet[str]) -> FrozenSet[str]:
+    return frozenset(
+        alias
+        for path in _python_modules(root)
+        for statement in _parsed(path).body
+        for alias in _statement_aliases(statement, names)
+    )
+
+
+def _with_module_level_aliases(root: Path, names: FrozenSet[str]) -> FrozenSet[str]:
+    widened = names | _module_level_aliases(root, names)
+    return names if widened == names else _with_module_level_aliases(root, widened)
+
+
+def _implementation_names(root: Path, port: str) -> FrozenSet[str]:
+    return _with_module_level_aliases(root, _implementation_classes_and_modules(root, port))
+
+
+def _dataset_adapter_imports(root: Path, infrastructure_root: Path = INFRASTRUCTURE_ROOT) -> List[str]:
+    return _imports_naming(root, _implementation_names(infrastructure_root, DATASET_REPOSITORY_PORT))
+
+
+def test_should_import_no_dataset_adapter_when_scanning_interface_modules():
+    assert_that(_dataset_adapter_imports(INTERFACE_ROOT)).is_empty()
+
+
+def test_should_name_every_dataset_adapter_and_its_module_when_listing_dataset_repository_implementations():
+    assert_that(_implementation_names(INFRASTRUCTURE_ROOT, DATASET_REPOSITORY_PORT)).contains(
+        "AGNewsDatasetAdapter",
+        "ag_news_dataset_adapter",
+        "IMDBDatasetAdapter",
+        "imdb_dataset_adapter",
+        "NewsgroupsDatasetAdapter",
+        "newsgroups_dataset_adapter",
+        "DocumentCorpusDatasetAdapter",
+        "document_corpus_dataset_adapter",
+        "InMemoryDatasetRepository",
+        "in_memory_dataset_repository",
+    )
+
+
+def test_should_leave_the_dataset_registry_unnamed_when_listing_dataset_repository_implementations():
+    assert_that(_implementation_names(INFRASTRUCTURE_ROOT, DATASET_REPOSITORY_PORT)).does_not_contain(
+        "dataset_registry"
+    )
 
 
 PLANTED_HELPERS = "planted_helpers.py"
@@ -833,10 +941,33 @@ def build_calculator():
 """
 
 
+PLANTED_DATASET_INTERFACE = "planted_dataset_interface.py"
+PLANTED_DATASET_INTERFACE_MODULE = """\
+import colors_of_meaning.infrastructure.dataset.dataset_registry
+import colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.infrastructure.dataset import newsgroups_dataset_adapter
+from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
+    AGNewsDatasetAdapter,
+)
+from colors_of_meaning.infrastructure.dataset.dataset_registry import create_dataset_repository
+from colors_of_meaning.infrastructure.dataset.seeded_sampler import seeded_subsample
+from ..infrastructure.dataset import document_corpus_dataset_adapter
+from ...infrastructure.persistence.in_memory.in_memory_dataset_repository import *
+
+
+def build_corpus():
+    from ..infrastructure.dataset.document_corpus_dataset_adapter import DocumentCorpusDatasetAdapter as Corpus
+
+    return Corpus
+"""
+
+
 PLANTED_MODULES = {
     PLANTED_HELPERS: PLANTED_HELPER_MODULE,
     PLANTED_TESTS: PLANTED_TEST_MODULE,
     PLANTED_INTERFACE: PLANTED_INTERFACE_MODULE,
+    PLANTED_DATASET_INTERFACE: PLANTED_DATASET_INTERFACE_MODULE,
 }
 
 
@@ -946,3 +1077,114 @@ def test_should_flag_only_the_planted_concrete_distance_imports_when_scanning_a_
             ),
         ]
     )
+
+
+def _planted_dataset_import(fragment: str, imported: str) -> str:
+    return f"{_planted_location(PLANTED_DATASET_INTERFACE, fragment)} {imported}"
+
+
+def test_should_flag_only_the_planted_dataset_adapter_imports_when_scanning_a_planted_suite(tmp_path: Path):
+    assert_that(_dataset_adapter_imports(_planted_suite(tmp_path))).is_equal_to(
+        [
+            _planted_dataset_import(
+                "import colors_of_meaning.infrastructure.dataset.imdb",
+                "colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter",
+            ),
+            _planted_dataset_import(
+                "from colors_of_meaning.infrastructure.dataset import newsgroups",
+                "colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter",
+            ),
+            _planted_dataset_import(
+                "ag_news_dataset_adapter import (",
+                "colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter.AGNewsDatasetAdapter",
+            ),
+            _planted_dataset_import(
+                "from ..infrastructure.dataset import document_corpus",
+                "infrastructure.dataset.document_corpus_dataset_adapter",
+            ),
+            _planted_dataset_import(
+                "in_memory_dataset_repository import *",
+                "infrastructure.persistence.in_memory.in_memory_dataset_repository.*",
+            ),
+            _planted_dataset_import(
+                "import DocumentCorpusDatasetAdapter as Corpus",
+                "infrastructure.dataset.document_corpus_dataset_adapter.DocumentCorpusDatasetAdapter",
+            ),
+        ]
+    )
+
+
+PLANTED_ALIAS_INFRASTRUCTURE_MODULES = {
+    "planted_adapter.py": """\
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+
+
+class PlantedAdapter(DatasetRepository):
+    pass
+""",
+    "planted_registry.py": """\
+from typing import Type
+
+from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from . import planted_adapter as adapter_module
+from .planted_adapter import PlantedAdapter
+from .planted_adapter import PlantedAdapter as ImportedAlias
+
+AssignedAlias = PlantedAdapter
+AnnotatedAlias: Type[DatasetRepository] = PlantedAdapter
+ChainedAlias = AssignedAlias
+QualifiedAlias = adapter_module.PlantedAdapter
+PLANTED_ADAPTERS = {"planted": PlantedAdapter}
+UNBOUND_ADAPTER: Type[DatasetRepository]
+
+
+def create_planted_repository():
+    planted_type = PlantedAdapter
+    return planted_type()
+""",
+}
+PLANTED_ALIAS_INTERFACE = "planted_alias_interface.py"
+PLANTED_ALIAS_INTERFACE_MODULES = {
+    PLANTED_ALIAS_INTERFACE: """\
+import colors_of_meaning.infrastructure.planted_registry
+from colors_of_meaning.infrastructure.planted_registry import ImportedAlias
+from colors_of_meaning.infrastructure.planted_registry import adapter_module
+from colors_of_meaning.infrastructure.planted_registry import AssignedAlias
+from colors_of_meaning.infrastructure.planted_registry import AnnotatedAlias
+from colors_of_meaning.infrastructure.planted_registry import ChainedAlias
+from colors_of_meaning.infrastructure.planted_registry import QualifiedAlias
+from colors_of_meaning.infrastructure.planted_registry import PLANTED_ADAPTERS
+from colors_of_meaning.infrastructure.planted_registry import UNBOUND_ADAPTER
+from colors_of_meaning.infrastructure.planted_registry import create_planted_repository
+""",
+}
+PLANTED_ADAPTER_ALIASES = (
+    "ImportedAlias",
+    "adapter_module",
+    "AssignedAlias",
+    "AnnotatedAlias",
+    "ChainedAlias",
+    "QualifiedAlias",
+)
+
+
+def _planted_tree(root: Path, modules: Dict[str, str]) -> Path:
+    root.mkdir()
+    for name, source in modules.items():
+        (root / name).write_text(source, encoding="utf-8")
+    return root
+
+
+def _planted_alias_import(alias: str) -> str:
+    lines = PLANTED_ALIAS_INTERFACE_MODULES[PLANTED_ALIAS_INTERFACE].splitlines()
+    line = next(number for number, text in enumerate(lines, start=1) if text.endswith(f" import {alias}"))
+    return f"{PLANTED_ALIAS_INTERFACE}:{line} colors_of_meaning.infrastructure.planted_registry.{alias}"
+
+
+def test_should_flag_only_the_imports_of_adapter_aliases_when_scanning_a_planted_aliasing_registry(tmp_path: Path):
+    flagged = _dataset_adapter_imports(
+        _planted_tree(tmp_path / "interface", PLANTED_ALIAS_INTERFACE_MODULES),
+        _planted_tree(tmp_path / "infrastructure", PLANTED_ALIAS_INFRASTRUCTURE_MODULES),
+    )
+
+    assert_that(flagged).is_equal_to([_planted_alias_import(alias) for alias in PLANTED_ADAPTER_ALIASES])

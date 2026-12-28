@@ -24,17 +24,10 @@ from colors_of_meaning.domain.model.rate_distortion_point import (
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
 from colors_of_meaning.domain.service.compression_baseline import CompressionBaseline
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
-    AGNewsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.document_corpus_dataset_adapter import (
-    DocumentCorpusDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter import (
-    IMDBDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
-    NewsgroupsDatasetAdapter,
+from colors_of_meaning.infrastructure.dataset.dataset_registry import (
+    DocumentCorpusOptions,
+    create_dataset_repository,
+    create_document_corpus,
 )
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
@@ -124,26 +117,19 @@ class RateDistortionArgs:
     figure_path: str = "reports/figures/rate_distortion.png"
 
 
-def _setup_dataset(dataset_name: str) -> DatasetRepository:
-    adapters: Dict[str, type[DatasetRepository]] = {
-        "ag_news": AGNewsDatasetAdapter,
-        "imdb": IMDBDatasetAdapter,
-        "newsgroups": NewsgroupsDatasetAdapter,
-    }
-    return adapters[dataset_name]()
-
-
 def _build_dataset_repository(args: RateDistortionArgs) -> DatasetRepository:
     if args.source == "documents":
-        return DocumentCorpusDatasetAdapter(
-            documents_dir=args.documents_dir,
-            min_paragraph_chars=args.min_paragraph_chars,
-            paragraphs_per_work=args.paragraphs_per_work,
-            split_strategy=args.split_strategy,
-            validation_fraction=args.validation_fraction,
-            test_fraction=args.test_fraction,
+        return create_document_corpus(
+            DocumentCorpusOptions(
+                documents_dir=args.documents_dir,
+                min_paragraph_chars=args.min_paragraph_chars,
+                paragraphs_per_work=args.paragraphs_per_work,
+                split_strategy=args.split_strategy,
+                validation_fraction=args.validation_fraction,
+                test_fraction=args.test_fraction,
+            )
         )
-    return _setup_dataset(args.dataset)
+    return create_dataset_repository(args.dataset)
 
 
 def _pq_subquantizers(budget: int) -> int:

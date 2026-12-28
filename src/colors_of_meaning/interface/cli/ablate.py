@@ -17,15 +17,7 @@ from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.classifier import Classifier
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
-    AGNewsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter import (
-    IMDBDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
-    NewsgroupsDatasetAdapter,
-)
+from colors_of_meaning.infrastructure.dataset.dataset_registry import create_dataset_repository
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
@@ -88,15 +80,6 @@ def _build_classifier_factory(
         return ColorHistogramClassifier(embedding_adapter, encode_use_case, distance_calculator, k=k_neighbors)
 
     return build
-
-
-def _setup_dataset(dataset_name: str) -> DatasetRepository:
-    adapters: Dict[str, type[DatasetRepository]] = {
-        "ag_news": AGNewsDatasetAdapter,
-        "imdb": IMDBDatasetAdapter,
-        "newsgroups": NewsgroupsDatasetAdapter,
-    }
-    return adapters[dataset_name]()
 
 
 def _structure_sample_budget(config: SynestheticConfig) -> int:
@@ -162,7 +145,7 @@ def _log_startup(args: AblateArgs, config: SynestheticConfig) -> None:
 
 def main(args: AblateArgs) -> None:
     config = SynestheticConfig.from_yaml(args.config)
-    dataset_repository = _setup_dataset(args.dataset)
+    dataset_repository = create_dataset_repository(args.dataset)
     embedding_adapter = SentenceEmbeddingAdapter()
     color_mapper = create_color_mapper(args.mapper_type, config)
     color_mapper.load_weights(args.model_path)

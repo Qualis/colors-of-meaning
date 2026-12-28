@@ -3,8 +3,10 @@ from unittest.mock import Mock, create_autospec, patch
 
 import numpy as np
 import pytest
+import tyro
 
 from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
+from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCorpusOptions
 from colors_of_meaning.interface.cli.visualize_documents import (
     BookColour,
     VisualizeDocumentsArgs,
@@ -38,6 +40,16 @@ class TestVisualizeDocumentsArgs:
     def test_should_default_mapper_type_to_supervised(self) -> None:
         assert VisualizeDocumentsArgs().mapper_type == "supervised"
 
+    @pytest.mark.parametrize("split", ["train", "validation", "test"])
+    def test_should_accept_each_corpus_split_when_parsing_the_figure_split_flag(self, split: str) -> None:
+        assert tyro.cli(VisualizeDocumentsArgs, args=["--figure-split", split]).figure_split == split
+
+    def test_should_exit_with_a_usage_error_when_the_figure_split_is_unknown(self) -> None:
+        with pytest.raises(SystemExit) as exited:
+            tyro.cli(VisualizeDocumentsArgs, args=["--figure-split", "holdout"])
+
+        assert exited.value.code == 2
+
     def test_should_default_to_the_author_contrastive_projector(self) -> None:
         assert VisualizeDocumentsArgs().model_path == "artifacts/models/projector_documents_valsel.pth"
 
@@ -63,11 +75,39 @@ class TestResolveParagraphsPerWork:
 
 
 class TestBuildDocumentCorpus:
-    @patch(f"{MODULE}.DocumentCorpusDatasetAdapter")
-    def test_should_pass_the_resolved_cap_to_the_adapter(self, adapter: Mock) -> None:
-        _build_document_corpus(VisualizeDocumentsArgs(paragraphs_per_work=90), _config())
+    @patch(f"{MODULE}.create_document_corpus")
+    def test_should_pass_every_corpus_flag_to_the_document_corpus_builder(self, builder: Mock) -> None:
+        args = VisualizeDocumentsArgs(
+            documents_dir="docs",
+            min_paragraph_chars=150,
+            paragraphs_per_work=90,
+            split_strategy="paragraph",
+            validation_fraction=0.3,
+            test_fraction=0.1,
+        )
 
-        assert adapter.call_args.kwargs["paragraphs_per_work"] == 90
+        _build_document_corpus(args, _config())
+
+        builder.assert_called_once_with(
+            DocumentCorpusOptions(
+                documents_dir="docs",
+                min_paragraph_chars=150,
+                paragraphs_per_work=90,
+                split_strategy="paragraph",
+                validation_fraction=0.3,
+                test_fraction=0.1,
+            )
+        )
+
+    @patch(f"{MODULE}.create_document_corpus")
+    def test_should_take_the_configured_cap_when_the_flag_is_omitted(self, builder: Mock) -> None:
+        _build_document_corpus(VisualizeDocumentsArgs(paragraphs_per_work=None), _config(300))
+
+        assert builder.call_args.args[0].paragraphs_per_work == 300
+
+    @patch(f"{MODULE}.create_document_corpus")
+    def test_should_return_the_corpus_the_builder_made(self, builder: Mock) -> None:
+        assert _build_document_corpus(VisualizeDocumentsArgs(), _config()) is builder.return_value
 
 
 class TestEncodeParagraph:

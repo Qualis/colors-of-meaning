@@ -36,13 +36,13 @@ def _run_document_visualization(args: VisualizeArgs) -> SimpleNamespace:
     with ExitStack() as stack:
         patched = SimpleNamespace(
             config_class=stack.enter_context(patch(f"{VISUALIZE}.SynestheticConfig")),
-            dataset_class=stack.enter_context(patch(f"{VISUALIZE}.AGNewsDatasetAdapter")),
+            dataset_class=stack.enter_context(patch(f"{VISUALIZE}.create_dataset_repository")),
             encode_samples=stack.enter_context(patch(f"{VISUALIZE}._encode_samples")),
             create_classifier=stack.enter_context(patch(f"{VISUALIZE}._create_classifier")),
             renderer_class=stack.enter_context(patch(f"{VISUALIZE}.MatplotlibFigureRenderer")),
             use_case_class=stack.enter_context(patch(f"{VISUALIZE}.VisualizeDocumentsUseCase", autospec=True)),
         )
-        stack.enter_context(patch("builtins.print"))
+        patched.print = stack.enter_context(patch("builtins.print"))
         patched.dataset_class.return_value = _dataset()
         patched.renderer_class.return_value = create_autospec(FigureRenderer, instance=True)
         patched.create_classifier.return_value = create_autospec(Classifier, instance=True)
@@ -137,7 +137,7 @@ class TestVisualizeCLIHistograms:
 
     @patch("colors_of_meaning.interface.cli.visualize._encode_samples")
     @patch("colors_of_meaning.interface.cli.visualize.SynestheticConfig")
-    @patch("colors_of_meaning.interface.cli.visualize.AGNewsDatasetAdapter")
+    @patch("colors_of_meaning.interface.cli.visualize.create_dataset_repository")
     @patch("colors_of_meaning.interface.cli.visualize.MatplotlibFigureRenderer")
     @patch("colors_of_meaning.interface.cli.visualize.VisualizeDocumentsUseCase")
     @patch("builtins.print")
@@ -166,6 +166,21 @@ class TestVisualizeCLIHistograms:
         main(args)
 
         mock_dataset.get_samples.assert_called_once_with(split="test", max_samples=100)
+
+
+class TestVisualizeDatasetSetup:
+    @pytest.mark.parametrize("visualization_type", ["histograms", "projection", "confusion_matrix"])
+    def test_should_load_the_named_dataset_through_the_registry_when_drawing_documents(
+        self, visualization_type: str
+    ) -> None:
+        patched = _run_document_visualization(VisualizeArgs(visualization_type=visualization_type, dataset="imdb"))
+
+        patched.dataset_class.assert_called_once_with("imdb")
+
+    def test_should_announce_the_dataset_by_its_display_name_when_drawing_documents(self) -> None:
+        patched = _run_document_visualization(VisualizeArgs(visualization_type="projection", dataset="imdb"))
+
+        assert patched.print.call_args_list[0] == call("Loading IMDB dataset...")
 
 
 class TestVisualizeCLIProjection:

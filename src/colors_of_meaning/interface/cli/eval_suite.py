@@ -19,19 +19,13 @@ from colors_of_meaning.application.use_case.retrieval_evaluate_use_case import (
 )
 from colors_of_meaning.domain.model.chance_floor import ChanceFloor
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
-from colors_of_meaning.domain.repository.dataset_repository import DatasetRepository
 from colors_of_meaning.domain.service.classifier import Classifier
 from colors_of_meaning.domain.service.color_mapper import ColorMapper, QuantizedColorMapper
 from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 from colors_of_meaning.domain.service.retriever import Retriever
-from colors_of_meaning.infrastructure.dataset.ag_news_dataset_adapter import (
-    AGNewsDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.imdb_dataset_adapter import (
-    IMDBDatasetAdapter,
-)
-from colors_of_meaning.infrastructure.dataset.newsgroups_dataset_adapter import (
-    NewsgroupsDatasetAdapter,
+from colors_of_meaning.infrastructure.dataset.dataset_registry import (
+    create_dataset_repository,
+    dataset_name_named,
 )
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
@@ -176,15 +170,6 @@ class EvalSuiteArgs:
     output_path: str = "reports/eval_results.md"
 
 
-def _setup_dataset(dataset_name: str) -> DatasetRepository:
-    adapters: Dict[str, type[DatasetRepository]] = {
-        "ag_news": AGNewsDatasetAdapter,
-        "imdb": IMDBDatasetAdapter,
-        "newsgroups": NewsgroupsDatasetAdapter,
-    }
-    return adapters[dataset_name]()
-
-
 def _build_color_components(
     embedding_adapter: SentenceEmbeddingAdapter,
     color_mapper: ColorMapper,
@@ -291,7 +276,7 @@ def _build_evaluate_use_case_factory(
     codebook: ColorCodebook,
 ) -> Callable[[EvaluationCell], EvaluateUseCase]:
     def build(cell: EvaluationCell) -> EvaluateUseCase:
-        dataset_repository = _setup_dataset(cell.dataset)
+        dataset_repository = create_dataset_repository(dataset_name_named(cell.dataset))
         classifier = _build_classifier(cell, args, config, embedding_adapter, color_mapper, codebook)
         return EvaluateUseCase(classifier, SklearnMetricsCalculator(), dataset_repository)
 
@@ -306,7 +291,7 @@ def _build_retrieval_use_case_factory(
     codebook: ColorCodebook,
 ) -> Callable[[EvaluationCell], RetrievalEvaluateUseCase]:
     def build(cell: EvaluationCell) -> RetrievalEvaluateUseCase:
-        dataset_repository = _setup_dataset(cell.dataset)
+        dataset_repository = create_dataset_repository(dataset_name_named(cell.dataset))
         retriever = _build_retriever(cell, args, config, embedding_adapter, color_mapper, codebook)
         return RetrievalEvaluateUseCase(retriever, SklearnMetricsCalculator(), dataset_repository, args.k_values)
 
@@ -342,7 +327,7 @@ def _build_cells(args: EvalSuiteArgs) -> List[EvaluationCell]:
 
 def _chance_floors(args: EvalSuiteArgs, seed: Optional[int]) -> Dict[str, ChanceFloor]:
     return {
-        dataset_name: ChanceFloorUseCase(_setup_dataset(dataset_name)).execute(
+        dataset_name: ChanceFloorUseCase(create_dataset_repository(dataset_name_named(dataset_name))).execute(
             k_values=args.k_values, max_samples=budget, seed=seed
         )
         for dataset_name, budget in zip(args.datasets, _cell_budgets(args), strict=True)
