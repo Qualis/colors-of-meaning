@@ -1,4 +1,5 @@
 import logging
+from contextlib import contextmanager
 from typing import Any, Callable, Iterator, List
 
 import numpy.typing as npt
@@ -6,7 +7,7 @@ import pytest
 import torch
 
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
-from colors_of_meaning.infrastructure.observability.json_logging import PACKAGE_LOGGER_NAME
+from colors_of_meaning.infrastructure.observability.json_logging import MAIN_LOGGER_NAME, PACKAGE_LOGGER_NAME
 
 TrainingBatchSizes = Callable[[Any, npt.NDArray], List[int]]
 
@@ -32,18 +33,30 @@ def isolated_torch_rng() -> Iterator[None]:
         yield
 
 
+@contextmanager
+def _bare_logger(logger_name: str) -> Iterator[logging.Logger]:
+    logger = logging.getLogger(logger_name)
+    saved_handlers = list(logger.handlers)
+    saved_level = logger.level
+    logger.handlers[:] = []
+    logger.setLevel(logging.NOTSET)
+    try:
+        yield logger
+    finally:
+        logger.handlers[:] = saved_handlers
+        logger.setLevel(saved_level)
+
+
 @pytest.fixture
 def bare_package_logger() -> Iterator[logging.Logger]:
-    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
-    saved_handlers = list(package_logger.handlers)
-    saved_level = package_logger.level
-    package_logger.handlers[:] = []
-    package_logger.setLevel(logging.NOTSET)
-    try:
+    with _bare_logger(PACKAGE_LOGGER_NAME) as package_logger:
         yield package_logger
-    finally:
-        package_logger.handlers[:] = saved_handlers
-        package_logger.setLevel(saved_level)
+
+
+@pytest.fixture
+def bare_main_logger() -> Iterator[logging.Logger]:
+    with _bare_logger(MAIN_LOGGER_NAME) as main_logger:
+        yield main_logger
 
 
 def _first_linear_layer(mapper: Any) -> torch.nn.Linear:

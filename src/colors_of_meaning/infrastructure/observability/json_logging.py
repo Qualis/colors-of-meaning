@@ -8,6 +8,7 @@ from typing import AbstractSet, Any, Dict, FrozenSet, Optional, TextIO, Union
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 PACKAGE_LOGGER_NAME = "colors_of_meaning"
+MAIN_LOGGER_NAME = "__main__"
 CORRELATION_ID_FIELD = "correlation_id"
 EXCEPTION_FIELD = "exception"
 STACK_FIELD = "stack"
@@ -116,8 +117,13 @@ def _has_json_lines_handler(logger: logging.Logger) -> bool:
     return any(isinstance(handler, CurrentStderrHandler) for handler in logger.handlers)
 
 
-def configure_logging(level: int = logging.INFO) -> None:
-    package_logger = logging.getLogger(PACKAGE_LOGGER_NAME)
-    if not _has_json_lines_handler(package_logger):
-        package_logger.addHandler(_json_lines_handler())
-    package_logger.setLevel(level)
+def _attach_json_lines_handler(logger: logging.Logger, level: int) -> None:
+    if not _has_json_lines_handler(logger):
+        logger.addHandler(_json_lines_handler())
+    logger.setLevel(level)
+
+
+def configure_logging(level: int = logging.INFO, attach_main_logger: bool = False) -> None:
+    _attach_json_lines_handler(logging.getLogger(PACKAGE_LOGGER_NAME), level)
+    if attach_main_logger:
+        _attach_json_lines_handler(logging.getLogger(MAIN_LOGGER_NAME), level)

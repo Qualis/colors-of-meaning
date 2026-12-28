@@ -14,6 +14,7 @@ from assertpy import assert_that
 
 from colors_of_meaning.infrastructure.observability.json_logging import (
     CYCLE_MARKER,
+    MAIN_LOGGER_NAME,
     CorrelationIdFilter,
     CurrentStderrHandler,
     JsonLinesFormatter,
@@ -98,6 +99,14 @@ def _logged_line(logger_name: str) -> str:
         logging.getLogger(logger_name).warning("probe", extra={"step": 1})
     line: str = captured_stderr.getvalue()
     return line
+
+
+def _logged_info_lines(logger_name: str) -> List[str]:
+    bind_correlation_id("end-to-end")
+    with patch("sys.stderr", new=io.StringIO()) as captured_stderr:
+        logging.getLogger(logger_name).info("probe")
+    lines: List[str] = captured_stderr.getvalue().splitlines()
+    return lines
 
 
 @pytest.fixture
@@ -335,3 +344,52 @@ class TestConfigureLogging:
         line = contextvars.Context().run(_logged_line, "another_library.probe")
 
         assert_that(line).does_not_contain("correlation_id")
+
+    def test_should_attach_one_json_handler_to_main_logger_when_configured_twice_for_a_script(
+        self, bare_package_logger: logging.Logger, bare_main_logger: logging.Logger
+    ) -> None:
+        configure_logging(attach_main_logger=True)
+        configure_logging(attach_main_logger=True)
+
+        assert_that(_json_handlers(bare_main_logger)).is_length(1)
+
+    def test_should_set_given_main_logger_level_when_configured_for_a_script(
+        self, bare_package_logger: logging.Logger, bare_main_logger: logging.Logger
+    ) -> None:
+        configure_logging(logging.WARNING, attach_main_logger=True)
+
+        assert_that(bare_main_logger.level).is_equal_to(logging.WARNING)
+
+    def test_should_leave_main_logger_without_handlers_when_configured_for_an_imported_command(
+        self, bare_package_logger: logging.Logger, bare_main_logger: logging.Logger
+    ) -> None:
+        configure_logging()
+
+        assert_that(bare_main_logger.handlers).is_empty()
+
+    def test_should_write_one_json_line_with_bound_id_when_main_logger_logs_info_for_a_script(
+        self, bare_package_logger: logging.Logger, bare_main_logger: logging.Logger
+    ) -> None:
+        configure_logging(attach_main_logger=True)
+        lines = contextvars.Context().run(_logged_info_lines, MAIN_LOGGER_NAME)
+
+        assert_that([_strict_json(line)["correlation_id"] for line in lines]).is_equal_to(["end-to-end"])
+
+    def test_should_write_one_json_line_when_package_logger_logs_info_for_a_script(
+        self, bare_package_logger: logging.Logger, bare_main_logger: logging.Logger
+    ) -> None:
+        configure_logging(attach_main_logger=True)
+        lines = contextvars.Context().run(_logged_info_lines, "colors_of_meaning.observability_probe")
+
+        assert_that([_strict_json(line)["message"] for line in lines]).is_equal_to(["probe"])
+
+    def test_should_leave_root_handlers_unchanged_when_configured_for_a_script(
+        self,
+        bare_package_logger: logging.Logger,
+        bare_main_logger: logging.Logger,
+        saved_root_logger: logging.Logger,
+    ) -> None:
+        handlers_before = list(saved_root_logger.handlers)
+        configure_logging(attach_main_logger=True)
+
+        assert_that(saved_root_logger.handlers).is_equal_to(handlers_before)
