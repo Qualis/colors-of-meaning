@@ -382,7 +382,6 @@ train_documents_projector() {
     --documents-dir "${DOCUMENTS_DIR}" \
     --mapper-type supervised \
     --select-on validation \
-    --paragraphs-per-work "${PARAGRAPHS_PER_WORK}" \
     --output-model "${DOCUMENTS_MODEL}" \
     --output-codebook "${DOCUMENTS_CODEBOOK}"
 }
@@ -513,6 +512,8 @@ stage_documents_rate_distortion() {
     --distance jensen_shannon \
     --max-samples 300 \
     --config configs/documents.yaml \
+    --model-path "${DOCUMENTS_MODEL}" \
+    --mapper-type supervised \
     --output-path reports/documents_rate_distortion.md \
     --figure-path reports/figures/documents_rate_distortion.png
 }

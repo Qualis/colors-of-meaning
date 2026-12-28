@@ -482,7 +482,7 @@ def _report_lines(
         "Each codec is swept across bit budgets and its native distortion recorded: color-VQ over",
         "grid resolutions (bits = log2(bins)), Product Quantization over subquantizers matched to the",
         "same bits, and gzip as a single data-dependent point. The color codec additionally records a",
-        "downstream retrieval accuracy at each budget, so the cost of compression is shown in both",
+        "k-NN classification accuracy at each budget, so the cost of compression is shown in both",
         "perceptual distortion (ΔE for color-VQ, MSE for gzip/PQ) and task accuracy at matched budgets.",
         "",
         _provenance_line(),

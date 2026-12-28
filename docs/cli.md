@@ -248,9 +248,20 @@ gzip and PQ — and optionally downstream accuracy at each budget.
 tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq \
   --with-accuracy --distance jensen_shannon wasserstein --seeds 42 43 44 --max-samples 1000 \
   --config configs/base.yaml --mapper-type supervised
-tox -e rate_distortion -- --source documents --documents-dir ./documents --with-accuracy
+tox -e rate_distortion -- --source documents --documents-dir documents --split-strategy work \
+  --min-paragraph-chars 200 --paragraphs-per-work 60 --validation-fraction 0.2 --test-fraction 0.2 \
+  --budgets 2 4 8 16 --methods color_vq gzip pq --with-accuracy --distance jensen_shannon \
+  --max-samples 300 --config configs/documents.yaml \
+  --model-path artifacts/models/projector_documents_valsel.pth --mapper-type supervised \
+  --output-path reports/documents_rate_distortion.md \
+  --figure-path reports/figures/documents_rate_distortion.png
 ```
 
+- `--config` (`configs/base.yaml`) — experiment configuration; its values fill the flags below that
+  say "the configured"
+- `--model-path` (`artifacts/models/projector.pth`), `--mapper-type` (`unconstrained`) — the
+  projector the color-VQ codec and its accuracy are measured with, loaded as the type it was
+  trained as
 - `--budgets` (`2 4 8 16`) — bins per dimension, not bits
 - `--dataset` (the configured `dataset.name`) — `ag_news`, `imdb`, `newsgroups`
 - `--methods` (`color_vq gzip pq`), `--with-accuracy` (off), `--distance` (the configured
@@ -270,8 +281,9 @@ colour codec alone. A single (distance, seed) cell writes no diagnosis, because 
 attribute the shape of the curve.
 
 The first command uses the settings `./bin/generate` uses, so it rewrites the committed
-`reports/rate_distortion.md` and its figure. The second writes to the same default paths; pass
-`--output-path` and `--figure-path` to keep it from replacing them.
+`reports/rate_distortion.md` and its figure. The second is `./bin/generate`'s documents stage: it
+measures the documents projector over the authored corpus and rewrites the committed
+`reports/documents_rate_distortion.md` and its figure.
 
 ### `compare_objectives`
 

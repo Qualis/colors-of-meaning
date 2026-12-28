@@ -170,12 +170,10 @@ frontier against gzip and Product Quantization at matched budgets. Color-VQ's me
 Earth-Mover distance over 3 seeds, downstream accuracy rises with the budget up to 9 bits, 0.7967,
 and is 0.7970 at 12. Jensen-Shannon is the exception — it peaks at 9 bits (0.7777) and falls to
 0.7313 at 12 — because at 4,096 bins a 1-3 sentence item is a ~3-hot histogram and JS saturates
-on disjoint supports. The earlier reading of that drop as a cost of the
-bit budget was a metric artifact — [`reports/rate_distortion.md`](reports/rate_distortion.md), and
-the same sweep over the authored corpus in
-[`reports/documents_rate_distortion.md`](reports/documents_rate_distortion.md). The figure plots
-only the first sweep, Jensen-Shannon at seed 42, so its accuracy line peaks at 9 bits; the 3-seed
-means quoted here are in the report's rate-accuracy diagnosis table.
+on disjoint supports. The earlier reading of that drop as a cost of the bit budget was a metric
+artifact — [`reports/rate_distortion.md`](reports/rate_distortion.md). The figure plots only the
+first sweep, Jensen-Shannon at seed 42, so its accuracy line peaks at 9 bits; the 3-seed means
+quoted here are in the report's rate-accuracy diagnosis table.
 
 ```bash
 tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq --with-accuracy --distance jensen_shannon wasserstein --seeds 42 43 44 --max-samples 1000 --config configs/base.yaml --mapper-type supervised
@@ -430,9 +428,12 @@ directory names the author and becomes the label, Project Gutenberg boilerplate 
 paragraphs become samples. Whole works are held out per author into train / validation / test
 (0.2 / 0.2 by default, so roughly 60/20/20). Authors with fewer than three works fall back to a
 paragraph-level split, and authors yielding fewer than three qualifying paragraphs are skipped.
+The first command is `./bin/generate`'s documents rate-distortion stage: it measures the documents
+projector and rewrites
+[`reports/documents_rate_distortion.md`](reports/documents_rate_distortion.md) and its figure.
 
 ```bash
-tox -e rate_distortion -- --source documents --documents-dir ./documents --with-accuracy
+tox -e rate_distortion -- --source documents --documents-dir documents --split-strategy work --min-paragraph-chars 200 --paragraphs-per-work 60 --validation-fraction 0.2 --test-fraction 0.2 --budgets 2 4 8 16 --methods color_vq gzip pq --with-accuracy --distance jensen_shannon --max-samples 300 --config configs/documents.yaml --model-path artifacts/models/projector_documents_valsel.pth --mapper-type supervised --output-path reports/documents_rate_distortion.md --figure-path reports/figures/documents_rate_distortion.png
 tox -e authorship -- --config configs/documents.yaml --mapper-type supervised --paragraphs-per-work 60
 ```
 

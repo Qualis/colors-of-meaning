@@ -4,7 +4,7 @@ The ~1024:1 headline is one operating point; this report measures the whole fron
 Each codec is swept across bit budgets and its native distortion recorded: color-VQ over
 grid resolutions (bits = log2(bins)), Product Quantization over subquantizers matched to the
 same bits, and gzip as a single data-dependent point. The color codec additionally records a
-downstream retrieval accuracy at each budget, so the cost of compression is shown in both
+k-NN classification accuracy at each budget, so the cost of compression is shown in both
 perceptual distortion (ΔE for color-VQ, MSE for gzip/PQ) and task accuracy at matched budgets.
 
 Library versions: numpy 2.4.6, scikit-learn 1.9.1.
@@ -79,5 +79,5 @@ The inversion appears only under `jensen_shannon`, so it is a metric artifact ra
 ## Reproduce
 
 ```bash
-tox -e rate_distortion -- --dataset ag_news --budgets 2 4 8 16 --methods color_vq gzip pq --with-accuracy --distance jensen_shannon wasserstein --seeds 42 43 44 --max-samples 1000 --config configs/base.yaml --output-path reports/rate_distortion.md --figure-path reports/figures/rate_distortion.png
+tox -e rate_distortion -- --config configs/base.yaml --dataset ag_news --source dataset --documents-dir ./documents --min-paragraph-chars 200 --paragraphs-per-work 60 --split-strategy work --validation-fraction 0.2 --test-fraction 0.2 --budgets 2 4 8 16 --methods color_vq gzip pq --model-path artifacts/models/projector.pth --mapper-type supervised --distance jensen_shannon wasserstein --seeds 42 43 44 --k-neighbors 5 --with-accuracy --max-samples 1000 --output-path reports/rate_distortion.md --figure-path reports/figures/rate_distortion.png
 ```

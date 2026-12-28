@@ -46,6 +46,11 @@ from colors_of_meaning.interface.cli.flag_resolution import resolve_flags
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.rate_distortion"
+COLOUR_ACCURACY_SENTENCE = (
+    "The color codec additionally records a k-NN classification accuracy at each budget, so the cost of "
+    "compression is shown in both perceptual distortion (ΔE for color-VQ, MSE for gzip/PQ) and task accuracy at "
+    "matched budgets."
+)
 
 
 def _frontier() -> RateDistortionFrontier:
@@ -214,6 +219,10 @@ class TestBuildDatasetRepository:
         assert (result, registry.call_args.args) == (registry.return_value, ("newsgroups",))
 
 
+def _report_prose(report_path: Path) -> str:
+    return " ".join(report_path.read_text(encoding="utf-8").splitlines())
+
+
 def _reproduce_tokens(report_path: Path) -> list:
     lines = report_path.read_text(encoding="utf-8").splitlines()
     return shlex.split(lines[lines.index("```bash") + 1])
@@ -297,6 +306,15 @@ class TestRateDistortionCli:
         main(context.args)
 
         assert "Rate-distortion frontier" in (tmp_path / "rate_distortion.md").read_text()
+
+    def test_should_call_the_colour_codecs_accuracy_k_nn_classification_accuracy_when_writing_the_report(
+        self, mocker, tmp_path
+    ) -> None:
+        context = self._setup(mocker, tmp_path, _frontier())
+
+        main(context.args)
+
+        assert COLOUR_ACCURACY_SENTENCE in _report_prose(tmp_path / "rate_distortion.md")
 
     def test_should_record_the_with_accuracy_flag_in_the_reproduce_command(self, mocker, tmp_path) -> None:
         context = self._setup(mocker, tmp_path, _frontier(), with_accuracy=True)
