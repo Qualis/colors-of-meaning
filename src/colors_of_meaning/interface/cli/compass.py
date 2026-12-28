@@ -21,7 +21,7 @@ from colors_of_meaning.shared.outline_parser import parse_outline
 from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
-from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +34,12 @@ class CompassArgs:
     config: str = "configs/structured.yaml"
     model_path: str = "artifacts/models/structured_projector.pth"
     codebook_name: str = "codebook_4096"
-    min_beat_chars: int = 200
-    drift_threshold: float = 25.0
+    min_beat_chars: Annotated[FromConfig[int], ConfigPath("compass.min_beat_chars")] = None
+    drift_threshold: Annotated[FromConfig[float], ConfigPath("compass.drift_threshold")] = None
     mapper: Literal["structured", "plain"] = "structured"
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
-    output_path: str = "reports/story_compass.md"
-    figure_path: str = "reports/figures/story_compass.png"
+    output_path: Annotated[FromConfig[str], ConfigPath("compass.report_path")] = None
+    figure_path: Annotated[FromConfig[str], ConfigPath("compass.figure_path")] = None
 
 
 def _read_outline(outline_path: str, min_beat_chars: int) -> List[NarrativeBeat]:
@@ -105,7 +105,8 @@ def _reproduce_command(args: CompassArgs) -> str:
 
 
 def _report_lines(args: CompassArgs, arc: NarrativeArc) -> List[str]:
-    flagged = arc.flagged_beats(args.drift_threshold)
+    threshold = filled(args.drift_threshold)
+    flagged = arc.flagged_beats(threshold)
     return [
         "# Narrative color compass",
         "",
@@ -114,7 +115,7 @@ def _report_lines(args: CompassArgs, arc: NarrativeArc) -> List[str]:
         "sentence colours, which would cancel chroma. What each axis is shown to carry is measured in",
         "`reports/interpretability.md`. Drift is the perceptual distance between consecutive beat",
         "colour histograms; coherence is each beat's distance to the whole-book palette. Beats whose",
-        f"coherence exceeds the threshold ({args.drift_threshold:g}, metric: {args.distance}) are flagged.",
+        f"coherence exceeds the threshold ({threshold:g}, metric: {args.distance}) are flagged.",
         "",
         _provenance_line(),
         "",
@@ -122,7 +123,7 @@ def _report_lines(args: CompassArgs, arc: NarrativeArc) -> List[str]:
         "",
         "## Per-beat arc",
         "",
-        *_beat_rows(arc, args.drift_threshold),
+        *_beat_rows(arc, threshold),
         "",
         "## Reproduce",
         "",
@@ -134,7 +135,7 @@ def _report_lines(args: CompassArgs, arc: NarrativeArc) -> List[str]:
 
 
 def _write_report(args: CompassArgs, arc: NarrativeArc) -> None:
-    destination = Path(args.output_path)
+    destination = Path(filled(args.output_path))
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text("\n".join(_report_lines(args, arc)), encoding="utf-8")
     print(f"Saved {args.output_path}")
@@ -147,7 +148,7 @@ def _render_figure(arc: NarrativeArc, figure_path: str) -> None:
 
 def _print_table(args: CompassArgs, arc: NarrativeArc) -> None:
     print("\n=== Narrative Color Compass ===")
-    for line in _beat_rows(arc, args.drift_threshold):
+    for line in _beat_rows(arc, filled(args.drift_threshold)):
         print(line)
 
 
@@ -173,14 +174,14 @@ def main(args: CompassArgs) -> None:
 
 def _chart_compass(args: CompassArgs, config: SynestheticConfig) -> None:
     correlation_id = current_correlation_id()
-    beats = _read_outline(args.outline, args.min_beat_chars)
+    beats = _read_outline(args.outline, filled(args.min_beat_chars))
     if not beats:
         raise ValueError(f"No beats parsed from outline: {args.outline}")
     _log_startup(args, config, correlation_id, len(beats))
     arc = _build_use_case(args, config).execute(beats)
     _print_table(args, arc)
     _write_report(args, arc)
-    _render_figure(arc, args.figure_path)
+    _render_figure(arc, filled(args.figure_path))
 
 
 if __name__ == "__main__":

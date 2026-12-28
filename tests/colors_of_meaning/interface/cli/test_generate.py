@@ -1,6 +1,6 @@
 from contextlib import ExitStack
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -25,7 +25,6 @@ from colors_of_meaning.interface.cli.generate import (
     _build_mapper,
     _build_narrative_arc_analyzer,
     _build_use_case,
-    _generation_config,
     _read_summary,
     _slugify,
     _strip_leading_heading,
@@ -97,23 +96,6 @@ class TestReadSummary:
     def test_should_raise_when_no_summary_is_provided(self) -> None:
         with pytest.raises(ValueError):
             _read_summary(GenerateArgs())
-
-
-class TestGenerationConfig:
-    def test_should_override_the_model_from_args(self) -> None:
-        config = _config()
-
-        assert _generation_config(GenerateArgs(model="claude-custom"), config).model == "claude-custom"
-
-    def test_should_override_the_configured_effort_when_effort_is_given_in_args(self) -> None:
-        config = _config(**{"generation.effort": "low"})
-
-        assert_that(_generation_config(GenerateArgs(effort="max"), config).effort).is_equal_to("max")
-
-    def test_should_keep_the_configured_token_budgets(self) -> None:
-        config = _config(**{"generation.outline_max_tokens": 999})
-
-        assert _generation_config(GenerateArgs(), config).outline_max_tokens == 999
 
 
 class TestBuildMapper:
@@ -294,3 +276,138 @@ class TestGenerateMain:
         )
 
         assert distance_factory.call_args.args[0] == "wasserstein"
+
+
+class GenerateRun(NamedTuple):
+    text_generator: Mock
+    use_case_class: Mock
+    renderer: Mock
+
+
+def _generate_run(args: GenerateArgs, config: SynestheticConfig) -> GenerateRun:
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
+        text_generator = stack.enter_context(patch(f"{MODULE}.AnthropicTextGeneratorAdapter"))
+        stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+        use_case_class = stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
+        use_case_class.return_value.execute.return_value = _book()
+        renderer = stack.enter_context(patch(f"{MODULE}.MatplotlibFigureRenderer"))
+        stack.enter_context(patch("builtins.print"))
+        main(args)
+    return GenerateRun(text_generator, use_case_class, renderer)
+
+
+def _summary_args(tmp_path: Path, **fields: Any) -> GenerateArgs:
+    return GenerateArgs(
+        summary="A quiet town.",
+        output_dir=str(tmp_path / "book"),
+        figure_path=str(tmp_path / "fig.png"),
+        **fields,
+    )
+
+
+def _generator_model(run: GenerateRun) -> object:
+    return run.text_generator.call_args.args[0].model
+
+
+def _generator_effort(run: GenerateRun) -> object:
+    return run.text_generator.call_args.args[0].effort
+
+
+def _specified_beats(run: GenerateRun) -> object:
+    return run.use_case_class.return_value.execute.call_args.args[0].num_beats
+
+
+def _specified_words_per_beat(run: GenerateRun) -> object:
+    return run.use_case_class.return_value.execute.call_args.args[0].words_per_beat
+
+
+def _use_case_retry_budget(run: GenerateRun) -> object:
+    return run.use_case_class.call_args.kwargs["retry_budget"]
+
+
+def _use_case_drift_threshold(run: GenerateRun) -> object:
+    return run.use_case_class.call_args.kwargs["drift_threshold"]
+
+
+CONFIGURED_GENERATION_FIELDS = [
+    ("generation.model", "claude-configured", _generator_model),
+    ("generation.effort", "low", _generator_effort),
+    ("generation.num_beats", 5, _specified_beats),
+    ("generation.words_per_beat", 250, _specified_words_per_beat),
+    ("generation.retry_budget", 4, _use_case_retry_budget),
+    ("generation.drift_threshold", 31.5, _use_case_drift_threshold),
+]
+
+CONFIGURED_MODEL_AND_EFFORT = {"generation.model": "claude-configured", "generation.effort": "low"}
+
+
+def _logged_generation_settings(caplog: pytest.LogCaptureFixture) -> Dict[str, object]:
+    startup = next(vars(record) for record in caplog.records if record.name == MODULE)
+    return {path: startup[path.removeprefix("generation.")] for path, _, _ in CONFIGURED_GENERATION_FIELDS}
+
+
+class TestGenerationConfigSection:
+    @pytest.mark.parametrize(
+        ("path", "configured", "reached"),
+        CONFIGURED_GENERATION_FIELDS,
+        ids=[row[0] for row in CONFIGURED_GENERATION_FIELDS],
+    )
+    def test_should_reach_the_book_with_the_configured_value_when_its_generation_flag_is_omitted(
+        self, tmp_path: Path, path: str, configured: object, reached: Callable[[GenerateRun], object]
+    ) -> None:
+        run = _generate_run(_summary_args(tmp_path), _config(**{path: configured}))
+
+        assert reached(run) == configured
+
+    def test_should_name_the_configured_model_and_effort_in_the_arc_report_when_their_flags_are_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        _generate_run(_summary_args(tmp_path), _config(**CONFIGURED_MODEL_AND_EFFORT))
+
+        assert "Model: claude-configured (effort low)." in (tmp_path / "book" / "arc.md").read_text()
+
+    def test_should_log_the_configured_generation_settings_when_their_flags_are_omitted(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        configured = {path: value for path, value, _ in CONFIGURED_GENERATION_FIELDS}
+        with caplog.at_level("INFO", logger=MODULE):
+            _generate_run(_summary_args(tmp_path), _config(**configured))
+
+        assert _logged_generation_settings(caplog) == configured
+
+    def test_should_hand_the_text_generator_the_configured_generation_section_when_no_generation_flag_is_given(
+        self, tmp_path: Path
+    ) -> None:
+        config = _config(**{"generation.outline_max_tokens": 999, "generation.prose_max_tokens": 1234})
+
+        run = _generate_run(_summary_args(tmp_path), config)
+
+        assert run.text_generator.call_args.args[0] == config.generation
+
+    def test_should_write_with_the_given_model_over_the_configured_one_when_the_flag_is_given(
+        self, tmp_path: Path
+    ) -> None:
+        run = _generate_run(
+            _summary_args(tmp_path, model="claude-given"), _config(**{"generation.model": "claude-configured"})
+        )
+
+        assert _generator_model(run) == "claude-given"
+
+    def test_should_render_the_book_figure_not_the_configured_compass_figure_when_the_figure_path_flag_is_omitted(
+        self, tmp_path: Path
+    ) -> None:
+        args = GenerateArgs(summary="A quiet town.", output_dir=str(tmp_path / "book"))
+
+        run = _generate_run(args, _config(**{"compass.figure_path": str(tmp_path / "compass.png")}))
+
+        assert run.renderer.return_value.render_narrative_arc.call_args.args[1] == "reports/figures/story_book.png"
+
+    def test_should_keep_the_uncalibrated_generation_threshold_when_the_default_config_carries_the_compass_calibration(
+        self, tmp_path: Path
+    ) -> None:
+        args = _summary_args(tmp_path)
+
+        run = _generate_run(args, SynestheticConfig.from_yaml(str(REPOSITORY_ROOT / args.config)))
+
+        assert _use_case_drift_threshold(run) == 25.0

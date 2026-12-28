@@ -31,3 +31,7 @@ structured_mapper:
   gamma: 1.0
   num_clusters: 16
   max_chroma: 128.0
+
+compass:
+  drift_threshold: 48.2
+  min_beat_chars: 200

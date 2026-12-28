@@ -843,7 +843,11 @@ COMMITTED_CONFIG_SETTINGS: Dict[str, Dict[str, Any]] = {
         "dataset.max_samples": 4000,
         "supervised_mapper.num_classes": 20,
     },
-    "configs/structured.yaml": {"dataset.max_samples": 12000},
+    "configs/structured.yaml": {
+        "dataset.max_samples": 12000,
+        "compass.drift_threshold": 48.2,
+        "compass.min_beat_chars": 200,
+    },
     "configs/supervised.yaml": {"dataset.max_samples": 12000},
     PACKAGED_BASE_CONFIG: {"dataset.max_samples": 12000},
 }

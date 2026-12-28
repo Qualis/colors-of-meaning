@@ -494,20 +494,25 @@ threshold are flagged. Never calls an external service.
 ```bash
 tox -e compass -- --outline outlines/sample_story.md --config configs/structured.yaml \
   --model-path artifacts/models/structured_projector.pth --codebook-name codebook_4096 \
-  --mapper structured --distance wasserstein --min-beat-chars 200 --drift-threshold 48.2
+  --mapper structured --distance wasserstein
 ```
 
-- `--outline` (`outlines/sample_story.md`), `--min-beat-chars` (`200`)
+- `--outline` (`outlines/sample_story.md`), `--config` (`configs/structured.yaml`) — its `compass`
+  section fills the flags below that say so
+- `--min-beat-chars` (the configured `compass.min_beat_chars`, `200` in `configs/structured.yaml`)
 - `--mapper` (`structured`) — or `plain`; `--distance` (the configured `distance.metric`) —
   `wasserstein`, `sinkhorn`, `jensen_shannon`, `cosine`
-- `--drift-threshold` (`25.0`) — metric- and corpus-dependent; the `25.0` default is uncalibrated
-- `--output-path` (`reports/story_compass.md`), `--figure-path`
-  (`reports/figures/story_compass.png`)
+- `--drift-threshold` (the configured `compass.drift_threshold`, `48.2` in
+  `configs/structured.yaml`) — metric- and corpus-dependent; the schema's `25.0`, used when a
+  config sets none, is uncalibrated
+- `--output-path` (the configured `compass.report_path`, `reports/story_compass.md`),
+  `--figure-path` (the configured `compass.figure_path`, `reports/figures/story_compass.png`)
 
 A threshold holds only for the metric and outline it was calibrated on. The committed sample's
 `48.2` is a demo calibration, not a constant: it is the midpoint between the off-key beat's
-coherence and the highest in-topic coherence under the shipped `wasserstein` distance. Recalibrate
-it with the same rule when the distance or the outline changes.
+coherence and the highest in-topic coherence under the shipped `wasserstein` distance. It lives in
+`configs/structured.yaml`'s `compass` section, so the command above needs no threshold flag.
+Recalibrate it with the same rule when the distance or the outline changes.
 
 ### `grounding`
 
@@ -522,11 +527,13 @@ tox -e grounding -- --sample samples/rag_grounding.yaml --config configs/base.ya
   --mapper plain --distance wasserstein --threshold 25
 ```
 
-- `--sample` (`samples/rag_grounding.yaml`) — question, retrieved passages, and candidate answers
-- `--threshold` (`25.0`) — metric- and corpus-dependent; the `25.0` default is uncalibrated
+- `--sample` (the configured `grounding.sample_path`, `samples/rag_grounding.yaml`) — question,
+  retrieved passages, and candidate answers
+- `--threshold` (the configured `grounding.threshold`, `25.0`) — metric- and corpus-dependent;
+  `25.0` is uncalibrated
 - `--mapper` (`plain`), `--distance` (the configured `distance.metric`) — `wasserstein`,
   `sinkhorn`, `jensen_shannon`, `cosine`
-- `--output-path` (`reports/grounding_audit.md`)
+- `--output-path` (the configured `grounding.report_path`, `reports/grounding_audit.md`)
 
 A large divergence means the answer is topically unsupported by the retrieved passages. A small
 one does not certify factual correctness — only that the answer's color distribution lies within
@@ -553,9 +560,16 @@ tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends
 ```
 
 - `--summary`, or `--summary-file` to read it from disk
-- `--num-beats` (`8`), `--words-per-beat` (`400`), `--tone` (empty)
-- `--retry-budget` (`2`), `--drift-threshold` (`25.0`) — uncalibrated, as under `compass`
-- `--model` (`claude-opus-4-8`), `--effort` (`high`) — or `low`, `medium`, `xhigh`, `max`
+- `--config` (`configs/structured.yaml`) — its `generation` section fills the flags below that say
+  so; its `compass` section is not read
+- `--num-beats` (the configured `generation.num_beats`, `8`), `--words-per-beat` (the configured
+  `generation.words_per_beat`, `400`), `--tone` (empty)
+- `--retry-budget` (the configured `generation.retry_budget`, `2`), `--drift-threshold` (the
+  configured `generation.drift_threshold`, `25.0`) — uncalibrated: compass's `48.2` in
+  `configs/structured.yaml` is calibrated for the committed outline and does not carry over to
+  `generate`
+- `--model` (the configured `generation.model`, `claude-opus-4-8`), `--effort` (the configured
+  `generation.effort`, `high`) — or `low`, `medium`, `xhigh`, `max`
 - `--mapper` (`structured`), `--distance` (the configured `distance.metric`) — `wasserstein`,
   `sinkhorn`, `jensen_shannon`, `cosine`
 - `--output-dir` (`reports/book`), `--figure-path` (`reports/figures/story_book.png`)

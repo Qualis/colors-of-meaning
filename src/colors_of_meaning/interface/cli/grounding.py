@@ -23,7 +23,7 @@ from colors_of_meaning.interface.cli.codebook_loading import load_codebook
 from colors_of_meaning.shared.synesthetic_config import DistanceMetric, SynestheticConfig
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.interface.cli.entry_point import run_cli
-from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, resolve_flags
+from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConfig, filled, resolve_flags
 
 logger = logging.getLogger(__name__)
 
@@ -58,14 +58,14 @@ class GroundingPipeline:
 
 @dataclass
 class GroundingArgs:
-    sample: str = "samples/rag_grounding.yaml"
+    sample: Annotated[FromConfig[str], ConfigPath("grounding.sample_path")] = None
     config: str = "configs/base.yaml"
     model_path: str = "artifacts/models/projector.pth"
     codebook_name: str = "codebook_4096"
     mapper: Literal["structured", "plain"] = "plain"
-    threshold: float = 25.0
+    threshold: Annotated[FromConfig[float], ConfigPath("grounding.threshold")] = None
     distance: Annotated[FromConfig[DistanceMetric], ConfigPath("distance.metric")] = None
-    output_path: str = "reports/grounding_audit.md"
+    output_path: Annotated[FromConfig[str], ConfigPath("grounding.report_path")] = None
 
 
 def _load_sample(sample_path: str) -> RagSample:
@@ -141,7 +141,7 @@ def _report_lines(args: GroundingArgs, sample: RagSample, audited: List[AuditedA
         "measured against the uniform **mixture** of the retrieved passages' colour distributions (never a",
         "chroma-cancelling mean of Lab colours). The grounding divergence is the perceptual distance between",
         f"the answer's colour mass and the retrieved evidence ({args.distance}); answers above the threshold",
-        f"({args.threshold:g}) are flagged as off-context.",
+        f"({filled(args.threshold):g}) are flagged as off-context.",
         "",
         "**This is a distributional off-context signal, not a factuality or citation checker.** A large",
         "divergence is a strong smell that the answer is topically unsupported by the retrieved passages. A",
@@ -170,7 +170,7 @@ def _report_lines(args: GroundingArgs, sample: RagSample, audited: List[AuditedA
 
 
 def _write_report(args: GroundingArgs, sample: RagSample, audited: List[AuditedAnswer]) -> None:
-    destination = Path(args.output_path)
+    destination = Path(filled(args.output_path))
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text("\n".join(_report_lines(args, sample, audited)), encoding="utf-8")
     print(f"Saved {args.output_path}")
@@ -198,7 +198,7 @@ def _log_startup(args: GroundingArgs, config: SynestheticConfig, sample: RagSamp
 
 
 def _audited_sample(args: GroundingArgs, config: SynestheticConfig, sample: RagSample) -> List[AuditedAnswer]:
-    return _audit(_build_pipeline(args, config), sample, args.threshold)
+    return _audit(_build_pipeline(args, config), sample, filled(args.threshold))
 
 
 def main(args: GroundingArgs) -> None:
@@ -207,7 +207,7 @@ def main(args: GroundingArgs) -> None:
 
 
 def _audit_grounding(args: GroundingArgs, config: SynestheticConfig) -> None:
-    sample = _load_sample(args.sample)
+    sample = _load_sample(filled(args.sample))
     if not sample.answers:
         raise ValueError(f"No candidate answers found in sample: {args.sample}")
     _log_startup(args, config, sample)
