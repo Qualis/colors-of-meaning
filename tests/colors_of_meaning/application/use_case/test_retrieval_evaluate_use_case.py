@@ -2,7 +2,7 @@ import itertools
 from typing import Dict, List, Tuple
 
 import pytest
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 from colors_of_meaning.application.use_case.retrieval_evaluate_use_case import RetrievalEvaluateUseCase
 from colors_of_meaning.domain.model.chance_floor import ChanceFloor
@@ -159,6 +159,24 @@ class TestRetrievalEvaluateUseCase:
         use_case.execute(max_samples=50, seed=7)
 
         repository.get_samples.assert_any_call(split="train", max_samples=50, seed=7)
+
+    def test_should_draw_the_given_split_names_when_the_use_case_is_built_with_them(self) -> None:
+        repository = _dataset_repository([_sample("t0", 0, "validation")], [_sample("q0", 0, "train")])
+        use_case = RetrievalEvaluateUseCase(
+            _StubRetriever({}),
+            SklearnMetricsCalculator(),
+            repository,
+            [1],
+            train_split="validation",
+            test_split="train",
+        )
+
+        use_case.execute(max_samples=50, seed=7)
+
+        assert repository.get_samples.call_args_list == [
+            call(split="validation", max_samples=50, seed=7),
+            call(split="train", max_samples=50, seed=7),
+        ]
 
     def test_should_pass_bits_per_token_to_the_metrics_calculator(self) -> None:
         metrics_calculator = Mock()

@@ -189,7 +189,13 @@ def _print_retrieval_results(args: EvalArgs, config: SynestheticConfig, evaluati
 
 def _run_classification(args: EvalArgs, config: SynestheticConfig, dataset_repo: DatasetRepository) -> None:
     classifier, bits_per_token = _create_classifier(args, config)
-    evaluate_use_case = EvaluateUseCase(classifier, SklearnMetricsCalculator(), dataset_repo)
+    evaluate_use_case = EvaluateUseCase(
+        classifier,
+        SklearnMetricsCalculator(),
+        dataset_repo,
+        train_split=config.dataset.train_split,
+        test_split=config.dataset.test_split,
+    )
     max_samples = config.dataset.max_samples
     limit_msg = f" (limited to {max_samples} samples per split)" if max_samples else ""
     print(f"Evaluating on {_dataset_label(args, config)} with {args.method} method{limit_msg}...")
@@ -202,7 +208,14 @@ def _run_classification(args: EvalArgs, config: SynestheticConfig, dataset_repo:
 def _run_retrieval(args: EvalArgs, config: SynestheticConfig, dataset_repo: DatasetRepository) -> None:
     retriever: Retriever
     retriever, bits_per_token = _create_retriever(args, config)
-    use_case = RetrievalEvaluateUseCase(retriever, SklearnMetricsCalculator(), dataset_repo, args.k_values)
+    use_case = RetrievalEvaluateUseCase(
+        retriever,
+        SklearnMetricsCalculator(),
+        dataset_repo,
+        args.k_values,
+        train_split=config.dataset.train_split,
+        test_split=config.dataset.test_split,
+    )
     max_samples = config.dataset.max_samples
     limit_msg = f" (limited to {max_samples} samples per split)" if max_samples else ""
     print(f"Evaluating retrieval on {_dataset_label(args, config)} with {args.method} method{limit_msg}...")

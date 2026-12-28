@@ -104,7 +104,7 @@ def _run_codebook_visualization(args: VisualizeArgs, config: SynestheticConfig) 
 
 def _run_histograms_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
     dataset_repo = _setup_dataset(config.dataset.name)
-    samples = dataset_repo.get_samples(split="test", max_samples=args.max_samples)
+    samples = dataset_repo.get_samples(split=config.dataset.test_split, max_samples=args.max_samples)
     label_names = dataset_repo.get_label_names()
 
     print(f"Encoding {len(samples)} documents...")
@@ -121,7 +121,7 @@ def _run_histograms_visualization(args: VisualizeArgs, config: SynestheticConfig
 
 def _run_projection_visualization(args: VisualizeArgs, config: SynestheticConfig) -> None:
     dataset_repo = _setup_dataset(config.dataset.name)
-    samples = dataset_repo.get_samples(split="test", max_samples=args.max_samples)
+    samples = dataset_repo.get_samples(split=config.dataset.test_split, max_samples=args.max_samples)
     label_names = dataset_repo.get_label_names()
 
     print(f"Encoding {len(samples)} documents...")
@@ -140,8 +140,8 @@ def _run_confusion_matrix_visualization(args: VisualizeArgs, config: Synesthetic
     dataset_repo = _setup_dataset(config.dataset.name)
     label_names = dataset_repo.get_label_names()
 
-    train_samples = dataset_repo.get_samples(split="train", max_samples=args.max_samples)
-    test_samples = dataset_repo.get_samples(split="test", max_samples=args.max_samples)
+    train_samples = dataset_repo.get_samples(split=config.dataset.train_split, max_samples=args.max_samples)
+    test_samples = dataset_repo.get_samples(split=config.dataset.test_split, max_samples=args.max_samples)
 
     classifier = _create_classifier(args, config)
     print(f"Fitting {args.method} classifier on {len(train_samples)} samples...")

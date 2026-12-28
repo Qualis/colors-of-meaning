@@ -202,6 +202,7 @@ def _build_mapper(arm: str, seed: int, config: SynestheticConfig) -> PyTorchColo
         seed=seed,
         structure_objective=_arm_objective(arm),
         constrain_to_lab=arm not in UNCONSTRAINED_HEAD_ARMS,
+        batch_size=config.training.batch_size,
     )
 
 
@@ -274,7 +275,13 @@ def _build_evaluate_factory(
             create_distance_calculator(config.distance.metric, codebook, config.distance),
             k=args.k_neighbors,
         )
-        return EvaluateUseCase(classifier, SklearnMetricsCalculator(), create_dataset_repository(config.dataset.name))
+        return EvaluateUseCase(
+            classifier,
+            SklearnMetricsCalculator(),
+            create_dataset_repository(config.dataset.name),
+            train_split=config.dataset.train_split,
+            test_split=config.dataset.test_split,
+        )
 
     return build
 
@@ -294,7 +301,12 @@ def _build_retrieval_factory(
             create_distance_calculator(config.distance.metric, codebook, config.distance),
         )
         return RetrievalEvaluateUseCase(
-            retriever, SklearnMetricsCalculator(), create_dataset_repository(config.dataset.name), args.k_values
+            retriever,
+            SklearnMetricsCalculator(),
+            create_dataset_repository(config.dataset.name),
+            args.k_values,
+            train_split=config.dataset.train_split,
+            test_split=config.dataset.test_split,
         )
 
     return build

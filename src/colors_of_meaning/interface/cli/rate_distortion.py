@@ -177,7 +177,13 @@ def _build_evaluate_factory(
         classifier = ColorHistogramClassifier(
             embedding_adapter, encode_use_case, distance_calculator, k=args.k_neighbors
         )
-        return EvaluateUseCase(classifier, SklearnMetricsCalculator(), dataset_repository)
+        return EvaluateUseCase(
+            classifier,
+            SklearnMetricsCalculator(),
+            dataset_repository,
+            train_split=config.dataset.train_split,
+            test_split=config.dataset.test_split,
+        )
 
     return build
 

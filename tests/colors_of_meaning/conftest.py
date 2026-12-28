@@ -1,11 +1,14 @@
 import logging
-from typing import Iterator, List
+from typing import Any, Callable, Iterator, List
 
+import numpy.typing as npt
 import pytest
 import torch
 
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.infrastructure.observability.json_logging import PACKAGE_LOGGER_NAME
+
+TrainingBatchSizes = Callable[[Any, npt.NDArray], List[int]]
 
 
 @pytest.fixture
@@ -41,3 +44,24 @@ def bare_package_logger() -> Iterator[logging.Logger]:
     finally:
         package_logger.handlers[:] = saved_handlers
         package_logger.setLevel(saved_level)
+
+
+def _first_linear_layer(mapper: Any) -> torch.nn.Linear:
+    return next(module for module in mapper.network.modules() if isinstance(module, torch.nn.Linear))
+
+
+def _train_one_epoch_recording_batch_sizes(mapper: Any, embeddings: npt.NDArray) -> List[int]:
+    batch_sizes: List[int] = []
+    hook = _first_linear_layer(mapper).register_forward_pre_hook(
+        lambda _layer, inputs: batch_sizes.append(len(inputs[0]))
+    )
+    try:
+        mapper.train(embeddings, epochs=1, learning_rate=0.01)
+    finally:
+        hook.remove()
+    return batch_sizes
+
+
+@pytest.fixture
+def training_batch_sizes() -> TrainingBatchSizes:
+    return _train_one_epoch_recording_batch_sizes

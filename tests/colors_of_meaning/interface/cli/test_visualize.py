@@ -23,6 +23,10 @@ SAMPLES_BY_SPLIT = {
         EvaluationSample(text="election night", label=0, split="test"),
         EvaluationSample(text="final score", label=1, split="test"),
     ],
+    "validation": [
+        EvaluationSample(text="trade deal", label=0, split="validation"),
+        EvaluationSample(text="cup final", label=1, split="validation"),
+    ],
 }
 
 
@@ -38,6 +42,7 @@ def _configured(**overrides: object) -> SynestheticConfig:
 
 
 DEFAULT_CONFIG = SynestheticConfig()
+OTHER_SPLITS_CONFIG = _configured(**{"dataset.train_split": "validation", "dataset.test_split": "train"})
 
 
 def _run_document_visualization(args: VisualizeArgs, config: SynestheticConfig = DEFAULT_CONFIG) -> SimpleNamespace:
@@ -194,6 +199,24 @@ class TestVisualizeDatasetSetup:
         patched = _run_document_visualization(VisualizeArgs(visualization_type="projection", dataset="imdb"))
 
         assert patched.print.call_args_list[0] == call("Loading IMDB dataset...")
+
+
+class TestVisualizeConfiguredSplits:
+    @pytest.mark.parametrize("visualization_type", ["histograms", "projection"])
+    def test_should_encode_the_configured_test_split_when_drawing_documents(self, visualization_type: str) -> None:
+        patched = _run_document_visualization(VisualizeArgs(visualization_type=visualization_type), OTHER_SPLITS_CONFIG)
+
+        assert patched.encode_samples.call_args.args[0] == SAMPLES_BY_SPLIT["train"]
+
+    def test_should_fit_on_the_configured_train_split_and_predict_the_configured_test_split_when_type_is_confusion_matrix(
+        self,
+    ) -> None:
+        patched = _run_document_visualization(VisualizeArgs(visualization_type="confusion_matrix"), OTHER_SPLITS_CONFIG)
+
+        assert patched.create_classifier.return_value.mock_calls == [
+            call.fit(SAMPLES_BY_SPLIT["validation"]),
+            call.predict(SAMPLES_BY_SPLIT["train"]),
+        ]
 
 
 class TestVisualizeCLIProjection:

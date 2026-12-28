@@ -45,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CODEBOOKS = ["grid1024=codebook_1024", "grid4096=codebook_4096", "learned=codebook_learned"]
 DEFAULT_DISTANCES: List[DistanceMetric] = ["wasserstein", "jensen_shannon", "cosine"]
-COLOR_HISTOGRAM_BITS_PER_TOKEN = 12.0
 MAX_STRUCTURE_SAMPLES = 256
 
 
@@ -160,10 +159,11 @@ def _run_ablation(args: AblateArgs, config: SynestheticConfig) -> None:
         structure_preservation_evaluator=SpearmanStructurePreservationEvaluator(seed=config.training.seed),
         codebooks=codebooks,
         metric_names=args.distance,
+        train_split=config.dataset.train_split,
+        test_split=config.dataset.test_split,
     )
     results = use_case.execute(
         evaluation_embeddings,
-        bits_per_token=COLOR_HISTOGRAM_BITS_PER_TOKEN,
         max_samples=config.dataset.max_samples,
         seed=config.training.seed,
     )

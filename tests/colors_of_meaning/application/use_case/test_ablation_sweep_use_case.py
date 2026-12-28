@@ -117,3 +117,32 @@ class TestAblationSweepUseCase:
         use_case.execute(np.zeros((2, 3)))
 
         assert codebook.get_color.call_args_list == [call(7), call(7)]
+
+    def test_should_evaluate_each_cell_on_the_given_split_names_when_the_sweep_is_built_with_them(self) -> None:
+        classifier = create_autospec(Classifier, instance=True)
+        classifier.predict.return_value = []
+        classifier.representation_bits_per_document.return_value = None
+        metrics_calculator = create_autospec(MetricsCalculator, instance=True)
+        metrics_calculator.calculate_classification_metrics.return_value = _evaluation_result()
+        dataset_repository = create_autospec(DatasetRepository, instance=True)
+        dataset_repository.get_samples.return_value = []
+        color_mapper = create_autospec(ColorMapper, instance=True)
+        color_mapper.embed_batch_to_lab.return_value = []
+        use_case = AblationSweepUseCase(
+            classifier_factory=Mock(return_value=classifier),
+            metrics_calculator=metrics_calculator,
+            dataset_repository=dataset_repository,
+            color_mapper=color_mapper,
+            structure_preservation_evaluator=create_autospec(StructurePreservationEvaluator, instance=True),
+            codebooks=[("grid4096", Mock())],
+            metric_names=["cosine"],
+            train_split="validation",
+            test_split="train",
+        )
+
+        use_case.execute(np.zeros((0, 3)), max_samples=40, seed=42)
+
+        assert dataset_repository.get_samples.call_args_list == [
+            call(split="validation", max_samples=40, seed=42),
+            call(split="train", max_samples=40, seed=42),
+        ]

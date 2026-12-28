@@ -165,6 +165,16 @@ class TestAblateCLI:
 
         registry.assert_called_once_with("imdb")
 
+    def test_should_sweep_on_the_configured_splits_when_the_config_names_them(self, tmp_path: Path) -> None:
+        config = RUN_CONFIG.with_overrides({"dataset.train_split": "validation", "dataset.test_split": "train"})
+
+        _, _, use_case_class, _ = _run_main(tmp_path, _scripted_results(), config=config)
+
+        assert (use_case_class.call_args.kwargs["train_split"], use_case_class.call_args.kwargs["test_split"]) == (
+            "validation",
+            "train",
+        )
+
     def test_should_write_artifact_with_row_per_cell_when_main_runs(self, tmp_path: Path) -> None:
         _, output_path, _, _ = _run_main(tmp_path, _scripted_results())
 

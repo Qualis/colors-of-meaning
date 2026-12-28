@@ -132,6 +132,16 @@ class TestBuildEvaluateFactory:
 
         assert isinstance(factory("color_vq", 2), EvaluateUseCase)
 
+    def test_should_evaluate_on_the_configured_splits_when_the_config_names_them(self) -> None:
+        config = SynestheticConfig().with_overrides(
+            {"dataset.train_split": "validation", "dataset.test_split": "train"}
+        )
+        factory = _build_evaluate_factory(RateDistortionArgs(), config, Mock(), Mock(), Mock(), "wasserstein")
+
+        evaluate = factory("color_vq", 2)
+
+        assert (evaluate.train_split, evaluate.test_split) == ("validation", "train")  # type: ignore[union-attr]
+
     def test_should_skip_downstream_evaluation_for_non_color_methods(self) -> None:
         factory = _build_evaluate_factory(
             RateDistortionArgs(), _distance_config(), Mock(), Mock(), Mock(), "wasserstein"

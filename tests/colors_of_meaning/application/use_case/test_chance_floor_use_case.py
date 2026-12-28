@@ -36,6 +36,18 @@ class TestChanceFloorUseCase:
             call(split="test", max_samples=600, seed=42),
         ]
 
+    def test_should_draw_the_given_split_names_when_the_use_case_is_built_with_them(self) -> None:
+        repository = _repository()
+
+        ChanceFloorUseCase(repository, train_split="validation", test_split="train").execute(
+            k_values=[1], max_samples=600, seed=42
+        )
+
+        assert repository.get_samples.call_args_list == [
+            call(split="validation", max_samples=600, seed=42),
+            call(split="train", max_samples=600, seed=42),
+        ]
+
     def test_should_return_the_floor_of_the_reference_and_query_labels_when_executed(self) -> None:
         floor = ChanceFloorUseCase(_repository()).execute(k_values=[1, 5], max_samples=600, seed=42)
 

@@ -1,8 +1,11 @@
 from pathlib import Path
+from typing import List
 
+import numpy as np
 import pytest
 from unittest.mock import Mock
 
+from colors_of_meaning.domain.service.color_mapper import ColorMapper
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import create_color_mapper
 from colors_of_meaning.infrastructure.ml.pytorch_color_mapper import PyTorchColorMapper
 from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import (
@@ -11,6 +14,39 @@ from colors_of_meaning.infrastructure.ml.structured_pytorch_color_mapper import 
 from colors_of_meaning.infrastructure.ml.supervised_pytorch_color_mapper import (
     SupervisedPyTorchColorMapper,
 )
+from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
+from tests.colors_of_meaning.conftest import TrainingBatchSizes
+
+MAPPER_TYPES = ["unconstrained", "structured", "supervised"]
+
+
+def _small_projector_config(batch_size: int) -> SynestheticConfig:
+    return SynestheticConfig().with_overrides(
+        {
+            "training.batch_size": batch_size,
+            "projector.embedding_dim": 6,
+            "projector.hidden_dim_1": 8,
+            "projector.hidden_dim_2": 4,
+        }
+    )
+
+
+def _trainable_mapper(mapper_type: str, config: SynestheticConfig, rows: int) -> ColorMapper:
+    mapper = create_color_mapper(mapper_type, config)
+    if isinstance(mapper, SupervisedPyTorchColorMapper):
+        mapper.set_training_labels(np.arange(rows) % config.supervised_mapper.num_classes)
+    return mapper
+
+
+def _training_embeddings(rows: int) -> np.ndarray:
+    return np.random.default_rng(0).standard_normal((rows, 6)).astype(np.float32)
+
+
+def _batch_sizes_when_trained(
+    mapper_type: str, batch_size: int, rows: int, training_batch_sizes: TrainingBatchSizes
+) -> List[int]:
+    mapper = _trainable_mapper(mapper_type, _small_projector_config(batch_size), rows)
+    return training_batch_sizes(mapper, _training_embeddings(rows))
 
 
 class TestCreateColorMapper:
@@ -79,3 +115,18 @@ class TestCreateColorMapper:
         mapper.load_weights(path)
 
         assert isinstance(mapper, SupervisedPyTorchColorMapper)
+
+
+@pytest.mark.usefixtures("isolated_torch_rng")
+class TestConfiguredTrainingBatch:
+    @pytest.mark.parametrize("mapper_type", MAPPER_TYPES)
+    def test_should_train_in_batches_of_the_configured_size_when_the_config_sets_a_batch_size(
+        self, mapper_type: str, training_batch_sizes: TrainingBatchSizes
+    ) -> None:
+        assert _batch_sizes_when_trained(mapper_type, 8, 20, training_batch_sizes) == [8, 8, 4]
+
+    @pytest.mark.parametrize("mapper_type", MAPPER_TYPES)
+    def test_should_train_the_whole_set_in_one_batch_when_the_set_is_smaller_than_the_configured_batch(
+        self, mapper_type: str, training_batch_sizes: TrainingBatchSizes
+    ) -> None:
+        assert _batch_sizes_when_trained(mapper_type, 64, 40, training_batch_sizes) == [40]

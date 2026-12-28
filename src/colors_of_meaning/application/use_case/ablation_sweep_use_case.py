@@ -32,6 +32,8 @@ class AblationSweepUseCase:
         structure_preservation_evaluator: StructurePreservationEvaluator,
         codebooks: Sequence[LabeledCodebook],
         metric_names: Sequence[str],
+        train_split: str = "train",
+        test_split: str = "test",
     ) -> None:
         self._classifier_factory = classifier_factory
         self._metrics_calculator = metrics_calculator
@@ -40,11 +42,12 @@ class AblationSweepUseCase:
         self._structure_preservation_evaluator = structure_preservation_evaluator
         self._codebooks = codebooks
         self._metric_names = metric_names
+        self._train_split = train_split
+        self._test_split = test_split
 
     def execute(
         self,
         evaluation_embeddings: npt.NDArray,
-        bits_per_token: Optional[float] = None,
         max_samples: Optional[int] = None,
         seed: Optional[int] = None,
     ) -> List[AblationResult]:
@@ -53,7 +56,7 @@ class AblationSweepUseCase:
         for codebook_label, codebook in self._codebooks:
             structure_correlation = self._structure_correlation(codebook, evaluation_embeddings)
             for metric_name in self._metric_names:
-                evaluation_result = self._evaluate(codebook, metric_name, bits_per_token, max_samples, seed)
+                evaluation_result = self._evaluate(codebook, metric_name, max_samples, seed)
                 result = AblationResult(codebook_label, metric_name, evaluation_result, structure_correlation)
                 self._log_cell(result)
                 results.append(result)
@@ -63,13 +66,18 @@ class AblationSweepUseCase:
         self,
         codebook: ColorCodebook,
         metric_name: str,
-        bits_per_token: Optional[float],
         max_samples: Optional[int],
         seed: Optional[int],
     ) -> EvaluationResult:
         classifier = self._classifier_factory(codebook, metric_name)
-        evaluate_use_case = EvaluateUseCase(classifier, self._metrics_calculator, self._dataset_repository)
-        return evaluate_use_case.execute(bits_per_token=bits_per_token, max_samples=max_samples, seed=seed)
+        evaluate_use_case = EvaluateUseCase(
+            classifier,
+            self._metrics_calculator,
+            self._dataset_repository,
+            train_split=self._train_split,
+            test_split=self._test_split,
+        )
+        return evaluate_use_case.execute(max_samples=max_samples, seed=seed)
 
     def _structure_correlation(self, codebook: ColorCodebook, evaluation_embeddings: npt.NDArray) -> float:
         lab_colors = self._color_mapper.embed_batch_to_lab(evaluation_embeddings)

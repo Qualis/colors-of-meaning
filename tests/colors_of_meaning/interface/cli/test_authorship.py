@@ -45,6 +45,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 DOCUMENTS_CONFIG = SynestheticConfig().with_overrides(
     {"distance.metric": "jensen_shannon", "dataset.paragraphs_per_work": 300}
 )
+OTHER_SPLITS_CONFIG = DOCUMENTS_CONFIG.with_overrides(
+    {"dataset.train_split": "validation", "dataset.test_split": "train"}
+)
 
 
 def _resolved(args: AuthorshipArgs, config: SynestheticConfig = DOCUMENTS_CONFIG) -> AuthorshipArgs:
@@ -286,6 +289,13 @@ class TestBuildEvaluateFactory:
 
         assert isinstance(factory("tfidf"), EvaluateUseCase)
 
+    def test_should_evaluate_each_method_on_the_configured_splits_when_the_config_names_them(self) -> None:
+        factory = _build_evaluate_factory(AuthorshipArgs(), OTHER_SPLITS_CONFIG, Mock(), Mock(), Mock(), Mock())
+
+        evaluate = factory("tfidf")
+
+        assert (evaluate.train_split, evaluate.test_split) == ("validation", "train")
+
 
 class TestBuildScalingSweep:
     def test_should_return_the_sweep_run_callable(self, mocker) -> None:
@@ -301,6 +311,13 @@ class TestBuildScalingSweep:
         _build_scaling_sweep(AuthorshipArgs(), DOCUMENTS_CONFIG, Mock(), Mock())
 
         assert sweep.call_args.kwargs["scaling_workers"] == 1
+
+    def test_should_run_the_sweep_on_the_configured_splits_when_the_config_names_them(self, mocker) -> None:
+        sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
+
+        _build_scaling_sweep(AuthorshipArgs(), OTHER_SPLITS_CONFIG, Mock(), Mock())
+
+        assert (sweep.call_args.kwargs["train_split"], sweep.call_args.kwargs["test_split"]) == ("validation", "train")
 
     def test_should_pass_the_requested_scaling_workers_to_the_sweep(self, mocker) -> None:
         sweep = mocker.patch(f"{MODULE}.AuthorshipScalingSweep")
@@ -358,17 +375,17 @@ class TestVisualizeCommand:
 
 class TestReportLines:
     def test_should_title_the_report(self) -> None:
-        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon")
+        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon", "test")
 
         assert lines[0].startswith("# Authorship by colour")
 
     def test_should_embed_the_a4_gallery_figure(self) -> None:
-        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon")
+        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon", "test")
 
         assert "![Per-book A4 colour signatures](figures/documents_a4_gallery.png)" in lines
 
     def test_should_point_to_the_lossless_codec(self) -> None:
-        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon")
+        lines = _report_lines(_resolved(AuthorshipArgs()), _report(), 4096, "jensen_shannon", "test")
 
         assert any("Lossless A4 colour-barcode" in line for line in lines)
 
@@ -462,6 +479,11 @@ class TestReportLines:
 
         assert "The test set is 30 paragraphs from 2 authors, so a difference" in text
 
+    def test_should_count_the_evaluated_split_when_the_config_tests_on_another_split(self) -> None:
+        text = _report_text(AuthorshipArgs(), test_split="validation")
+
+        assert "The test set is 20 paragraphs from 2 authors, so a difference" in text
+
     def test_should_state_the_loaded_palette_when_it_is_not_4096_colours(self) -> None:
         text = _report_text(AuthorshipArgs(), palette_size=1024)
 
@@ -483,9 +505,11 @@ def _report_text(
     report: Optional[AuthorshipReport] = None,
     palette_size: int = 4096,
     scaling_distance: str = "jensen_shannon",
+    test_split: str = "test",
 ) -> str:
     resolved = _resolved(args)
-    return " ".join(_report_lines(resolved, _report() if report is None else report, palette_size, scaling_distance))
+    lines = _report_lines(resolved, _report() if report is None else report, palette_size, scaling_distance, test_split)
+    return " ".join(lines)
 
 
 def _jensen_shannon_manifest(tmp_path: Path) -> str:
@@ -576,6 +600,16 @@ class TestMain:
 
         with pytest.raises(ValueError, match="but this run uses --distance wasserstein"):
             main(AuthorshipArgs(scaling_manifest=_jensen_shannon_manifest(tmp_path), output_path=str(tmp_path / "x")))
+
+    def test_should_describe_the_configured_test_split_when_the_config_tests_on_another_split(
+        self, mocker, tmp_path: Path
+    ) -> None:
+        self._patch_main(mocker, self._adapter(), _report(), OTHER_SPLITS_CONFIG)
+        output_path = tmp_path / "documents_authorship.md"
+
+        main(AuthorshipArgs(scaling_manifest=_jensen_shannon_manifest(tmp_path), output_path=str(output_path)))
+
+        assert "The test set is 100 paragraphs from 2 authors, so a difference" in output_path.read_text()
 
     def test_should_cap_each_work_at_the_configured_paragraphs_when_the_flag_is_omitted(
         self, mocker, tmp_path: Path

@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 from colors_of_meaning.application.use_case.evaluate_use_case import EvaluateUseCase
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
@@ -248,6 +248,28 @@ class TestEvaluateUseCase:
         result = use_case.execute(bits_per_token=12.0)
 
         assert result.bits_per_token == 12.0
+
+    def test_should_draw_the_given_split_names_when_the_use_case_is_built_with_them(
+        self,
+        mock_dataset_repository: Mock,
+        mock_classifier: Mock,
+        mock_metrics_calculator: Mock,
+    ) -> None:
+        self._arrange_single_sample_run(mock_dataset_repository, mock_classifier, mock_metrics_calculator)
+        use_case = EvaluateUseCase(
+            mock_classifier,
+            mock_metrics_calculator,
+            mock_dataset_repository,
+            train_split="validation",
+            test_split="train",
+        )
+
+        use_case.execute(max_samples=50, seed=7)
+
+        assert mock_dataset_repository.get_samples.call_args_list == [
+            call(split="validation", max_samples=50, seed=7),
+            call(split="train", max_samples=50, seed=7),
+        ]
 
     def _arrange_single_sample_run(
         self, mock_dataset_repository: Mock, mock_classifier: Mock, mock_metrics_calculator: Mock

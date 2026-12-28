@@ -30,8 +30,10 @@ class SupervisedPyTorchColorMapper(ColorMapper):
         classification_weight: float = 0.1,
         contrastive_margin: float = 1.0,
         seed: int = 42,
+        batch_size: int = 32,
     ) -> None:
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
+        self.batch_size = batch_size
         self.num_classes = num_classes
         self.classification_weight = classification_weight
         self.contrastive_margin = contrastive_margin
@@ -80,7 +82,7 @@ class SupervisedPyTorchColorMapper(ColorMapper):
         optimizer = torch.optim.AdamW(all_params, lr=learning_rate, weight_decay=0.01)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
-        batch_size = min(32, len(embeddings))
+        batch_size = min(self.batch_size, len(embeddings))
         num_batches = (len(embeddings) + batch_size - 1) // batch_size
 
         self._epoch_checkpoints = []

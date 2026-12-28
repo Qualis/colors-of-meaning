@@ -78,6 +78,8 @@ class AuthorshipScalingSweep:
         test_fraction: float,
         metric: DistanceMetric,
         distance_config: DistanceConfig,
+        train_split: str,
+        test_split: str,
         k_neighbors: int,
         caps: List[int],
         seeds: int,
@@ -95,6 +97,8 @@ class AuthorshipScalingSweep:
         self.test_fraction = test_fraction
         self.metric = metric
         self.distance_config = distance_config
+        self.train_split = train_split
+        self.test_split = test_split
         self.k_neighbors = k_neighbors
         self.caps = caps
         self.seeds = seeds
@@ -153,7 +157,7 @@ class AuthorshipScalingSweep:
 
     def _train_projector(self, cap: int, seed: int) -> Tuple[ColorMapper, ColorCodebook, int]:
         adapter = self._corpus_at_cap(cap)
-        train_texts, train_labels = self._texts_labels(adapter, "train", seed)
+        train_texts, train_labels = self._texts_labels(adapter, self.train_split, seed)
         seed_everything(seed)
         train_embeddings = self.embedding_adapter.encode_batch(train_texts, batch_size=self.config.training.batch_size)
         mapper = self._new_mapper(seed)
@@ -190,6 +194,7 @@ class AuthorshipScalingSweep:
             num_classes=supervised.num_classes,
             classification_weight=supervised.classification_weight,
             seed=seed,
+            batch_size=self.config.training.batch_size,
         )
 
     def _selector(
@@ -254,6 +259,12 @@ class AuthorshipScalingSweep:
             self._distance_calculator(codebook),
             k=self.k_neighbors,
         )
-        use_case = EvaluateUseCase(classifier, SklearnMetricsCalculator(), self.reference_adapter)
+        use_case = EvaluateUseCase(
+            classifier,
+            SklearnMetricsCalculator(),
+            self.reference_adapter,
+            train_split=self.train_split,
+            test_split=self.test_split,
+        )
         result = use_case.execute(bits_per_token=None, max_samples=None, seed=self.config.training.seed)
         return result.accuracy

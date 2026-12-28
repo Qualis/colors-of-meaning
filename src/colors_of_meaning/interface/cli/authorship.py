@@ -60,6 +60,7 @@ from colors_of_meaning.interface.cli.flag_resolution import ConfigPath, FromConf
 logger = logging.getLogger(__name__)
 
 DEFAULT_METHODS = ["color", "document_color", "document_code", "tfidf", "hnsw"]
+_HELD_OUT_WORKS_SPLIT = "test"
 _DOCUMENT_COLOR_METHODS = frozenset({"document_color", "document_code"})
 _WHOLE_TEXT_METHODS = _DOCUMENT_COLOR_METHODS | {"hnsw"}
 _PROJECTOR_METHODS = _DOCUMENT_COLOR_METHODS | {"color"}
@@ -234,7 +235,13 @@ def _build_evaluate_factory(
 ) -> Callable[[str], EvaluateUseCase]:
     def build(method: str) -> EvaluateUseCase:
         classifier = _build_classifier(method, args, config, embedding_adapter, color_mapper, codebook)
-        return EvaluateUseCase(classifier, SklearnMetricsCalculator(), reference_adapter)
+        return EvaluateUseCase(
+            classifier,
+            SklearnMetricsCalculator(),
+            reference_adapter,
+            train_split=config.dataset.train_split,
+            test_split=config.dataset.test_split,
+        )
 
     return build
 
@@ -256,6 +263,8 @@ def _build_scaling_sweep(
         test_fraction=args.test_fraction,
         metric=config.distance.metric,
         distance_config=config.distance,
+        train_split=config.dataset.train_split,
+        test_split=config.dataset.test_split,
         k_neighbors=args.k_neighbors,
         caps=args.scaling_caps,
         seeds=args.scaling_seeds,
@@ -387,8 +396,12 @@ def _colour_ranking(distance: str) -> str:
     return f"{distance} distance"
 
 
-def _test_paragraphs(corpus: AuthorshipCorpus) -> int:
-    return dict(corpus.split_counts).get("test", 0)
+def _test_paragraphs(corpus: AuthorshipCorpus, test_split: str) -> int:
+    return dict(corpus.split_counts).get(test_split, 0)
+
+
+def _evaluates_one_held_out_work_per_author(corpus: AuthorshipCorpus, test_split: str) -> bool:
+    return test_split == _HELD_OUT_WORKS_SPLIT and corpus.holds_out_one_work_per_author()
 
 
 def _code_bits(palette_size: int) -> str:
@@ -441,11 +454,11 @@ def _projector_kind(args: AuthorshipArgs) -> List[str]:
     return [f"The colour rows use the `{args.mapper_type}` projector."]
 
 
-def _test_set_sentence(corpus: AuthorshipCorpus) -> str:
-    paragraphs = _test_paragraphs(corpus)
+def _test_set_sentence(corpus: AuthorshipCorpus, test_split: str) -> str:
+    paragraphs = _test_paragraphs(corpus, test_split)
     scope = (
         f"{corpus.author_count()} works, one per author ({paragraphs:,} paragraphs)"
-        if corpus.holds_out_one_work_per_author()
+        if _evaluates_one_held_out_work_per_author(corpus, test_split)
         else f"{paragraphs:,} paragraphs from {corpus.author_count()} authors"
     )
     return f"The test set is {scope}, so a difference of a few points between rows is within its noise."
@@ -469,7 +482,9 @@ def _colour_index_memory(methods: Sequence[str], palette_size: int) -> List[str]
     )
 
 
-def _held_out_definitions(args: AuthorshipArgs, corpus: AuthorshipCorpus, palette_size: int) -> List[str]:
+def _held_out_definitions(
+    args: AuthorshipArgs, corpus: AuthorshipCorpus, palette_size: int, test_split: str
+) -> List[str]:
     methods = set(args.methods)
     code_bits = _code_bits(palette_size)
     facts: Dict[str, object] = {
@@ -482,14 +497,14 @@ def _held_out_definitions(args: AuthorshipArgs, corpus: AuthorshipCorpus, palett
         *(_owned_sentences(sentences, methods, facts) for sentences in _HELD_OUT_DEFINITIONS),
         " ".join(_truncation_sentences(args.methods)),
         " ".join(_projector_sentences(methods, code_bits)),
-        _test_set_sentence(corpus),
+        _test_set_sentence(corpus, test_split),
         _bits_definition(args.methods, palette_size),
     ]
     return [line for paragraph in paragraphs if paragraph for line in ("", paragraph)][1:]
 
 
 def _report_lines(
-    args: AuthorshipArgs, report: AuthorshipReport, palette_size: int, scaling_distance: str
+    args: AuthorshipArgs, report: AuthorshipReport, palette_size: int, scaling_distance: str, test_split: str
 ) -> List[str]:
     corpus = report.corpus
     return [
@@ -525,7 +540,7 @@ def _report_lines(
             ]
         ),
         "",
-        *_held_out_definitions(args, corpus, palette_size),
+        *_held_out_definitions(args, corpus, palette_size, test_split),
         "",
         *_held_out_rows(report),
         "",
@@ -548,10 +563,13 @@ def _report_lines(
     ]
 
 
-def _write_report(args: AuthorshipArgs, report: AuthorshipReport, palette_size: int, scaling_distance: str) -> None:
+def _write_report(
+    args: AuthorshipArgs, report: AuthorshipReport, palette_size: int, scaling_distance: str, test_split: str
+) -> None:
     destination = Path(args.output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text("\n".join(_report_lines(args, report, palette_size, scaling_distance)), encoding="utf-8")
+    lines = _report_lines(args, report, palette_size, scaling_distance, test_split)
+    destination.write_text("\n".join(lines), encoding="utf-8")
     print(f"Saved {args.output_path}")
 
 
@@ -619,7 +637,7 @@ def _report_authorship(args: AuthorshipArgs, config: SynestheticConfig) -> None:
         scaling_sweep=scaling_sweep,
     )
     _print_tables(report)
-    _write_report(args, report, codebook.num_bins, scaling_repository.recorded_distance())
+    _write_report(args, report, codebook.num_bins, scaling_repository.recorded_distance(), config.dataset.test_split)
 
 
 if __name__ == "__main__":
