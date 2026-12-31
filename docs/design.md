@@ -5,9 +5,8 @@
 Text is mapped to color and documents are represented as color distributions. A sentence
 embedding is projected into CIE Lab, quantized against a fixed palette, and a document becomes a
 histogram over that palette. Comparison is then a distance between distributions. Evaluation
-shortlists the 100 nearest training documents by approximate cosine similarity over the histogram
-bins and re-ranks that shortlist by the histogram distance; the corpus-search commands and the API
-rank the whole corpus by it. The approach is named for synesthesia: one modality, text,
+ranks every training document by the histogram distance, and the corpus-search commands and the
+API rank the whole corpus by it. The approach is named for synesthesia: one modality, text,
 represented through another, color.
 
 Two independent paths share the repository and share almost no machinery:
@@ -41,7 +40,7 @@ out of the domain layer entirely.
 | Port (`domain/service/`) | Adapters (`infrastructure/`) |
 |---|---|
 | `ColorMapper` | `pytorch_color_mapper`, `structured_pytorch_color_mapper`, `supervised_pytorch_color_mapper` |
-| `DistanceCalculator` | `wasserstein`, `jensen_shannon`, `cosine_histogram` |
+| `DistanceCalculator`, and the `NearestReferenceSearch` it builds | `wasserstein`, `jensen_shannon`, `cosine_histogram`; the domain's exhaustive search is the default, and the Jensen-Shannon, cosine, lower-bounded Earth-Mover and Sinkhorn searches are prepared ones |
 | `Classifier` | `color_histogram_classifier`, `document_color_classifier`, `tfidf_classifier`, `hnsw_classifier` |
 | `Retriever` | `color_histogram_retriever`, `document_color_retriever`, `embedding_retriever` |
 | `CompressionBaseline` | `color_vq`, `gzip`, `pq` |
@@ -220,9 +219,9 @@ IMDB (56.73% against 53.95%) and is not distinguishable from it elsewhere.
 the palette: moving mass between two similar colors is cheap and between distant colors is
 expensive, which bin-index distance would miss entirely. It is computed with a Euclidean Lab
 ground cost via `ot.emd2` and no final square root; squaring the ground cost and taking a final
-root would give the order-2 variant instead. In evaluation it re-ranks the cosine shortlist, with
-distance ties kept in shortlist order; between two one-color documents it reduces to the Euclidean
-Lab distance the single-color controls rank by.
+root would give the order-2 variant instead. In evaluation it ranks every training document;
+between two one-color documents it reduces to the Euclidean Lab distance the single-color controls
+rank by.
 
 **Why exact transport is cheap.** A document uses few of the 4,096 colors — an AG News document
 about two on average — so the transport problem is solved over the colors the two documents
@@ -232,6 +231,19 @@ Values match a solve over the full palette to about 1e-13, and no 4,096×4,096 c
 stored. The cost grows with the number of colors in play, so it stays small for the sparse
 histograms the evaluations compare: one AG News distance takes about 0.1 ms on the development VM.
 
+**Why exact search is affordable.** Color k-NN ranks every training document exactly, and a
+distance tie goes to the earlier training document. Identical histograms are scored once. Under
+Jensen-Shannon and cosine distance a query is scored against every distinct training histogram in
+one vectorised pass. Under Earth-Mover distance two lower bounds prune the search: the
+axis-marginal bound, the Euclidean norm of the one-dimensional Earth-Mover distances along L, a
+and b, and the relaxed Earth-Mover distance, the costlier of moving each side's mass to its
+nearest color on the other side. Documents are scored in ascending order of the larger bound, and
+the search stops at the first whose bound exceeds the k-th distance by more than 1e-4, a margin
+about 13 times the floating-point error of the ground cost, so the result equals scoring every
+document. Sinkhorn is the exception: it scores only the training documents whose histograms are
+among the max(k, 100) nearest distinct histograms by exact Earth-Mover distance, so its ranking is
+approximate.
+
 ## Evaluation strategy
 
 **Datasets.** AG News (4-class topic), IMDB (binary sentiment), 20 Newsgroups (20-class topic),
@@ -240,7 +252,7 @@ and an authored document corpus where the author is the label and whole works ar
 **Baselines and controls.** Every method runs at the same sample budget and seed on each dataset,
 beside an exact chance row:
 
-- the color histogram, re-ranking the cosine shortlist by the histogram distance;
+- the color histogram, ranking every training document by the histogram distance;
 - two whole-document controls, one color (three float32) or one 12-bit code per document from
   the document's whole-text embedding, ranking every training document by Euclidean Lab distance
   and voting over every document at or within the k-th nearest distance;
@@ -272,8 +284,9 @@ whether the claimed signal is the strongest of sentiment, concreteness and lengt
 not hold is reported, not dropped (`reports/interpretability.md`).
 
 **Determinism.** Training honours a configured seed and regenerates bit-identical weights on the
-reference environment. Evaluation is deterministic given fixed weights: seeded single-thread HNSW
-build, deterministic forward pass, exact EMD. Reported figures carry a stated tolerance.
+reference environment. Evaluation is deterministic given fixed weights: color rows rank exactly
+with no index, the hnsw baseline's index is built seeded and single-threaded, the forward pass is
+deterministic and EMD is exact. Reported figures carry a stated tolerance.
 
 ## Limitations
 
@@ -293,8 +306,8 @@ build, deterministic forward pass, exact EMD. Reported figures carry a stated to
   paragraph, and every authorship reference paragraph was in its training set. Truncation cuts the
   other way: the whole-text rows see at most 256 word-pieces of a document, the histogram every
   sentence. Neither effect is measured.
-- The evaluation index keeps a dense 4,096-bin histogram per document for the cosine shortlist, so
-  the per-document saving is not realised in memory.
+- Color evaluation keeps each training document's dense 4,096-bin histogram, so the per-document
+  saving is not realised in memory.
 - The committed projector is trained on AG News; transfer to sentiment is weak and to 20-class
   topic modest. Per-dataset retraining is not done.
 - Sentence splitting is simplistic and would benefit from proper tokenization.
@@ -312,7 +325,7 @@ build, deterministic forward pass, exact EMD. Reported figures carry a stated to
   real norms and a selection rule that waits for hue to learn are the open steps.
 - Per-dataset projectors, and a projector trained jointly across datasets.
 - Remaining ablations: continuous Lab against quantized bins, histogram against histogram plus
-  temporal statistics, exhaustive exact Earth-Mover search without the cosine shortlist, and a
+  temporal statistics, and a
   quantizer of the embedding at the same size, such as a 4,096-centroid k-means code, scored on
   task accuracy. The distance ablation (Wasserstein against Jensen-Shannon against cosine) and the
   codebook ablation (a uniform grid against a k-means palette at matched 1,000 and 4,096 colours)

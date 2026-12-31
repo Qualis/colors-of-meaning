@@ -99,6 +99,17 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > codebooks need no artifacts; `eval` reports real bits per token; `visualize` is seeded; and every
 > CLI's own events are logged once under `python -m`.
 >
+> `049` ranks every colour-histogram k-NN exactly under the configured distance, a distance tie
+> going to the earlier training document, and retires the approximate HNSW cosine shortlist that the
+> `044` entry disclosed. That shortlist could trap a query in an island of duplicate histograms: on
+> AG News at 12,000 training documents it cut accuracy from 0.82 to 0.42. Identical histograms are
+> scored once; Jensen-Shannon and cosine score a query against a prepared batch, Earth-Mover distance
+> prunes by an axis-marginal and a relaxed Earth-Mover lower bound with a stated floating-point
+> margin, and Sinkhorn alone stays approximate, scoring only the max(k, 100) nearest distinct
+> histograms by exact Earth-Mover distance. The calculators, the classifier, the retriever and the
+> checkpoint selector now rank by the same rule, and the reports that rank colour histograms are
+> regenerated from it.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

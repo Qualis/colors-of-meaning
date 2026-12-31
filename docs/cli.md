@@ -150,7 +150,7 @@ each of them, for every command and for the API (`create_distance_calculator` in
 | Name | Distance | Config it reads |
 |---|---|---|
 | `wasserstein` | exact Earth-Mover distance over a Euclidean Lab ground cost, solved over the colours the two documents use | none: `distance.sinkhorn_reg` is ignored |
-| `sinkhorn` | entropic (Sinkhorn) Earth-Mover distance, the only approximate one | `distance.sinkhorn_reg`, or `1.0` when it is `null` |
+| `sinkhorn` | entropic (Sinkhorn) Earth-Mover distance, the only approximate one; its colour k-NN ranks only the training documents whose histograms are among the max(k, 100) nearest distinct histograms by exact Earth-Mover distance | `distance.sinkhorn_reg`, or `1.0` when it is `null` |
 | `jensen_shannon` | Jensen-Shannon distance between the smoothed histograms | `distance.smoothing_epsilon` |
 | `cosine` | cosine distance between the smoothed histograms | `distance.smoothing_epsilon` |
 
@@ -318,9 +318,11 @@ about 0.97 on two-class IMDB). `eval_suite` reports that floor as each dataset's
 
 Evaluate every (dataset, method, budget) cell and write `reports/eval_results.md`, with one chance
 row per dataset: the exact expected scores of uniformly random labels and rankings. Color rows
-shortlist the 100 nearest training documents by cosine similarity over the histogram bins
-(approximate HNSW), then re-rank the shortlist by the chosen histogram distance; under the default
-`wasserstein`, that is exact Earth-Mover distance over the colors each document uses. The
+rank every training document by the chosen histogram distance, and a distance tie goes to the
+earlier training document; under the default `wasserstein`, that is exact Earth-Mover distance over
+the colors each document uses. Under `sinkhorn` they rank only the training documents whose
+histograms are among the max(k, 100) nearest distinct histograms by exact Earth-Mover distance, so
+the ranking is approximate. The
 `document_color` and `document_code` controls map each whole document to one color, stored as
 three float32 or as its palette code, and rank every training document by Euclidean Lab distance,
 so their distance column reads `euclidean`. The `hnsw` row ranks the full embedding and reads
@@ -512,12 +514,14 @@ to that path and confirm its SHA-256 is
 ### `authorship`
 
 Write `reports/documents_authorship.md` from a held-out evaluation over the authored corpus, using
-the trained projector it is given. The colour row shortlists by cosine similarity over the
-histogram bins and re-ranks by `--distance`; the controls and `hnsw` are defined as for
+the trained projector it is given. The colour row ranks every training paragraph by `--distance`, a
+distance tie going to the earlier training paragraph; under `sinkhorn` it ranks only the training
+paragraphs whose histograms are among the max(k, 100) nearest distinct histograms by exact
+Earth-Mover distance, so the ranking is approximate. The controls and `hnsw` are defined as for
 `eval_suite`. The multi-seed data-scaling table is read from the committed manifest unless
 `--refresh-scaling` re-runs the sweep under `--distance`. The manifest records the distance it was
-computed with, and a run whose `--distance` differs from it is refused unless `--refresh-scaling`
-is given; the committed manifest was computed with `jensen_shannon`.
+computed with, and a run whose `--distance` differs from it is refused unless `--refresh-scaling` is
+given; the committed manifest was computed with `jensen_shannon`.
 
 ```bash
 tox -e authorship -- --config configs/documents.yaml \

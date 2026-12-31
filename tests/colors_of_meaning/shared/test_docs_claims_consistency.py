@@ -520,21 +520,28 @@ class TestDocsDoNotNameRetiredProjectorAndCodebookFlags:
         assert_that(_retired_projector_and_codebook_flags_in(planted)).is_empty()
 
 
-class TestDocsDiscloseTheEvaluationShortlist:
+EVALUATION_TIE_RULE = "distance tie goes to the earlier training document"
+RETIRED_SHORTLIST_PHRASES = ["shortlist", "re-rank", "approximate hnsw", "ties keep their cosine order"]
+RANKING_DOCUMENTS = {"readme": _read_readme, "design_doc": _read_design_doc, "cli_doc": _read_cli_doc}
+
+
+class TestDocsDiscloseTheEvaluationRanking:
     def test_should_not_repeat_the_retired_compression_claims_when_reading_readme(self) -> None:
         assert_that(_retired_compression_claims_in(_read_readme())).is_empty()
 
     def test_should_not_claim_matched_bit_budgets_when_reading_design_doc(self) -> None:
         assert_that(_normalised(_read_design_doc())).does_not_contain("matched bit budgets")
 
-    def test_should_mention_the_shortlist_when_reading_readme(self) -> None:
-        assert_that(_normalised(_read_readme())).contains("shortlist")
+    @pytest.mark.parametrize("document", RANKING_DOCUMENTS, ids=list(RANKING_DOCUMENTS))
+    def test_should_state_the_tie_rule_of_the_exact_ranking_when_reading_each_document(self, document: str) -> None:
+        assert_that(_normalised(RANKING_DOCUMENTS[document]())).contains(EVALUATION_TIE_RULE)
 
-    def test_should_mention_the_shortlist_when_reading_design_doc(self) -> None:
-        assert_that(_normalised(_read_design_doc())).contains("shortlist")
-
-    def test_should_mention_the_shortlist_when_reading_cli_doc(self) -> None:
-        assert_that(_normalised(_read_cli_doc())).contains("shortlist")
+    @pytest.mark.parametrize("document", RANKING_DOCUMENTS, ids=list(RANKING_DOCUMENTS))
+    @pytest.mark.parametrize("retired_phrase", RETIRED_SHORTLIST_PHRASES)
+    def test_should_not_describe_the_retired_cosine_shortlist_when_reading_each_document(
+        self, document: str, retired_phrase: str
+    ) -> None:
+        assert_that(_normalised(RANKING_DOCUMENTS[document]()).lower()).does_not_contain(retired_phrase)
 
 
 class TestDocsStateWhatEachColorAxisCarries:

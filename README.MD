@@ -18,10 +18,10 @@ An implementation of the [Colors of Meaning](https://www.qual.is/posts/colors-of
 experiment. A neural projector maps a 384-dim sentence-transformers embedding to one CIE Lab color,
 quantized against a fixed 4,096-color palette. A 384-dim float32 embedding is 12,288 bits; one
 palette code is 12 bits — an exact 1024:1 ratio. A document is then a *distribution* over those
-colors (a histogram). Evaluation shortlists the 100 nearest training documents by approximate (HNSW)
-cosine similarity over the histogram bins, then re-ranks that shortlist by a histogram distance:
-exact Earth-Mover distance over a perceptual Lab ground cost in the main table, Jensen-Shannon for
-authorship. The corpus-search commands and the API rank the whole corpus.
+colors (a histogram). Evaluation ranks every training document by a histogram distance: exact
+Earth-Mover distance over a perceptual Lab ground cost in the main table, Jensen-Shannon for
+authorship, and a distance tie goes to the earlier training document. The corpus-search commands
+and the API rank the whole corpus too.
 
 ```
 text → embedding (384-dim) → projector → Lab color → palette code (12-bit) → color histogram
@@ -36,9 +36,8 @@ Every number in this section is regenerated from a committed command into a comm
 Five methods run on each dataset at the same 4,000-document sample budget and seed 42, beside an
 exact chance row:
 
-- the **color histogram**, which shortlists the 100 nearest training documents by approximate
-  (HNSW) cosine similarity over its 4,096 bins and re-ranks the shortlist by exact Earth-Mover
-  distance over the colors each document uses;
+- the **color histogram**, which ranks every training document by exact Earth-Mover distance over
+  the colors each document uses;
 - two whole-document controls, which map each document's whole text through the same projector
   to **one color** (three float32) or **one code** (its 12-bit palette code) and rank every
   training document by Euclidean Lab distance, the Earth-Mover distance between one-color
@@ -71,22 +70,22 @@ The rows are in [`reports/eval_results.md`](reports/eval_results.md).
 | | Chance | 5.00% | — | — | 0.13 | 0.23 |
 
 The single-color rows vote differently from the histogram. The histogram votes among its five
-nearest after re-ranking. In the single-color rows every training document at or within the
+nearest. In the single-color rows every training document at or within the
 fifth-nearest distance votes, so in the one-code row every document that shares the fifth-nearest
 code counts, and a label tie goes to the smaller summed distance.
 
 Per sentence code the compression is exactly 1024:1, but a document is a list of codes. As a code
 list the histogram is about 25 bits per AG News document, about 490× smaller than the 12,288-bit
 embedding, and about 68× and 52× smaller on the longer IMDB and 20 Newsgroups documents. One code
-per document is exactly 1,024× smaller. The evaluation index holds a dense 4,096-bin histogram per
-document, so this implementation does not realise the saving in memory.
+per document is exactly 1,024× smaller. Color evaluation keeps each training document's dense
+4,096-bin histogram, so the saving is not realised in memory.
 
 On AG News the histogram, one color and one code per document are not distinguishable at this
 test size, under their different votes: the gaps are at most 0.2 points, against a margin of 1.7.
 All three trail TF-IDF by 4.55 to 4.73 points and the full embedding by 7.15 to 7.33.
 
-The histogram's retrieval re-ranks its cosine shortlist, one color per document ranks every training
-document, and the full embedding is searched by HNSW. All are scored by label: relevance is a
+The histogram's retrieval and one color per document both rank every training document, and the
+full embedding is searched by HNSW. All are scored by label: relevance is a
 same-class document near the query, the standard metric-learning Recall@K convention, with MRR
 truncated at depth 10. The floors are high. A uniformly random ranking scores MRR 0.46 and recall@5
 0.76 on AG News, against the histogram's 0.85 and 0.93 and the full embedding's 0.90 and 0.97. On
@@ -138,11 +137,11 @@ A Project Gutenberg corpus of 22 authors and 133 works is a first-class dataset 
 parent directory is the label, and whole works are held out per author, so accuracy measures
 generalization to unseen books rather than memorization of one. A projector trained and
 validation-selected on it reaches **10.8%** held-out 22-way authorship accuracy, 2.4× the 4.5%
-chance rate. That row ranks a cosine shortlist by Jensen-Shannon distance. TF-IDF, a 5,000-term
-vocabulary feeding logistic regression, reaches 37.2%, and the full 384-dim embedding 24.7%. One
-color per paragraph reaches 12.2% and one code per paragraph 14.7%. Their differences from the
-histogram are within the noise of a 22-work test set, and the single-color rows vote differently:
-every paragraph at or within the fifth-nearest distance votes.
+chance rate. That row ranks every training paragraph by Jensen-Shannon distance. TF-IDF, a
+5,000-term vocabulary feeding logistic regression, reaches 37.2%, and the full 384-dim embedding
+24.7%. One color per paragraph reaches 12.2% and one code per paragraph 14.7%. Their differences
+from the histogram are within the noise of a 22-work test set, and the single-color rows vote
+differently: every paragraph at or within the fifth-nearest distance votes.
 
 Of the 26.4-point gap to TF-IDF, 13.9 points lie between the full embedding and the color
 histogram for the shipped documents projector. It was trained at a cap of 300 paragraphs per work
@@ -219,10 +218,10 @@ tox -e interpretability -- --config configs/interpretability.yaml --structured-m
 
 | The article proposed | Where this landed |
 |---|---|
-| Full pipeline: Lab mapping → 4,096-color palette → color-histogram documents → Wasserstein retrieval, with topic, sentiment, and search tasks | Shipped. Evaluation re-ranks a cosine shortlist by the histogram distance; the corpus-search commands rank the whole corpus by it |
+| Full pipeline: Lab mapping → 4,096-color palette → color-histogram documents → Wasserstein retrieval, with topic, sentiment, and search tasks | Shipped. Evaluation ranks every training document by the histogram distance, and the corpus-search commands rank the whole corpus by it |
 | Interpretable hue / lightness / chroma axes | Partial: lightness tracks sentiment; hue carries topic when trained on the corpus, and less than an untrained PCA projection; chroma carries a weak, non-specific concreteness signal |
 | ~2,000:1 compression, assuming 768-dim embeddings | Partial: an exact 1024:1 per sentence code at the shipped 384-dim model, about 490× per AG News document as a code list |
-| "Competitive accuracy with dramatically less space" | Partial: the representation is smaller, but the evaluation index holds dense histograms, so the saving is not realised in memory; in classification every color row trails TF-IDF and the full embedding, and one color per document is not distinguishable from the histogram at the test sizes used |
+| "Competitive accuracy with dramatically less space" | Partial: the representation is smaller, but color evaluation keeps dense histograms, so the saving is not realised in memory; in classification every color row trails TF-IDF and the full embedding, and one color per document is not distinguishable from the histogram at the test sizes used |
 | Lossless storage (the article is lossy-only) | Beyond the article: a byte-exact A4 color-barcode codec |
 | Other perceptual modalities (sound, touch, taste) | Future work |
 
