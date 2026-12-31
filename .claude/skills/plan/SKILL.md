@@ -59,7 +59,7 @@ Identify which existing files to modify vs. new files to create.
 ### Interface Layer (`src/colors_of_meaning/interface/`)
 - FastAPI controllers with route definitions (`api/controller/`)
 - Pydantic DTOs for all request/response shapes (`api/data_transfer_object/`)
-- Click/tyro CLI commands (`cli/`)
+- tyro CLI commands (`cli/`)
 - Use cases take their collaborators through constructors; the API's Lagom container composes them
 
 ### Shared Layer (`src/colors_of_meaning/shared/`)

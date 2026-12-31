@@ -419,10 +419,14 @@ def process(data):
 
 ### ✅ Use Specific, Context-Rich Names
 ```python
-def _select_distance_calculator(metric: str, codebook: ColorCodebook) -> DistanceCalculator:
-    if metric != "wasserstein":
-        return JensenShannonDistanceCalculator(smoothing_epsilon=SMOOTHING_EPSILON)
-    return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=SINKHORN_REGULARISATION)
+def _sinkhorn_regularisation(distance_config: DistanceConfig) -> float:
+    if distance_config.sinkhorn_reg is None:
+        return DEFAULT_SINKHORN_REGULARISATION
+    return distance_config.sinkhorn_reg
+
+
+def _entropic_earth_mover(codebook: ColorCodebook, distance_config: DistanceConfig) -> DistanceCalculator:
+    return WassersteinDistanceCalculator(codebook=codebook, sinkhorn_reg=_sinkhorn_regularisation(distance_config))
 ```
 
 ---

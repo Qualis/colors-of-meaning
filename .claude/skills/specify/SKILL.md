@@ -63,7 +63,7 @@ Define any new or modified FastAPI endpoints.
 Include request/response Pydantic DTO shapes.
 
 ## CLI Impact
-Describe any new or modified Click/tyro CLI commands and their arguments.
+Describe any new or modified tyro CLI commands and their arguments.
 
 ## Dependency Injection
 New Lagom container registrations needed.
