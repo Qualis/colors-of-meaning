@@ -126,6 +126,23 @@ def test_should_keep_hnswlib_out_of_domain_layer() -> None:
     )
 
 
+def test_should_rank_colour_histograms_without_an_approximate_index() -> None:
+    (
+        archrule(
+            "Exact Colour Histogram Ranking",
+            comment="Colour histograms are ranked exactly by their distance, never through an hnswlib index",
+        )
+        .match("colors_of_meaning.infrastructure.evaluation.color_histogram_retrieval_core")
+        .match("colors_of_meaning.infrastructure.evaluation.color_histogram_classifier")
+        .match("colors_of_meaning.infrastructure.evaluation.color_histogram_retriever")
+        .should_not_import(
+            "hnswlib",
+            "hnswlib.*",
+        )
+        .check("colors_of_meaning")
+    )
+
+
 def test_should_implement_retriever_in_color_histogram_retriever() -> None:
     from colors_of_meaning.domain.service.retriever import Retriever
     from colors_of_meaning.infrastructure.evaluation.color_histogram_retriever import (

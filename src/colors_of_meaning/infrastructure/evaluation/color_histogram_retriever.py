@@ -18,19 +18,11 @@ class ColorHistogramRetriever(Retriever):
         embedding_adapter: SentenceEmbeddingAdapter,
         encode_use_case: EncodeDocumentUseCase,
         distance_calculator: DistanceCalculator,
-        num_candidates: int = 100,
-        M: int = 16,  # noqa: N803
-        ef_construction: int = 200,
-        ef: int = 50,
     ) -> None:
         self.core = ColorHistogramRetrievalCore(
             embedding_adapter,
             encode_use_case,
             distance_calculator,
-            num_candidates=num_candidates,
-            M=M,
-            ef_construction=ef_construction,
-            ef=ef,
         )
 
     def fit(self, samples: List[EvaluationSample]) -> None:

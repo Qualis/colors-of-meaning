@@ -55,6 +55,7 @@ from colors_of_meaning.infrastructure.evaluation.sklearn_metrics_calculator impo
 from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFClassifier
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import (
+    SINKHORN_SHORTLIST_SIZE,
     create_distance_calculator,
     distance_metric_named,
 )
@@ -76,20 +77,25 @@ _DOCUMENT_COLOR_METHODS = frozenset({"document_color", "document_code"})
 _COLOUR_METHODS = _DOCUMENT_COLOR_METHODS | {"color"}
 _WHOLE_TEXT_METHODS = _DOCUMENT_COLOR_METHODS | {"hnsw"}
 _FIXED_DISTANCES = {"document_color": "euclidean", "document_code": "euclidean", "hnsw": "cosine"}
-_SHORTLIST = (
-    "Color rows shortlist the 100 nearest training documents by cosine similarity over the {bins:,} histogram "
-    "bins (approximate HNSW), then re-rank them by"
-)
+_TIE_RULE = "a distance tie goes to the earlier training document."
 _EXACT_RANKING_STATEMENT = (
-    f"{_SHORTLIST} exact Earth-Mover distance over the colors each document uses; ties keep their cosine order."
+    "Color rows rank every training document by exact Earth-Mover distance over the colors each document uses; "
+    f"{_TIE_RULE}"
+)
+_HISTOGRAM_RANKING_STATEMENT = (
+    f"Color rows rank every training document by {{distance}} distance between the smoothed histograms; {_TIE_RULE}"
+)
+_SINKHORN_RANKING_STATEMENT = (
+    "Color rows rank by entropic (Sinkhorn) Earth-Mover distance only the training documents whose histograms are "
+    "among the {shortlist} nearest distinct histograms by exact Earth-Mover distance, so the ranking is "
+    f"approximate; {_TIE_RULE}"
 )
 MethodSentences = Tuple[Tuple[FrozenSet[str], str], ...]
 _METHOD_DEFINITIONS: Tuple[MethodSentences, ...] = (
     (
         (
             frozenset({"color"}),
-            "Color rows vote for the most common label among the {k} nearest after re-ranking; a label tie goes "
-            "to the label met first.",
+            "Color rows vote for the most common label among the {k} nearest; a label tie goes to the label met first.",
         ),
     ),
     (
@@ -151,7 +157,7 @@ _BITS_PHRASES = {
     "hnsw": "384 float32 for hnsw",
     "tfidf": "none for tfidf (n/a)",
 }
-_COLOR_INDEX_MEMORY = "The color index holds a dense {bins:,}-bin histogram per document."
+_COLOR_INDEX_MEMORY = "Color evaluation keeps a dense {bins:,}-bin histogram per training document."
 _DOCUMENT_CODE_RETRIEVAL_REASON = (
     "document_code is classification-only because documents that share a palette code tie, so any single "
     "ranking of them is arbitrary; scoring the expectation over tie orders is a follow-up."
@@ -524,16 +530,27 @@ def _majority_class_note(chance_floors: Dict[str, ChanceFloor]) -> str:
     return f"Always guessing the most frequent training label scores {accuracies}."
 
 
-def _ranking_statement(distance: str, palette_size: int) -> str:
+def _sinkhorn_search_depths(args: EvalSuiteArgs) -> str:
+    classification_depth = max(args.k_neighbors, SINKHORN_SHORTLIST_SIZE)
+    retrieval_depth = max(max(args.k_values), SINKHORN_SHORTLIST_SIZE)
+    if args.task != "both" or retrieval_depth == classification_depth:
+        return f"{classification_depth}"
+    return f"{classification_depth} ({retrieval_depth} in retrieval)"
+
+
+def _ranking_statement(args: EvalSuiteArgs) -> str:
+    distance = filled(args.distance)
     if distance == "wasserstein":
-        return _EXACT_RANKING_STATEMENT.format(bins=palette_size)
-    return f"{_SHORTLIST.format(bins=palette_size)} {distance} distance; ties keep their cosine order."
+        return _EXACT_RANKING_STATEMENT
+    if distance == "sinkhorn":
+        return _SINKHORN_RANKING_STATEMENT.format(shortlist=_sinkhorn_search_depths(args))
+    return _HISTOGRAM_RANKING_STATEMENT.format(distance=distance)
 
 
 def _color_ranking_lines(args: EvalSuiteArgs, palette_size: Optional[int]) -> List[str]:
     if palette_size is None or "color" not in args.methods:
         return []
-    return [_ranking_statement(filled(args.distance), palette_size)]
+    return [_ranking_statement(args)]
 
 
 def _code_bits(palette_size: Optional[int]) -> str:

@@ -19,6 +19,7 @@ from colors_of_meaning.infrastructure.dataset.dataset_registry import DocumentCo
 from colors_of_meaning.infrastructure.evaluation.tfidf_classifier import TFIDFClassifier
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import JensenShannonDistanceCalculator
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import WassersteinDistanceCalculator
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import SINKHORN_SHORTLIST_SIZE
 from colors_of_meaning.interface.cli.authorship import (
     DEFAULT_METHODS,
     AuthorshipArgs,
@@ -466,6 +467,10 @@ class TestReportLines:
             "bits/token",
             "settle into",
             "Each book's leading paragraphs",
+            "shortlist",
+            "re-rank",
+            "approximate HNSW",
+            "ties keep their cosine order",
         ],
     )
     def test_should_not_carry_retired_prose_when_the_report_is_written(self, retired_phrase: str) -> None:
@@ -476,7 +481,8 @@ class TestReportLines:
         [
             "# Authorship by colour: evaluating and testing against `documents/`",
             "distribution over a 4,096-colour palette (12 bits per sentence code).",
-            "then re-ranks them by jensen_shannon distance; ties keep their cosine order",
+            "The colour row ranks every training paragraph by jensen_shannon distance between the smoothed "
+            "histograms; a distance tie goes to the earlier training paragraph.",
             "It votes for the most common author among the 5 nearest",
             "The document_color control embeds each whole paragraph, maps it through the projector to one colour "
             "and stores that colour as three float32.",
@@ -499,7 +505,7 @@ class TestReportLines:
             "the size of the representation each method compares per training paragraph, not the memory of its "
             "evaluation index: 12 bits per sentence code for colour, three float32 for document_color, one 12-bit "
             "code for document_code, none for tfidf (—), 384 float32 for hnsw.",
-            "The colour index holds a dense 4,096-bin histogram per paragraph.",
+            "Colour evaluation keeps a dense 4,096-bin histogram per training paragraph.",
             "A seeded sample of up to 2,000 paragraphs from the train split at the `paragraphs_per_work` cap set in "
             "`configs/documents.yaml`,",
             "Points are coloured by author from a ten-colour palette, so when there are more than ten authors "
@@ -560,7 +566,26 @@ class TestReportLines:
     def test_should_name_exact_earth_mover_ranking_when_the_distance_is_wasserstein(self) -> None:
         text = _report_text(AuthorshipArgs(distance="wasserstein"))
 
-        assert "re-ranks them by exact Earth-Mover distance over the colours each paragraph uses" in text
+        assert (
+            "The colour row ranks every training paragraph by exact Earth-Mover distance over the colours each "
+            "paragraph uses; a distance tie goes to the earlier training paragraph."
+        ) in text
+
+    def test_should_state_that_sinkhorn_ranks_only_the_exact_earth_mover_shortlist_when_the_distance_is_sinkhorn(
+        self,
+    ) -> None:
+        text = _report_text(AuthorshipArgs(distance="sinkhorn"))
+
+        assert (
+            "The colour row ranks by entropic (Sinkhorn) Earth-Mover distance only the training paragraphs whose "
+            f"histograms are among the {SINKHORN_SHORTLIST_SIZE} nearest distinct histograms by exact Earth-Mover "
+            "distance, so the ranking is approximate; a distance tie goes to the earlier training paragraph."
+        ) in text
+
+    def test_should_state_the_neighbour_count_as_search_depth_when_it_exceeds_the_sinkhorn_shortlist(self) -> None:
+        text = _report_text(AuthorshipArgs(distance="sinkhorn", k_neighbors=150))
+
+        assert "among the 150 nearest distinct histograms by exact Earth-Mover distance" in text
 
     def test_should_name_the_manifests_distance_when_describing_the_scaling_sweep(self) -> None:
         text = _report_text(AuthorshipArgs(distance="jensen_shannon"), scaling_distance="wasserstein")

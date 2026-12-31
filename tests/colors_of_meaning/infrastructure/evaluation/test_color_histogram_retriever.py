@@ -1,9 +1,9 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence
 
 import numpy as np
 import numpy.typing as npt
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from colors_of_meaning.infrastructure.evaluation.color_histogram_retriever import (
     ColorHistogramRetriever,
@@ -20,6 +20,7 @@ from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
 
 
 class _StructurePreservingColorMapper(ColorMapper):
@@ -53,19 +54,33 @@ class _StructurePreservingColorMapper(ColorMapper):
         return None
 
 
-def _mocked_retriever(distance_side_effect: list | None = None) -> ColorHistogramRetriever:
+TRAINING_DOCUMENT_BINS = 4
+
+
+def _one_colour_per_training_document(sentence_embeddings: npt.NDArray, document_id: str) -> ColoredDocument:
+    histogram = np.full(TRAINING_DOCUMENT_BINS, 1.0 / TRAINING_DOCUMENT_BINS)
+    if document_id.startswith("train_"):
+        histogram = np.eye(TRAINING_DOCUMENT_BINS)[int(document_id.removeprefix("train_"))]
+    return ColoredDocument(histogram=histogram, document_id=document_id)
+
+
+class _DistanceByTrainingDocument(DistanceCalculator):
+    def __init__(self, distances: Sequence[float]) -> None:
+        self.distances = {f"train_{index}": distance for index, distance in enumerate(distances)}
+
+    def compute_distance(self, doc1: ColoredDocument, doc2: ColoredDocument) -> float:
+        return self.distances.get(doc2.document_id or "", 0.5)
+
+    def metric_name(self) -> str:
+        return "distance_by_training_document"
+
+
+def _mocked_retriever(distances: Sequence[float] = ()) -> ColorHistogramRetriever:
     embedding_adapter = Mock()
     embedding_adapter.encode_document_sentences.return_value = [[0.1, 0.2, 0.3]]
     encode_use_case = Mock()
-    encode_use_case.execute.return_value = ColoredDocument(
-        histogram=np.array([0.25, 0.25, 0.25, 0.25]), document_id="doc"
-    )
-    distance_calculator = Mock()
-    if distance_side_effect is None:
-        distance_calculator.compute_distance.return_value = 0.5
-    else:
-        distance_calculator.compute_distance.side_effect = distance_side_effect
-    return ColorHistogramRetriever(embedding_adapter, encode_use_case, distance_calculator)
+    encode_use_case.execute.side_effect = _one_colour_per_training_document
+    return ColorHistogramRetriever(embedding_adapter, encode_use_case, _DistanceByTrainingDocument(distances))
 
 
 def _train_samples() -> list:
@@ -103,23 +118,15 @@ def _fitted_real_retriever(embedding_by_text: Dict[str, npt.NDArray]) -> ColorHi
 
 
 class TestColorHistogramRetriever:
-    @patch("hnswlib.Index")
-    def test_should_return_ranked_samples_in_non_decreasing_distance_order(self, mock_index_class: Mock) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_index.knn_query.return_value = (np.array([[0, 1, 2, 3]]), np.array([[0.1, 0.2, 0.3, 0.4]]))
-        retriever = _mocked_retriever(distance_side_effect=[0.4, 0.1, 0.3, 0.2])
+    def test_should_return_ranked_samples_in_non_decreasing_distance_order(self) -> None:
+        retriever = _mocked_retriever(distances=[0.4, 0.1, 0.3, 0.2])
         retriever.fit(_train_samples())
 
         results = retriever.search(_query(), k=4)
 
         assert [distance for _, distance in results] == [0.1, 0.2, 0.3, 0.4]
 
-    @patch("hnswlib.Index")
-    def test_should_return_k_pairs_when_k_is_below_corpus_size(self, mock_index_class: Mock) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_index.knn_query.return_value = (np.array([[0, 1, 2, 3]]), np.array([[0.1, 0.2, 0.3, 0.4]]))
+    def test_should_return_k_pairs_when_k_is_below_corpus_size(self) -> None:
         retriever = _mocked_retriever()
         retriever.fit(_train_samples())
 
@@ -127,11 +134,7 @@ class TestColorHistogramRetriever:
 
         assert len(results) == 2
 
-    @patch("hnswlib.Index")
-    def test_should_return_corpus_size_pairs_when_k_exceeds_corpus_size(self, mock_index_class: Mock) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_index.knn_query.return_value = (np.array([[0, 1, 2, 3]]), np.array([[0.1, 0.2, 0.3, 0.4]]))
+    def test_should_return_corpus_size_pairs_when_k_exceeds_corpus_size(self) -> None:
         retriever = _mocked_retriever()
         retriever.fit(_train_samples())
 
@@ -139,22 +142,15 @@ class TestColorHistogramRetriever:
 
         assert len(results) == 4
 
-    @patch("hnswlib.Index")
-    def test_should_map_ranked_result_to_its_training_sample(self, mock_index_class: Mock) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
-        mock_index.knn_query.return_value = (np.array([[0, 1, 2, 3]]), np.array([[0.1, 0.2, 0.3, 0.4]]))
-        retriever = _mocked_retriever(distance_side_effect=[0.4, 0.1, 0.3, 0.2])
+    def test_should_map_ranked_result_to_its_training_sample(self) -> None:
+        retriever = _mocked_retriever(distances=[0.4, 0.1, 0.3, 0.2])
         retriever.fit(_train_samples())
 
         results = retriever.search(_query(), k=4)
 
         assert results[0][0].text == "beta"
 
-    @patch("hnswlib.Index")
-    def test_should_return_empty_results_when_k_is_not_positive(self, mock_index_class: Mock) -> None:
-        mock_index = Mock()
-        mock_index_class.return_value = mock_index
+    def test_should_return_empty_results_when_k_is_not_positive(self) -> None:
         retriever = _mocked_retriever()
         retriever.fit(_train_samples())
 
