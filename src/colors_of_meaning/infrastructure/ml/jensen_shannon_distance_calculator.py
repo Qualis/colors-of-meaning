@@ -30,7 +30,7 @@ def squared_distance_contribution(left: FloatArray, right: FloatArray) -> FloatA
 
 
 def _smoothed_totals(histograms: List[FloatArray], num_bins: int, smoothing_epsilon: float) -> FloatArray:
-    return np.array([histogram.sum() for histogram in histograms]) + num_bins * smoothing_epsilon
+    return np.array([histogram.sum() for histogram in histograms], dtype=np.float64) + num_bins * smoothing_epsilon
 
 
 def _support_sizes(supports: List[IntArray]) -> FloatArray:
