@@ -50,19 +50,19 @@ The rows are in [`reports/eval_results.md`](reports/eval_results.md).
 
 | Dataset | Method | Accuracy | Macro F1 | Bits/doc | MRR | Recall@5 |
 |---|---|---|---|---|---|---|
-| **AG News** (4-class, 4,000) | Color histogram | 81.57% | 81.58% | 25.1 | 0.85 | 0.93 |
+| **AG News** (4-class, 4,000) | Color histogram | 81.85% | 81.86% | 25.1 | 0.84 | 0.93 |
 | | One color per document | 81.75% | 81.77% | 96 | 0.84 | 0.93 |
 | | One code per document | 81.57% | 81.59% | 12 | — | — |
 | | TF-IDF | 86.30% | 86.24% | — | — | — |
 | | Full embedding (HNSW) | 88.90% | 88.90% | 12,288 | 0.90 | 0.97 |
 | | Chance | 25.00% | — | — | 0.46 | 0.76 |
-| **IMDB** (2-class, 4,000) | Color histogram | 53.95% | 53.91% | 180.0 | 0.71 | 0.96 |
+| **IMDB** (2-class, 4,000) | Color histogram | 53.43% | 53.38% | 180.0 | 0.71 | 0.97 |
 | | One color per document | 54.57% | 54.57% | 96 | 0.71 | 0.97 |
 | | One code per document | 56.73% | 56.68% | 12 | — | — |
 | | TF-IDF | 84.68% | 84.67% | — | — | — |
 | | Full embedding (HNSW) | 68.95% | 68.63% | 12,288 | 0.78 | 0.96 |
 | | Chance | 50.00% | — | — | 0.69 | 0.97 |
-| **20 Newsgroups** (20-class, 4,000) | Color histogram | 19.53% | 19.01% | 235.6 | 0.31 | 0.47 |
+| **20 Newsgroups** (20-class, 4,000) | Color histogram | 19.18% | 18.64% | 235.6 | 0.30 | 0.48 |
 | | One color per document | 17.87% | 17.04% | 96 | 0.29 | 0.45 |
 | | One code per document | 19.48% | 18.68% | 12 | — | — |
 | | TF-IDF | 61.00% | 58.82% | — | — | — |
@@ -81,27 +81,27 @@ per document is exactly 1,024× smaller. Color evaluation keeps each training do
 4,096-bin histogram, so the saving is not realised in memory.
 
 On AG News the histogram, one color and one code per document are not distinguishable at this
-test size, under their different votes: the gaps are at most 0.2 points, against a margin of 1.7.
-All three trail TF-IDF by 4.55 to 4.73 points and the full embedding by 7.15 to 7.33.
+test size, under their different votes: the gaps are at most 0.3 points, against a margin of 1.7.
+All three trail TF-IDF by 4.45 to 4.73 points and the full embedding by 7.05 to 7.33.
 
 The histogram's retrieval and one color per document both rank every training document, and the
 full embedding is searched by HNSW. All are scored by label: relevance is a
 same-class document near the query, the standard metric-learning Recall@K convention, with MRR
 truncated at depth 10. The floors are high. A uniformly random ranking scores MRR 0.46 and recall@5
-0.76 on AG News, against the histogram's 0.85 and 0.93 and the full embedding's 0.90 and 0.97. On
+0.76 on AG News, against the histogram's 0.84 and 0.93 and the full embedding's 0.90 and 0.97. On
 two-class IMDB recall@5 is uninformative: a random ranking scores 0.9688, above the histogram's
-0.9600, one color's 0.9653 and the full embedding's 0.9643. Retrieval does separate the histogram
-from one color per document at some cut-offs: on AG News recall@10 is 0.9688 against 0.9550, a gap
-of 1.38 points against a margin of 0.86, and on 20 Newsgroups recall@1 is 0.1835 against 0.1585 and
-recall@10 0.6525 against 0.6282. TF-IDF and one code per document are classification-only; documents
+0.9680, one color's 0.9653 and the full embedding's 0.9643. Retrieval does separate the histogram
+from one color per document at some cut-offs: on AG News recall@10 is 0.9675 against 0.9550, a gap
+of 1.25 points against a margin of 0.86, and on 20 Newsgroups recall@1 is 0.1775 against 0.1585 and
+recall@5 0.4780 against 0.4527. TF-IDF and one code per document are classification-only; documents
 that share a code tie, so any single ranking of them is arbitrary.
 
 The projector is trained on AG News and applied unchanged elsewhere, so the other two datasets
-measure transfer. Topic-trained colors carry little sentiment. On IMDB the histogram reaches 53.95%,
-3.95 points above the 50% chance rate against a margin of 1.6. One code per document, with its
-different vote, reaches 56.73%, 2.78 points above the histogram against a margin of 2.22; one color
+measure transfer. Topic-trained colors carry little sentiment. On IMDB the histogram reaches 53.43%,
+3.43 points above the 50% chance rate against a margin of 1.6. One code per document, with its
+different vote, reaches 56.73%, 3.30 points above the histogram against a margin of 2.22; one color
 per document is not distinguishable from the histogram at this test size. 20 Newsgroups reaches
-19.53%, 3.9× the 5% uniform rate and 3.7× the 5.35% rate of always guessing the most frequent label,
+19.18%, 3.8× the 5% uniform rate and 3.6× the 5.35% rate of always guessing the most frequent label,
 and its three color rows, under their different votes, are not distinguishable from each other at
 this test size. On IMDB the full embedding also trails TF-IDF, by 15.7 points, so part of that gap
 belongs to the embedding rather than the color bottleneck. Per-dataset retraining is not done.
@@ -127,7 +127,7 @@ untrained projector floors at −0.0781 and an untrained PCA-3 already reaches �
 Lab gamut head does not help (−0.3833 clamped, −0.4135 pre-clamp), so most of the gap belonged to
 the objective rather than to three dimensions. The shipped projector is nevertheless unchanged: it
 is trained by the supervised mapper, and on the same held-out slice at the matched 4,000 budget it
-scores 0.8138 against the better-correlated arm's 0.7354 — ρ and task accuracy do not move
+scores 0.8156 against the better-correlated arm's 0.7390 — ρ and task accuracy do not move
 together across mapper families. The pre-registered rule, the seed error bars and both controls
 are in [`reports/structure_objective.md`](reports/structure_objective.md).
 
@@ -136,27 +136,27 @@ are in [`reports/structure_objective.md`](reports/structure_objective.md).
 A Project Gutenberg corpus of 22 authors and 133 works is a first-class dataset source: the
 parent directory is the label, and whole works are held out per author, so accuracy measures
 generalization to unseen books rather than memorization of one. A projector trained and
-validation-selected on it reaches **10.8%** held-out 22-way authorship accuracy, 2.4× the 4.5%
+validation-selected on it reaches **11.0%** held-out 22-way authorship accuracy, 2.4× the 4.5%
 chance rate. That row ranks every training paragraph by Jensen-Shannon distance. TF-IDF, a
 5,000-term vocabulary feeding logistic regression, reaches 37.2%, and the full 384-dim embedding
 24.7%. One color per paragraph reaches 12.2% and one code per paragraph 14.7%. Their differences
 from the histogram are within the noise of a 22-work test set, and the single-color rows vote
 differently: every paragraph at or within the fifth-nearest distance votes.
 
-Of the 26.4-point gap to TF-IDF, 13.9 points lie between the full embedding and the color
+Of the 26.2-point gap to TF-IDF, 13.7 points lie between the full embedding and the color
 histogram for the shipped documents projector. It was trained at a cap of 300 paragraphs per work
 on whole-paragraph embeddings, its checkpoint was selected noisily on the validation accuracy of
 one code per paragraph, and every reference paragraph was in its training set. Whether that split
 is a general cost of 12-bit color has not been measured, and it is not only this checkpoint's: on
 the same references and test set, the scaling sweep's eight checkpoints trained at the same
-300-paragraph cap average 0.183 for the histogram, 6.4 points below the full embedding. The rest
+300-paragraph cap average 0.185 for the histogram, 6.2 points below the full embedding. The rest
 of the gap to TF-IDF is the embedding model and the classifier: MiniLM against TF-IDF, and a
 nearest-neighbour vote against a trained logistic regression.
 
 The scaling sweep scores only the color histogram row, under the run's distance (Jensen-Shannon
 for the committed manifest), and more training data helps it. Over 8 seeds, raising the
-paragraphs-per-work cap moves accuracy from 0.127 at 60 to 0.141 at 150 and 0.183 at 300 (+0.057
-overall, 1.45×), with most of the gain between 150 and 300 —
+paragraphs-per-work cap moves accuracy from 0.131 at 60 to 0.147 at 150 and 0.185 at 300 (+0.054
+overall, 1.41×), with most of the gain between 150 and 300 —
 [`reports/documents_authorship.md`](reports/documents_authorship.md).
 
 ### Rate–distortion
@@ -166,9 +166,9 @@ overall, 1.45×), with most of the gain between 150 and 300 —
 The 1024:1 headline is one operating point. Sweeping the bit budget turns it into a measured
 frontier against gzip and Product Quantization at matched budgets. Color-VQ's mean ΔE falls from
 116.7 at 3 bits to 6.8 at 12 bits, while gzip stays lossless at ~11,400 bits/token. Under exact
-Earth-Mover distance over 3 seeds, downstream accuracy rises with the budget up to 9 bits, 0.7967,
-and is 0.7970 at 12. Jensen-Shannon is the exception — it peaks at 9 bits (0.7777) and falls to
-0.7313 at 12 — because at 4,096 bins a 1-3 sentence item is a ~3-hot histogram and JS saturates
+Earth-Mover distance over 3 seeds, downstream accuracy rises with the budget up to 9 bits, 0.7990,
+and is 0.7997 at 12. Jensen-Shannon is the exception — it peaks at 9 bits (0.7820) and falls to
+0.7360 at 12 — because at 4,096 bins a 1-3 sentence item is a ~3-hot histogram and JS saturates
 on disjoint supports. The earlier reading of that drop as a cost of the bit budget was a metric
 artifact — [`reports/rate_distortion.md`](reports/rate_distortion.md). The figure plots only the
 first sweep, Jensen-Shannon at seed 42, so its accuracy line peaks at 9 bits; the 3-seed means
@@ -235,8 +235,8 @@ tox -e interpretability -- --config configs/interpretability.yaml --structured-m
   validation accuracy of one code per paragraph. Retraining it is a recorded follow-up.
 - Structure preservation is not a proxy for task accuracy, and the shipped projector is
   deliberately not the best-correlated one available. The strongest objective measured reaches
-  ρ = −0.5196 but scores 0.7354 on AG News at the matched 4,000 budget; the shipped projector sits
-  at ρ = −0.3811 and scores 0.8138. A pre-registered rule decided which one ships, and
+  ρ = −0.5196 but scores 0.7390 on AG News at the matched 4,000 budget; the shipped projector sits
+  at ρ = −0.3811 and scores 0.8156. A pre-registered rule decided which one ships, and
   [`reports/structure_objective.md`](reports/structure_objective.md) records it either way.
 - The committed projector is trained on AG News. It transfers weakly to sentiment and modestly to
   20-class topic.
@@ -479,8 +479,10 @@ which `--deterministic` tightens further.
 Everything under `reports/` regenerates from a committed command: `./bin/generate` runs each
 report's own Reproduce command (`--list`, `--dry-run`, `--only <stage>`). The 24-training
 authorship sweep is the exception in cost — a vectorised selection pass took it from a projected
-626 h to about 7 h, and it reads from a committed manifest unless `--refresh-scaling` is passed
-([measurements](.specs/038-authorship-sweep-performance/BENCHMARK.md)).
+626 h to a projected 7 h at one worker
+([measurements](.specs/038-authorship-sweep-performance/BENCHMARK.md)). Measured, a full refresh
+took about 11 h at one worker and 4 h 10 min at `--scaling-workers 4`, so the report reads from a
+committed manifest unless `--refresh-scaling` is passed.
 
 ## Development
 

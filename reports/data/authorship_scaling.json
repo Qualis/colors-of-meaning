@@ -4,20 +4,20 @@
     {
       "paragraphs_per_work": 60,
       "train_paragraphs": 5340,
-      "mean_accuracy": 0.12670454545454546,
-      "std_accuracy": 0.01607395635812026
+      "mean_accuracy": 0.13125,
+      "std_accuracy": 0.01675146300643114
     },
     {
       "paragraphs_per_work": 150,
       "train_paragraphs": 13339,
-      "mean_accuracy": 0.14071969696969697,
-      "std_accuracy": 0.011838257521217357
+      "mean_accuracy": 0.14678030303030304,
+      "std_accuracy": 0.01179576107501517
     },
     {
       "paragraphs_per_work": 300,
       "train_paragraphs": 25452,
-      "mean_accuracy": 0.18333333333333335,
-      "std_accuracy": 0.01782719185719711
+      "mean_accuracy": 0.18475378787878788,
+      "std_accuracy": 0.01829368011659896
     }
   ]
 }

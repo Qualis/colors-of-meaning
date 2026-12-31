@@ -688,3 +688,110 @@ the parent passes it, and a test runs a real spawned worker to check the id arri
 
 None blocking. The authorship sweep runs at `--scaling-workers 4` unless the owner prefers a
 serial run, which matches the last full measurement but takes about 11 h.
+
+## Verification of the implementation
+
+The implementation was verified on the development VM (aarch64, 8 CPUs) from 2026-12-29 to
+2026-12-30, with the tox environments from `uv.lock` and the CI toolchain (tox 4.71.1, tox-uv 1.40.1, uv
+0.14.0). Each commit was written test first on its parent's tree and snapshotted from the working
+tree. Commits 1 to 4 were then reviewed adversarially from four angles (exactness against brute
+force, the SPEC, the tests, the gate), and each finding was checked by a separate verifier
+before it was fixed. Commits 6 and 7 were reviewed the same way from three angles (the hand-edited
+numbers, the spawn fix, this section's claims).
+
+- **Gate after every commit.** Each commit, and `main` for comparison, was checked out into a
+  clean worktree without `artifacts/` and `documents/`, as in CI. Each passed
+  `shellcheck -x ./*.sh bin/*` and the full `tox` gate, with every static gate green, coverage at
+  100.00% and 4 skipped:
+
+  | Commit | Passed | | Commit | Passed |
+  |---|---|---|---|---|
+  | `main` | 3,890 | | 4 | 4,048 |
+  | 1 | 3,903 | | 5 | 4,060 |
+  | 2 | 3,982 | | 6 | 4,064 |
+  | 3 | 4,021 | | 7 | 4,064 |
+
+- **The regression tests fail on `main` (V1).** Run against c05b7b6's `src/`, the committed core
+  test module gives 6 failures and 15 passes, not a collection error. The failures are the three
+  duplicate-island regression tests, the exhaustive-ranking property's Jensen-Shannon case (its
+  Wasserstein and cosine cases pass on `main`), the fit-event log and the separate-bin-count
+  case.
+- **CI's own script (V3).** Commit 7's code ran `./bin/test` (ansible-lint, shellcheck, `tox`) in
+  the arm64 builder image from a clean clone. ansible-lint passed with 0 failures, and `tox` passed
+  with 4,064 tests passed and 4 skipped at 100%.
+- **Exactness (adversarial review).** Against brute force no search returned a different ranking:
+  Jensen-Shannon and cosine are bit-identical to `compute_distance_matrix` across batch
+  compositions and the 512-query chunk; the Earth-Mover bounds never exceed the true distance by
+  more than 4.3e-6, against the 1e-4 tolerance; the core's grouping and the Sinkhorn shortlist
+  match their oracles. The review's confirmed findings were fixed in the commit they belong to:
+  - `eval_suite`'s Sinkhorn sentence took the depth from the retrieval cut-offs even in a
+    classification-only suite. It now states the classification depth, max(k, 100), and under
+    `--task both` adds the retrieval depth when that differs ("among the 100 (150 in retrieval)
+    nearest distinct histograms"). This extends Decision 13's single max(k, 100) wording.
+  - The cosine search overflowed to NaN above a smoothing constant of about 2e152. The prepared
+    references now scale by max(1, epsilon), bit-identical for epsilon up to 1.
+  - The relaxed Earth-Mover bound built a query-colours × reference-colours array. It now
+    reduces one query colour at a time, with bit-identical bounds: a 133-colour query against
+    4,000 references went from 58.8 ms and 72.5 MB peak to 23.3 ms and 13.4 MB.
+  - Eleven test weaknesses were closed, each by a test that kills a written mutant: no clip,
+    per-pair arithmetic, no overflow scale, group-order expansion, one member per group, ties to
+    the higher index, exact scoring under Sinkhorn, insertion by distance only, a signed
+    centroid gap, a reversed search tie rule and an authorship depth that ignores k.
+- **One sweep projector retrained exactly (V4a).** At one torch thread, seed 0 at cap 60
+  retrained to the byte-identical projector (sha256 `2a26faaf…333ab`) and codebook
+  (`ae651921…a4c1`) of `artifacts/scaling_sweep`, selecting epoch 27.
+- **Regeneration (V4).** `./bin/generate --only eval-suite --only rate-distortion --only
+  structure-objective --only documents-rate-distortion --only authorship --refresh-scaling
+  --scaling-workers 4` ran in a worktree with real copies of `artifacts/` and `documents/` and
+  the CI toolchain. eval-suite took 3,171 s, structure-objective 1,773 s, rate-distortion 614 s
+  and documents-rate-distortion 58 s on commit 5's tree. The authorship stage first crashed
+  (Decision 14), and after commit 6 it took 15,020 s (4 h 10 min) at 4 workers. Only
+  Decision 12's files changed, and each as predicted:
+  - every cell of the per-cell table matches its prediction to 4 decimal places, including the
+    sweep's means and population standard deviations (0.13125, 0.1468, 0.1848; 0.0168, 0.0118,
+    0.0183);
+  - `eval_results.md`'s 15 control rows are byte-identical with the seconds column masked, and
+    `structure_objective.md`'s ρ columns are byte-identical; `structure_objective.png` did not
+    change;
+  - the colour rows' evaluation time fell: AG News 223.0 s to 91.9 s, IMDB 643.8 s to 423.1 s,
+    20 Newsgroups 487.4 s to 421.7 s;
+  - all 24 retrained sweep projectors and their 24 codebooks are byte-identical to
+    `artifacts/scaling_sweep`, so the sweep's numbers move only through the exact search.
+
+  The conclusions that changed, each re-checked against `docs/design.md`'s margin:
+  - 20 Newsgroups recall@10 no longer separates the histogram from one color per document (gap
+    1.83 points against a margin of 2.15), and recall@5 now does (2.53 against 2.23), as the
+    SPEC predicted. AG News recall@10 (1.25 against 0.86) and 20 Newsgroups recall@1 (1.90
+    against 1.67) still separate.
+  - On AG News the three colour rows are at most 0.3 points apart (was 0.2), against a margin of
+    1.7, and trail TF-IDF by 4.45 to 4.73 points and the full embedding by 7.05 to 7.33.
+  - On IMDB the histogram is 3.43 points above chance (margin 1.6) and one code per document 3.30
+    points above the histogram (margin 2.22). 20 Newsgroups reaches 3.8× the uniform rate and
+    3.6× the majority rate.
+  - The authorship histogram reaches 11.0%, 26.2 points below TF-IDF and 13.7 below the full
+    embedding; the sweep's cap-300 checkpoints average 0.185, 6.2 points below it. The sweep
+    rises by +0.054, 1.41×, most of it between 150 and 300.
+  - Every other direction holds: rate-distortion's verdicts, the adoption guard (+0.1311), each
+    control comparison (one color per document not distinguishable from the histogram on any
+    task, one code per document above it on IMDB and not distinguishable on AG News or 20
+    Newsgroups, authorship differences within the noise of a 22-work test set), and the IMDB
+    random-ranking floor above the histogram's recall@5.
+  - The adversarial review of commits 6 and 7 found that `docs/design.md` called one code per
+    document "not distinguishable" from the histogram "elsewhere", which the binomial rule
+    contradicts on authorship (3.72 points against 2.60). The sentence and the Metrics paragraph
+    now state the 22-work convention spec 044 set for authorship. This predates the spec.
+
+  `bin/generate` and README now state measured sweep times: about 11 h at one worker (the
+  2026-08-05 run) and 4 h 10 min at four (this run).
+- **The `eval` trap (V5).** `tox -e eval -- --config configs/base.yaml` (AG News, 12,000
+  training documents) on the final tree: accuracy 0.8207 and macro-F1 0.8209 in 378 s, against
+  0.4199 on c05b7b6 and the 0.8207 the investigation measured for an exact search.
+- **Suite time (V6).** On a quiet machine, back to back, the gate's pytest step took 67.34 s on
+  `main` and 91.68 s on commit 7's code, 24.34 s more. The slowest new test, a spawned worker in
+  a subprocess, takes about 3.5 s.
+- **Deviations from the PLAN**, recorded as they were made:
+  - Commit 6 was added (Decision 14), so the regeneration is commit 7. The scaling pool's
+    workers are spawned, not forked, and its initializer, renamed `prepare_scaling_worker`, also
+    configures logging and binds the parent's correlation id. The authorship regeneration ran on
+    commit 6's code before that initializer change, which alters no computation.
+  - The `eval_suite` depth sentence states the retrieval depth apart when it differs, as above.

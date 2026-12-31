@@ -193,8 +193,8 @@ axes also map naturally onto the interpretable axes the structured mapper target
 **Why 4,096 colors.** 16 bins per dimension is fine enough to separate meanings and coarse enough
 to keep the code at 12 bits, giving the exact 1024:1 ratio against a 12,288-bit embedding. The
 rate–distortion sweep measures what other budgets cost: mean ΔE falls steeply from 3 to 9 bits, and
-under exact Earth-Mover distance downstream accuracy rises up to 9 bits and is 0.7970 at 12 against
-0.7967 at 9. It falls at 12 only under Jensen-Shannon, which saturates on the disjoint supports of a
+under exact Earth-Mover distance downstream accuracy rises up to 9 bits and is 0.7997 at 12 against
+0.7990 at 9. It falls at 12 only under Jensen-Shannon, which saturates on the disjoint supports of a
 ~3-hot histogram, so that drop is a property of the metric rather than of the budget.
 
 **Why a neural projector.** The mapping from semantic space to perceptual space is learned rather
@@ -213,7 +213,9 @@ of sentence colors is not one color for the whole text, though. The evaluation's
 controls map each document's whole-text embedding to one color. Stored as three float32, that color
 is not distinguishable from the histogram in classification on any task measured; stored as its
 12-bit palette code, and voting differently from the histogram, it scores above the histogram on
-IMDB (56.73% against 53.95%) and is not distinguishable from it elsewhere.
+IMDB (56.73% against 53.43%) and is not distinguishable from it on AG News or 20 Newsgroups. On the
+authorship corpus it scores 14.70% against the histogram's 10.98%, a difference within the noise
+of a 22-work test set.
 
 **Why Wasserstein-1.** Earth-Mover distance over a perceptual ground cost respects the geometry of
 the palette: moving mass between two similar colors is cheap and between distant colors is
@@ -267,7 +269,9 @@ of the embedding at the color code's size has been compared yet.
 **Metrics.** Accuracy and macro-F1 for classification; label-based recall@k and MRR truncated at
 depth 10 for retrieval, which `eval_suite` reports beside the exact expectation under a uniformly
 random ranking; a difference smaller than 2·√(SE₁² + SE₂²) between two rows is reported as not
-distinguishable at that test size; bits per document for representation size and bits per token for
+distinguishable at that test size, except on the authorship corpus, whose 1,320 test paragraphs
+come from 22 works, one per author, so its differences are read against the noise of a 22-work
+test set instead; bits per document for representation size and bits per token for
 compression; ΔE and MSE for distortion; Spearman rank correlation for structure preservation;
 adjusted mutual information (AMI) for hue and point-biserial or Spearman correlation for lightness
 and chroma.

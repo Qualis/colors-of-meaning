@@ -13,10 +13,10 @@ Library versions: numpy 2.4.6, scikit-learn 1.9.1.
 
 | method | bits/token | distortion | metric | accuracy |
 |---|---|---|---|---|
-| color_vq | 3.00 | 116.701599 | ΔE | 0.6570 |
-| color_vq | 6.00 | 36.219646 | ΔE | 0.7380 |
-| color_vq | 9.00 | 14.470974 | ΔE | 0.7970 |
-| color_vq | 12.00 | 6.793317 | ΔE | 0.7480 |
+| color_vq | 3.00 | 116.701599 | ΔE | 0.6580 |
+| color_vq | 6.00 | 36.219646 | ΔE | 0.7360 |
+| color_vq | 9.00 | 14.470974 | ΔE | 0.8000 |
+| color_vq | 12.00 | 6.793317 | ΔE | 0.7310 |
 | gzip | 11392.83 | 0.000000 | MSE | n/a |
 | pq | 3.00 | 0.002241 | MSE | n/a |
 | pq | 6.00 | 0.002237 | MSE | n/a |
@@ -63,16 +63,16 @@ apart from a peak that belongs to the bit budget. Seeds vary the evaluation samp
 | distance | bits/token | mean accuracy | sd | seeds |
 |---|---|---|---|---|
 | jensen_shannon | 3.00 | 0.6240 | 0.0580 | 3 |
-| jensen_shannon | 6.00 | 0.7177 | 0.0263 | 3 |
-| jensen_shannon | 9.00 | 0.7777 | 0.0253 | 3 |
-| jensen_shannon | 12.00 | 0.7313 | 0.0160 | 3 |
-| wasserstein | 3.00 | 0.6240 | 0.0580 | 3 |
-| wasserstein | 6.00 | 0.7243 | 0.0266 | 3 |
-| wasserstein | 9.00 | 0.7967 | 0.0153 | 3 |
-| wasserstein | 12.00 | 0.7970 | 0.0072 | 3 |
+| jensen_shannon | 6.00 | 0.7147 | 0.0258 | 3 |
+| jensen_shannon | 9.00 | 0.7820 | 0.0238 | 3 |
+| jensen_shannon | 12.00 | 0.7360 | 0.0114 | 3 |
+| wasserstein | 3.00 | 0.6247 | 0.0569 | 3 |
+| wasserstein | 6.00 | 0.7200 | 0.0252 | 3 |
+| wasserstein | 9.00 | 0.7990 | 0.0161 | 3 |
+| wasserstein | 12.00 | 0.7997 | 0.0031 | 3 |
 
-Under `jensen_shannon` accuracy peaks at 9.00 bits (0.7777) and reads 0.7313 at 12.00 bits.
-Under `wasserstein` accuracy peaks at 12.00 bits (0.7970) and reads 0.7970 at 12.00 bits.
+Under `jensen_shannon` accuracy peaks at 9.00 bits (0.7820) and reads 0.7360 at 12.00 bits.
+Under `wasserstein` accuracy peaks at 12.00 bits (0.7997) and reads 0.7997 at 12.00 bits.
 
 The inversion appears only under `jensen_shannon`, so it is a metric artifact rather than a property of the bit budget.
 
