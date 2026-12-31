@@ -18,9 +18,9 @@ arms, so an unnominated arm reads n/a rather than zero.
 
 | arm | mean rho | sd rho | seeds | accuracy | macro_f1 | mrr | recall@k |
 |---|---|---|---|---|---|---|---|
-| cosine_centred | -0.4182 | 0.0156 | 8 | 0.6303 | 0.6063 | 0.6542 | 1:0.5373 5:0.8259 10:0.8778 |
+| cosine_centred | -0.4182 | 0.0156 | 8 | 0.6079 | 0.5955 | 0.6826 | 1:0.5408 5:0.9021 10:0.9442 |
 | delta_e_correlation | -0.5186 | 0.0105 | 8 | n/a | n/a | n/a | n/a |
-| margin_ranking | -0.5196 | 0.0024 | 8 | 0.7354 | 0.7364 | 0.7746 | 1:0.6754 5:0.9089 10:0.9430 |
+| margin_ranking | -0.5196 | 0.0024 | 8 | 0.7390 | 0.7401 | 0.7802 | 1:0.6806 5:0.9153 10:0.9450 |
 
 ![Structure preservation by training objective](figures/structure_objective.png)
 
@@ -43,7 +43,7 @@ a same-recipe comparator rather than as a bound on what any linear map could rea
 | pca3 | -0.3263 | 0.0000 | 8 | n/a | n/a | n/a | n/a |
 | unconstrained_head | -0.3833 | 0.0359 | 8 | n/a | n/a | n/a | n/a |
 | unconstrained_head_preclamp | -0.4135 | 0.0328 | 8 | n/a | n/a | n/a | n/a |
-| committed | -0.3811 | 0.0000 | 8 | 0.8138 | 0.8140 | 0.8340 | 1:0.7588 5:0.9300 10:0.9650 |
+| committed | -0.3811 | 0.0000 | 8 | 0.8156 | 0.8158 | 0.8340 | 1:0.7573 5:0.9334 10:0.9647 |
 
 ## Pre-registered adoption rule
 
@@ -58,7 +58,7 @@ reported as n/a and no arm is adopted, because a single seed cannot separate a g
 | delta_e_correlation | -0.5186 | 7.52 | no - accuracy not measured |
 | margin_ranking | -0.5196 | 9.06 | yes |
 
-**Adopted arm: `margin_ranking`.** It clears the pre-registered rule against `cosine_centred` by 9.06 pooled seed sd, so it is the objective this family should be trained on. The shipped artifact is nevertheless left in place: it is produced by the supervised mapper, which owns a different loss and is out of scope here, and at the same budget it scores 0.8138 against the adopted arm's 0.7354. Replacing it would trade a better correlation for a worse task result, which is the outcome the accuracy guard exists to refuse.
+**Adopted arm: `margin_ranking`.** It clears the pre-registered rule against `cosine_centred` by 9.06 pooled seed sd, so it is the objective this family should be trained on. The shipped artifact is nevertheless left in place: it is produced by the supervised mapper, which owns a different loss and is out of scope here, and at the same budget it scores 0.8156 against the adopted arm's 0.7390. Replacing it would trade a better correlation for a worse task result, which is the outcome the accuracy guard exists to refuse.
 
 ## Reproduce
 

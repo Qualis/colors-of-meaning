@@ -46,7 +46,10 @@ from colors_of_meaning.infrastructure.ml.authorship_scaling_sweep import (
     AuthorshipScalingSweep,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
-from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import (
+    SINKHORN_SHORTLIST_SIZE,
+    create_distance_calculator,
+)
 from colors_of_meaning.infrastructure.persistence.json_authorship_scaling_repository import (
     JsonAuthorshipScalingRepository,
 )
@@ -71,9 +74,7 @@ _HELD_OUT_DEFINITIONS: Tuple[MethodSentences, ...] = (
     (
         (
             frozenset({"color"}),
-            "The colour row shortlists the 100 nearest training paragraphs by cosine similarity over the {bins:,} "
-            "histogram bins (approximate HNSW), then re-ranks them by {ranking}; ties keep their cosine order. It "
-            "votes for the most common author among the {k} nearest, a tie going to the author met first.",
+            "{ranking} It votes for the most common author among the {k} nearest, a tie going to the author met first.",
         ),
     ),
     (
@@ -393,10 +394,25 @@ _DISTANCE_NAMES: Dict[str, str] = {
 }
 
 
-def _colour_ranking(distance: str) -> str:
+_PARAGRAPH_TIE_RULE = "a distance tie goes to the earlier training paragraph."
+
+
+def _colour_ranking(distance: str, k: int) -> str:
     if distance == "wasserstein":
-        return "exact Earth-Mover distance over the colours each paragraph uses"
-    return f"{distance} distance"
+        return (
+            "The colour row ranks every training paragraph by exact Earth-Mover distance over the colours each "
+            f"paragraph uses; {_PARAGRAPH_TIE_RULE}"
+        )
+    if distance == "sinkhorn":
+        return (
+            "The colour row ranks by entropic (Sinkhorn) Earth-Mover distance only the training paragraphs whose "
+            f"histograms are among the {max(k, SINKHORN_SHORTLIST_SIZE)} nearest distinct histograms by exact "
+            f"Earth-Mover distance, so the ranking is approximate; {_PARAGRAPH_TIE_RULE}"
+        )
+    return (
+        f"The colour row ranks every training paragraph by {distance} distance between the smoothed histograms; "
+        f"{_PARAGRAPH_TIE_RULE}"
+    )
 
 
 def _test_paragraphs(corpus: AuthorshipCorpus, test_split: str) -> int:
@@ -481,7 +497,9 @@ def _bits_definition(methods: Sequence[str], palette_size: int) -> str:
 
 def _colour_index_memory(methods: Sequence[str], palette_size: int) -> List[str]:
     return (
-        [f"The colour index holds a dense {palette_size:,}-bin histogram per paragraph."] if "color" in methods else []
+        [f"Colour evaluation keeps a dense {palette_size:,}-bin histogram per training paragraph."]
+        if "color" in methods
+        else []
     )
 
 
@@ -494,7 +512,7 @@ def _held_out_definitions(
         "k": args.k_neighbors,
         "bins": palette_size,
         "code_bits": code_bits,
-        "ranking": _colour_ranking(filled(args.distance)),
+        "ranking": _colour_ranking(filled(args.distance), args.k_neighbors),
     }
     paragraphs = [
         *(_owned_sentences(sentences, methods, facts) for sentences in _HELD_OUT_DEFINITIONS),

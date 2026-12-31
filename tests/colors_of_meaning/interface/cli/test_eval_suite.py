@@ -14,6 +14,7 @@ from colors_of_meaning.application.use_case.evaluation_suite_use_case import (
 from colors_of_meaning.domain.model.chance_floor import ChanceFloor
 from colors_of_meaning.domain.model.evaluation_result import EvaluationResult
 from colors_of_meaning.domain.model.evaluation_sample import EvaluationSample
+from colors_of_meaning.infrastructure.ml.distance_calculator_factory import SINKHORN_SHORTLIST_SIZE
 from colors_of_meaning.infrastructure.persistence.in_memory.in_memory_dataset_repository import (
     InMemoryDatasetRepository,
 )
@@ -184,7 +185,7 @@ def _written_reproduce_line(tmp_path: Path, args: EvalSuiteArgs) -> str:
 
 
 def _ranking_statements(lines: List[str]) -> List[str]:
-    return [line for line in _header_lines(lines) if "Color rows shortlist" in line]
+    return [line for line in _header_lines(lines) if line.startswith("Color rows rank")]
 
 
 class TestEvalSuiteArgs:
@@ -570,9 +571,8 @@ class TestEvalSuiteReporting:
         lines = _written_report_lines(tmp_path, EvalSuiteArgs(distance="jensen_shannon"))
 
         assert _ranking_statements(lines) == [
-            "Color rows shortlist the 100 nearest training documents by cosine similarity over the 4,096 "
-            "histogram bins (approximate HNSW), then re-rank them by jensen_shannon distance; ties keep their "
-            "cosine order."
+            "Color rows rank every training document by jensen_shannon distance between the smoothed histograms; "
+            "a distance tie goes to the earlier training document."
         ]
 
     def test_should_name_exact_earth_mover_distance_in_the_header_when_suite_ranks_by_wasserstein(
@@ -581,15 +581,57 @@ class TestEvalSuiteReporting:
         lines = _written_report_lines(tmp_path, EvalSuiteArgs(distance="wasserstein"))
 
         assert _ranking_statements(lines) == [
-            "Color rows shortlist the 100 nearest training documents by cosine similarity over the 4,096 "
-            "histogram bins (approximate HNSW), then re-rank them by exact Earth-Mover distance over the colors "
-            "each document uses; ties keep their cosine order."
+            "Color rows rank every training document by exact Earth-Mover distance over the colors each document "
+            "uses; a distance tie goes to the earlier training document."
         ]
+
+    def test_should_state_that_sinkhorn_ranks_only_the_exact_earth_mover_shortlist_when_suite_ranks_by_sinkhorn(
+        self, tmp_path: Path
+    ) -> None:
+        lines = _written_report_lines(tmp_path, EvalSuiteArgs(distance="sinkhorn"))
+
+        assert _ranking_statements(lines) == [
+            "Color rows rank by entropic (Sinkhorn) Earth-Mover distance only the training documents whose "
+            f"histograms are among the {SINKHORN_SHORTLIST_SIZE} nearest distinct histograms by exact Earth-Mover "
+            "distance, so the ranking is approximate; a distance tie goes to the earlier training document."
+        ]
+
+    def test_should_state_the_neighbour_count_as_search_depth_when_it_exceeds_the_sinkhorn_shortlist(
+        self, tmp_path: Path
+    ) -> None:
+        header = _header_text(tmp_path, EvalSuiteArgs(distance="sinkhorn", k_neighbors=150))
+
+        assert "among the 150 nearest distinct histograms" in header
+
+    def test_should_ignore_retrieval_depths_when_the_suite_runs_classification_only(self, tmp_path: Path) -> None:
+        header = _header_text(tmp_path, EvalSuiteArgs(distance="sinkhorn", k_values=[1, 5, 150]))
+
+        assert f"among the {SINKHORN_SHORTLIST_SIZE} nearest distinct histograms by" in header
+
+    def test_should_state_the_retrieval_depth_apart_when_it_differs_from_the_classification_depth(
+        self, tmp_path: Path
+    ) -> None:
+        header = _header_text(tmp_path, EvalSuiteArgs(distance="sinkhorn", task="both", k_values=[1, 5, 150]))
+
+        assert f"among the {SINKHORN_SHORTLIST_SIZE} (150 in retrieval) nearest distinct histograms" in header
+
+    def test_should_state_one_depth_when_retrieval_searches_as_deep_as_classification(self, tmp_path: Path) -> None:
+        header = _header_text(tmp_path, EvalSuiteArgs(distance="sinkhorn", task="both", k_values=[1, 5, 10]))
+
+        assert f"among the {SINKHORN_SHORTLIST_SIZE} nearest distinct histograms by" in header
+
+    @pytest.mark.parametrize(
+        "retired_phrase", ["shortlist", "re-rank", "approximate HNSW", "ties keep their cosine order"]
+    )
+    def test_should_not_describe_the_retired_colour_shortlist_when_every_method_runs(
+        self, tmp_path: Path, retired_phrase: str
+    ) -> None:
+        assert retired_phrase not in _header_text(tmp_path, EvalSuiteArgs(task="both"))
 
     @pytest.mark.parametrize(
         "phrase",
         [
-            "Color rows vote for the most common label among the 5 nearest after re-ranking",
+            "Color rows vote for the most common label among the 5 nearest; a label tie goes to the label met first.",
             "The document_color control embeds the whole text, maps it through the projector to one color and "
             "stores that color as three float32.",
             "stores that color as its 12-bit palette code.",
@@ -609,7 +651,7 @@ class TestEvalSuiteReporting:
             "the size of the representation each method compares per training document, not the memory of its "
             "evaluation index: 12 bits per sentence code for color, three float32 for document_color, one 12-bit "
             "code for document_code, none for tfidf (n/a), 384 float32 for hnsw.",
-            "The color index holds a dense 4,096-bin histogram per document.",
+            "Color evaluation keeps a dense 4,096-bin histogram per training document.",
             "Committed evidence for the methods color, document_color, document_code, tfidf, hnsw, plus a chance "
             "row per dataset, at a matched sample budget and split.",
         ],
@@ -663,7 +705,7 @@ class TestEvalSuiteReporting:
     def test_should_state_the_bin_count_of_the_loaded_palette_when_it_is_not_4096_colours(self, tmp_path: Path) -> None:
         header = _header_text(tmp_path, EvalSuiteArgs(), palette_size=1024)
 
-        assert "over the 1,024 histogram bins" in header
+        assert "Color evaluation keeps a dense 1,024-bin histogram per training document." in header
 
     def test_should_name_no_ranking_distance_in_the_header_when_suite_runs_no_color_method(
         self, tmp_path: Path

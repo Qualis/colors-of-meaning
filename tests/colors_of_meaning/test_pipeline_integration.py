@@ -460,13 +460,15 @@ class TestRealHnswlib:
 
         assert predictions == [0, 1, 2]
 
-    def test_should_attach_each_colour_index_row_to_its_own_label_when_one_candidate_is_shortlisted(self) -> None:
+
+@pytest.mark.integration
+class TestRealColourIndex:
+    def test_should_attach_each_colour_index_row_to_its_own_label_when_k_is_one(self) -> None:
         classifier = ColorHistogramClassifier(
             _FixedVectorEmbeddingAdapter(GREY_SENTENCES),
             _lightness_encoder(GREY_LEVELS),
             _lightness_distances(GREY_LEVELS),
             k=1,
-            num_candidates=1,
         )
         classifier.fit(_labelled_samples([("dark.", 0), ("mid.", 1), ("light.", 2)], "train"))
 
@@ -479,12 +481,11 @@ class TestRealHnswlib:
 
         assert predictions == [0, 1, 2]
 
-    def test_should_shortlist_at_least_k_candidates_when_k_exceeds_the_candidate_count(self) -> None:
+    def test_should_return_the_k_nearest_in_distance_order_when_k_is_below_the_training_size(self) -> None:
         retriever = ColorHistogramRetriever(
             _FixedVectorEmbeddingAdapter(BLACK_AND_WHITE_SENTENCES),
             _lightness_encoder(BLACK_AND_WHITE),
             _lightness_distances(BLACK_AND_WHITE),
-            num_candidates=2,
         )
         retriever.fit(_labelled_samples([(_black_and_white_document(white), white) for white in range(6)], "train"))
 

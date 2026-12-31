@@ -9,6 +9,7 @@ from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator impo
     JensenShannonDistanceCalculator,
 )
 from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
+    SINKHORN_SHORTLIST_SIZE as SINKHORN_SHORTLIST_SIZE,
     WassersteinDistanceCalculator,
 )
 from colors_of_meaning.shared.synesthetic_config import DistanceConfig, DistanceMetric

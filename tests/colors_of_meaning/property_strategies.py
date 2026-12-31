@@ -224,3 +224,39 @@ recall_depths = st.lists(
     max_size=MAXIMUM_RECALL_DEPTHS,
     unique=True,
 ).map(sorted)
+
+
+LAB_EXTREMES = ((0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0))
+MINIMUM_NEAR_COINCIDENT_OFFSET = 2e-6
+MAXIMUM_NEAR_COINCIDENT_OFFSET = 8e-6
+MAXIMUM_SEARCH_REFERENCES = 5
+
+near_coincident_offsets = st.floats(min_value=MINIMUM_NEAR_COINCIDENT_OFFSET, max_value=MAXIMUM_NEAR_COINCIDENT_OFFSET)
+
+
+def _moved_inwards(coordinate: float, extremes: Tuple[float, float], offset: float) -> float:
+    lowest, highest = extremes
+    return coordinate + offset if coordinate == lowest else coordinate - offset
+
+
+@st.composite
+def near_coincident_extreme_colour_pairs(draw: st.DrawFn) -> List[LabColor]:
+    corner = [draw(st.sampled_from(extremes)) for extremes in LAB_EXTREMES]
+    moved_axis = draw(st.integers(min_value=0, max_value=len(LAB_EXTREMES) - 1))
+    neighbour = list(corner)
+    neighbour[moved_axis] = _moved_inwards(corner[moved_axis], LAB_EXTREMES[moved_axis], draw(near_coincident_offsets))
+    return [LabColor(*corner), LabColor(*neighbour)]
+
+
+@st.composite
+def palettes_with_near_coincident_extremes(draw: st.DrawFn) -> ColorCodebook:
+    colors = [*draw(near_coincident_extreme_colour_pairs()), *draw(st.lists(lab_colors, max_size=MAXIMUM_PALETTE_SIZE))]
+    return _codebook_of(draw(st.permutations(colors)))
+
+
+@st.composite
+def earth_mover_search_cases(draw: st.DrawFn) -> Tuple[ColorCodebook, ColoredDocument, List[ColoredDocument]]:
+    codebook = draw(st.one_of(palettes_with_near_coincident_extremes(), codebooks))
+    documents = colored_documents(codebook.num_bins)
+    references = draw(st.lists(documents, min_size=1, max_size=MAXIMUM_SEARCH_REFERENCES))
+    return codebook, draw(documents), references

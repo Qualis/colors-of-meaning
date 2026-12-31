@@ -50,7 +50,7 @@ Per-split paragraph counts at the `paragraphs_per_work` cap of 60:
 
 Authorship on the held-out test works (chance = 1/22 = 0.0455). The colour rows use a supervised author-contrastive projector.
 
-The colour row shortlists the 100 nearest training paragraphs by cosine similarity over the 4,096 histogram bins (approximate HNSW), then re-ranks them by jensen_shannon distance; ties keep their cosine order. It votes for the most common author among the 5 nearest, a tie going to the author met first.
+The colour row ranks every training paragraph by jensen_shannon distance between the smoothed histograms; a distance tie goes to the earlier training paragraph. It votes for the most common author among the 5 nearest, a tie going to the author met first.
 
 The document_color control embeds each whole paragraph, maps it through the projector to one colour and stores that colour as three float32. The document_code control embeds each whole paragraph, maps it through the projector to one colour and stores that colour as its 12-bit palette code. Each control row ranks every training paragraph by Euclidean Lab distance, which between one-colour paragraphs is the Earth-Mover distance. Every training paragraph at or within the k-th nearest distance (k = 5) votes and the most common author wins; a tie goes to the smaller summed distance, then the lower label. Because paragraphs that share a code tie, document_code often votes with more than 5.
 
@@ -62,11 +62,11 @@ The projector was trained with author labels on whole-paragraph embeddings. Each
 
 The test set is 22 works, one per author (1,320 paragraphs), so a difference of a few points between rows is within its noise.
 
-The bits/doc column is the size of the representation each method compares per training paragraph, not the memory of its evaluation index: 12 bits per sentence code for colour, three float32 for document_color, one 12-bit code for document_code, none for tfidf (—), 384 float32 for hnsw. The colour index holds a dense 4,096-bin histogram per paragraph.
+The bits/doc column is the size of the representation each method compares per training paragraph, not the memory of its evaluation index: 12 bits per sentence code for colour, three float32 for document_color, one 12-bit code for document_code, none for tfidf (—), 384 float32 for hnsw. Colour evaluation keeps a dense 4,096-bin histogram per training paragraph.
 
 | method | bits/doc | test accuracy | macro-F1 |
 |---|---|---|---|
-| color | 78.1 | 0.1083 | 0.1061 |
+| color | 78.1 | 0.1098 | 0.1079 |
 | document_color | 96 | 0.1220 | 0.1200 |
 | document_code | 12 | 0.1470 | 0.1352 |
 | tfidf | — | 0.3720 | 0.3467 |
@@ -119,9 +119,9 @@ use Jensen-Shannon distance:
 
 | paragraphs_per_work | train paragraphs | test accuracy (mean ± std) | × chance |
 |---|---|---|---|
-| 60 | 5340 | 0.127 ± 0.016 | 2.79× |
-| 150 | 13339 | 0.141 ± 0.012 | 3.10× |
-| 300 | 25452 | 0.183 ± 0.018 | 4.03× |
+| 60 | 5340 | 0.131 ± 0.017 | 2.89× |
+| 150 | 13339 | 0.147 ± 0.012 | 3.23× |
+| 300 | 25452 | 0.185 ± 0.018 | 4.06× |
 
 ## Reproduce (local; requires `./documents/`)
 

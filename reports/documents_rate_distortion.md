@@ -13,10 +13,10 @@ Library versions: numpy 2.4.6, scikit-learn 1.9.1.
 
 | method | bits/token | distortion | metric | accuracy |
 |---|---|---|---|---|
-| color_vq | 3.00 | 102.092743 | ΔE | 0.0533 |
+| color_vq | 3.00 | 102.092743 | ΔE | 0.0733 |
 | color_vq | 6.00 | 33.613650 | ΔE | 0.0767 |
 | color_vq | 9.00 | 14.524794 | ΔE | 0.0800 |
-| color_vq | 12.00 | 6.706585 | ΔE | 0.0900 |
+| color_vq | 12.00 | 6.706585 | ΔE | 0.0867 |
 | gzip | 11394.27 | 0.000000 | MSE | n/a |
 | pq | 3.00 | 0.001943 | MSE | n/a |
 | pq | 6.00 | 0.001937 | MSE | n/a |

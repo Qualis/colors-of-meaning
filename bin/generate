@@ -525,10 +525,11 @@ stage_authorship() {
   local scaling_flags=()
   if [ "${REFRESH_SCALING}" = "true" ]; then
     scaling_flags=(--refresh-scaling)
-    echo "Re-running the 24-training scaling sweep across ${SCALING_WORKERS} worker(s); ~7 h at 1 worker"
+    echo "Re-running the 24-training scaling sweep across ${SCALING_WORKERS} worker(s); measured ~11 h at 1 worker,"
+    echo "  ~4 h at 4"
   else
-    echo "Reusing committed ${SCALING_MANIFEST}; --refresh-scaling re-runs the 24-training sweep (~7 h serial,"
-    echo "  ~2 h at --scaling-workers 4)"
+    echo "Reusing committed ${SCALING_MANIFEST}; --refresh-scaling re-runs the 24-training sweep (measured ~11 h"
+    echo "  at 1 worker, ~4 h at --scaling-workers 4)"
   fi
   run tox -e authorship -- \
     --config configs/documents.yaml \

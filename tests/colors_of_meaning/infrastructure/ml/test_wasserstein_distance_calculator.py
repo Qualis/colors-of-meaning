@@ -7,14 +7,25 @@ import numpy as np
 import ot
 import pytest
 from hypothesis import example, given
+from scipy.stats import wasserstein_distance  # type: ignore
 
 from colors_of_meaning.infrastructure.ml import wasserstein_distance_calculator as wasserstein_module
-from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import WassersteinDistanceCalculator
+from colors_of_meaning.infrastructure.ml.wasserstein_distance_calculator import (
+    BOUND_TOLERANCE,
+    SINKHORN_SHORTLIST_SIZE,
+    LowerBoundedEarthMoverSearch,
+    SinkhornShortlistSearch,
+    WassersteinDistanceCalculator,
+)
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.shared.correlation_id import correlation_id_scope
-from tests.colors_of_meaning.property_strategies import codebook_with_two_distinct_bins, colored_documents
+from tests.colors_of_meaning.property_strategies import (
+    codebook_with_two_distinct_bins,
+    colored_documents,
+    earth_mover_search_cases,
+)
 
 PERCEPTUALLY_CLOSE_DELTA_E = np.sqrt(5.0)
 PERCEPTUALLY_DISTANT_DELTA_E = np.sqrt(21600.0)
@@ -442,3 +453,285 @@ class TestWassersteinDistanceProperties:
         assert distance == pytest.approx(
             _lab_distance(codebook.colors[source_bin], codebook.colors[target_bin]), abs=EXPANDED_GROUND_COST_PRECISION
         )
+
+
+SIXTEEN_STEP_GRID = ColorCodebook.create_uniform_grid(bins_per_dimension=16)
+SIXTEEN_STEP_GRID_SPACING = 17.0
+EIGHT_STEP_GRID = ColorCodebook.create_uniform_grid(bins_per_dimension=8)
+SHORTLIST_CORPUS_SIZE = 150
+SHORTLIST_CORPUS_SEED = 3
+SearchCase = Tuple[ColorCodebook, ColoredDocument, List[ColoredDocument]]
+NEAR_COINCIDENT_ONE_HOT_CASE: SearchCase = (
+    EXTREME_CORNER_CODEBOOK,
+    _single_colour_document(0, EXTREME_CORNER_CODEBOOK),
+    [_single_colour_document(1, EXTREME_CORNER_CODEBOOK), _single_colour_document(2, EXTREME_CORNER_CODEBOOK)],
+)
+SHRUNK_NEAR_COINCIDENT_CASE: SearchCase = (
+    SHRUNK_NEAR_COINCIDENT_CODEBOOK,
+    _single_colour_document(0, SHRUNK_NEAR_COINCIDENT_CODEBOOK),
+    [_single_colour_document(1, SHRUNK_NEAR_COINCIDENT_CODEBOOK)],
+)
+
+
+def _grid_document(*bins: int, codebook: ColorCodebook = SIXTEEN_STEP_GRID) -> ColoredDocument:
+    return ColoredDocument.from_color_sequence(list(bins), codebook.num_bins)
+
+
+def _exhaustive_ranking(
+    calculator: WassersteinDistanceCalculator, query: ColoredDocument, references: List[ColoredDocument], k: int
+) -> List[Tuple[int, float]]:
+    row = calculator.compute_distance_matrix([query], references)[0]
+    return [(int(index), float(row[index])) for index in np.argsort(row, kind="stable")[: max(k, 0)]]
+
+
+def _bound_excess(case: SearchCase) -> float:
+    codebook, query, references = case
+    calculator = WassersteinDistanceCalculator(codebook)
+    bounds = LowerBoundedEarthMoverSearch(calculator, references).lower_bounds(calculator.support_of(query))
+    distances = calculator.compute_distance_matrix([query], references)[0]
+    return float(np.max(bounds - distances))
+
+
+def _grid_neighbours_with_ties() -> List[ColoredDocument]:
+    centre = 4 * 256 + 8 * 16 + 8
+    return [
+        _grid_document(centre + 16),
+        _grid_document(centre + 1),
+        _grid_document(centre - 16),
+        _grid_document(centre),
+        _grid_document(centre + 1),
+        _grid_document(centre - 1),
+        _grid_document(centre + 3 * 256),
+    ]
+
+
+def _two_colour_neighbours_with_ties() -> List[ColoredDocument]:
+    centre = 4 * 256 + 8 * 16 + 8
+    return [
+        _grid_document(centre + 16, centre),
+        _grid_document(centre + 1, centre - 1),
+        _grid_document(centre - 16, centre),
+        _grid_document(centre, centre + 1),
+        _grid_document(centre + 1, centre - 1),
+        _grid_document(centre - 1, centre + 256),
+        _grid_document(centre + 3 * 256, centre),
+    ]
+
+
+def _per_axis_earth_mover_norm(
+    calculator: WassersteinDistanceCalculator, query: ColoredDocument, reference: ColoredDocument
+) -> float:
+    palette = calculator.palette_coordinates()
+    (query_colours, query_mass), (reference_colours, reference_mass) = (
+        calculator.support_of(query),
+        calculator.support_of(reference),
+    )
+    per_axis = [
+        wasserstein_distance(palette[query_colours, axis], palette[reference_colours, axis], query_mass, reference_mass)
+        for axis in range(3)
+    ]
+    return float(np.linalg.norm(per_axis))
+
+
+def _transported_colours(distance_spy: MagicMock) -> set:
+    return {int(call.args[1][0][0]) for call in distance_spy.call_args_list if len(call.args) == 2}
+
+
+def _shortlist_corpus() -> List[ColoredDocument]:
+    bins = np.random.default_rng(SHORTLIST_CORPUS_SEED).choice(EIGHT_STEP_GRID.num_bins, SHORTLIST_CORPUS_SIZE, False)
+    return [_grid_document(int(colour), codebook=EIGHT_STEP_GRID) for colour in bins]
+
+
+class TestDistanceBetweenSupports:
+    @given(colored_documents(SCATTERED_PALETTE_SIZE), colored_documents(SCATTERED_PALETTE_SIZE))
+    def test_should_measure_exactly_what_compute_distance_measures_when_given_the_used_colours(
+        self, first: ColoredDocument, second: ColoredDocument
+    ) -> None:
+        calculator = WassersteinDistanceCalculator(_scattered_palette(SCATTERED_PALETTE_SEED))
+
+        distance = calculator.distance_between_supports(calculator.support_of(first), calculator.support_of(second))
+
+        assert distance == calculator.compute_distance(first, second)
+
+    def test_should_reject_a_document_from_another_codebook_when_reading_its_support(self) -> None:
+        calculator = WassersteinDistanceCalculator(_three_color_codebook())
+
+        with pytest.raises(ValueError, match="Documents must share the calculator's codebook size"):
+            calculator.support_of(_document([0.5, 0.5]))
+
+
+class TestEarthMoverLowerBounds:
+    @given(case=earth_mover_search_cases())
+    @example(case=NEAR_COINCIDENT_ONE_HOT_CASE)
+    @example(case=SHRUNK_NEAR_COINCIDENT_CASE)
+    def test_should_never_exceed_the_earth_mover_distance_by_more_than_the_tolerance(self, case: SearchCase) -> None:
+        assert _bound_excess(case) <= BOUND_TOLERANCE
+
+    def test_should_bound_by_the_axis_marginals_when_they_are_the_tighter_bound(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+        search = LowerBoundedEarthMoverSearch(calculator, [_grid_document(2, 4)])
+
+        bounds = search.lower_bounds(calculator.support_of(_grid_document(0, 2)))
+
+        assert bounds[0] == pytest.approx(2 * SIXTEEN_STEP_GRID_SPACING, abs=BOUND_TOLERANCE)
+
+    def test_should_bound_by_the_norm_of_the_per_axis_earth_mover_distances_when_they_exceed_the_centroid_gap(
+        self,
+    ) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+        query, reference = _grid_document(1146, 1177), _grid_document(648, 1159)
+
+        bounds = LowerBoundedEarthMoverSearch(calculator, [reference]).lower_bounds(calculator.support_of(query))
+
+        assert bounds[0] == pytest.approx(_per_axis_earth_mover_norm(calculator, query, reference), abs=1e-9)
+
+    def test_should_bound_by_the_relaxed_distance_when_it_is_the_tighter_bound(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+        search = LowerBoundedEarthMoverSearch(calculator, [_grid_document(1, 16)])
+
+        bounds = search.lower_bounds(calculator.support_of(_grid_document(0, 17)))
+
+        assert bounds[0] == pytest.approx(SIXTEEN_STEP_GRID_SPACING, abs=BOUND_TOLERANCE)
+
+    def test_should_take_the_costlier_side_of_the_relaxed_distance_when_its_sides_differ(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+        search = LowerBoundedEarthMoverSearch(calculator, [_grid_document(16)])
+
+        bounds = search.lower_bounds(calculator.support_of(_grid_document(0, 1)))
+
+        assert bounds[0] == pytest.approx(SIXTEEN_STEP_GRID_SPACING * (1 + math.sqrt(2)) / 2, abs=BOUND_TOLERANCE)
+
+
+class TestLowerBoundedEarthMoverSearch:
+    def test_should_search_by_lower_bounds_when_indexing_references_for_exact_transport(self) -> None:
+        search = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID).index_references(_grid_neighbours_with_ties())
+
+        assert isinstance(search, LowerBoundedEarthMoverSearch)
+
+    @pytest.mark.parametrize("k", range(1, 9))
+    def test_should_rank_exactly_like_an_exhaustive_search_when_distances_tie_at_the_kth_place(self, k: int) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+        query, references = _grid_document(4 * 256 + 8 * 16 + 8), _grid_neighbours_with_ties()
+
+        ranked = calculator.index_references(references).nearest(query, k)
+
+        assert ranked == _exhaustive_ranking(calculator, query, references, k)
+
+    def test_should_rank_the_earlier_reference_first_when_a_later_one_ties_its_distance_with_a_lower_bound(
+        self,
+    ) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+        query, references = _grid_document(906, 1433), [_grid_document(936, 1400), _grid_document(888, 1401)]
+
+        ranked = calculator.index_references(references).nearest(query, 1)
+
+        assert ranked == _exhaustive_ranking(calculator, query, references, 1)
+
+    @pytest.mark.parametrize("k", [0, -1])
+    def test_should_find_nothing_when_k_is_not_positive(self, k: int) -> None:
+        search = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID).index_references(_grid_neighbours_with_ties())
+
+        assert search.nearest(_grid_document(0), k) == []
+
+    def test_should_find_nothing_when_there_are_no_references(self) -> None:
+        search = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID).index_references([])
+
+        assert search.nearest(_grid_document(0), 3) == []
+
+    def test_should_stop_at_the_first_reference_whose_bound_exceeds_the_kth_distance(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+        far_corner = [_grid_document(SIXTEEN_STEP_GRID.num_bins - 1)] * 5
+        search = calculator.index_references([*far_corner, _grid_document(0), _grid_document(1)])
+
+        with patch.object(calculator, "distance_between_supports", wraps=calculator.distance_between_supports) as spy:
+            search.nearest(_grid_document(0), 2)
+
+        assert spy.call_count == 2
+
+    def test_should_still_score_a_reference_whose_bound_ties_the_kth_distance(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+        far_corner = [_grid_document(SIXTEEN_STEP_GRID.num_bins - 1)] * 5
+        search = calculator.index_references([*far_corner, _grid_document(0), _grid_document(1), _grid_document(1)])
+
+        with patch.object(calculator, "distance_between_supports", wraps=calculator.distance_between_supports) as spy:
+            search.nearest(_grid_document(0), 2)
+
+        assert spy.call_count == 3
+
+    def test_should_reject_a_query_from_another_codebook(self) -> None:
+        search = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID).index_references(_grid_neighbours_with_ties())
+
+        with pytest.raises(ValueError, match="Documents must share the calculator's codebook size"):
+            search.nearest(_document([0.5, 0.5]), 1)
+
+    def test_should_reject_references_from_another_codebook_when_indexing(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID)
+
+        with pytest.raises(ValueError, match="Documents must share the calculator's codebook size"):
+            calculator.index_references([_grid_document(0), _document([0.5, 0.5])])
+
+
+class TestSinkhornShortlistSearch:
+    def test_should_shortlist_by_exact_transport_when_indexing_references_under_regularisation(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID, sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION)
+
+        assert isinstance(calculator.index_references(_grid_neighbours_with_ties()), SinkhornShortlistSearch)
+
+    @pytest.mark.parametrize("k", [0, -1])
+    def test_should_find_nothing_without_running_the_exact_search_when_k_is_not_positive(self, k: int) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID, sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION)
+        search = calculator.index_references(_grid_neighbours_with_ties())
+
+        with patch.object(calculator, "distance_between_supports", wraps=calculator.distance_between_supports) as spy:
+            ranked = search.nearest(_grid_document(0), k)
+
+        assert (ranked, spy.call_count) == ([], 0)
+
+    def test_should_find_nothing_when_there_are_no_references(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID, sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION)
+
+        assert calculator.index_references([]).nearest(_grid_document(0), 3) == []
+
+    @pytest.mark.parametrize("k", range(1, 9))
+    def test_should_rank_like_an_exhaustive_sinkhorn_search_when_every_reference_fits_the_shortlist(
+        self, k: int
+    ) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID, sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION)
+        query, references = (
+            _grid_document(4 * 256 + 8 * 16 + 8, 4 * 256 + 8 * 16 + 9),
+            _two_colour_neighbours_with_ties(),
+        )
+
+        ranked = calculator.index_references(references).nearest(query, k)
+
+        assert ranked == _exhaustive_ranking(calculator, query, references, k)
+
+    def test_should_score_only_the_exact_earth_mover_shortlist_when_references_outnumber_it(self) -> None:
+        calculator = WassersteinDistanceCalculator(EIGHT_STEP_GRID, sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION)
+        references, query = _shortlist_corpus(), _grid_document(0, codebook=EIGHT_STEP_GRID)
+        exact_shortlist = (
+            WassersteinDistanceCalculator(EIGHT_STEP_GRID)
+            .index_references(references)
+            .nearest(query, SINKHORN_SHORTLIST_SIZE)
+        )
+        search = calculator.index_references(references)
+
+        with patch.object(calculator, "distance_between_supports", wraps=calculator.distance_between_supports) as spy:
+            search.nearest(query, 5)
+
+        assert _transported_colours(spy) == {
+            int(np.flatnonzero(references[index].histogram)[0]) for index, _ in exact_shortlist
+        }
+
+    def test_should_reject_a_query_from_another_codebook(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID, sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION)
+        search = calculator.index_references(_grid_neighbours_with_ties())
+
+        with pytest.raises(ValueError, match="Documents must share the calculator's codebook size"):
+            search.nearest(_document([0.5, 0.5]), 1)
+
+    def test_should_reject_references_from_another_codebook_when_indexing(self) -> None:
+        calculator = WassersteinDistanceCalculator(SIXTEEN_STEP_GRID, sinkhorn_reg=CONVERGED_SINKHORN_REGULARISATION)
+
+        with pytest.raises(ValueError, match="Documents must share the calculator's codebook size"):
+            calculator.index_references([_grid_document(0), _document([0.5, 0.5])])
