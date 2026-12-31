@@ -108,7 +108,8 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > margin, and Sinkhorn alone stays approximate, scoring only the max(k, 100) nearest distinct
 > histograms by exact Earth-Mover distance. The calculators, the classifier, the retriever and the
 > checkpoint selector now rank by the same rule, and the reports that rank colour histograms are
-> regenerated from it.
+> regenerated from it. The authorship scaling sweep now spawns its workers instead of forking them:
+> on the development VM the forked workers crashed in torch and the sweep hung.
 >
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).

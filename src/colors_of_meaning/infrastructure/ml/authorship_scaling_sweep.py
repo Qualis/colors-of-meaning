@@ -1,4 +1,5 @@
 import logging
+import multiprocessing
 import time
 from concurrent.futures import Executor, ProcessPoolExecutor
 from pathlib import Path
@@ -43,26 +44,35 @@ from colors_of_meaning.infrastructure.ml.distance_calculator_factory import crea
 from colors_of_meaning.infrastructure.ml.supervised_pytorch_color_mapper import (
     SupervisedPyTorchColorMapper,
 )
+from colors_of_meaning.infrastructure.observability.json_logging import configure_logging
 from colors_of_meaning.infrastructure.persistence.file_color_codebook_repository import (
     FileColorCodebookRepository,
 )
 from colors_of_meaning.shared.determinism import seed_everything
 from colors_of_meaning.shared.synesthetic_config import DistanceConfig, DistanceMetric, SynestheticConfig
-from colors_of_meaning.shared.correlation_id import current_correlation_id
+from colors_of_meaning.shared.correlation_id import bind_correlation_id, current_correlation_id
 
 logger = logging.getLogger(__name__)
 
 TrainingJob = Tuple[int, int]
 TrainingOutcome = Tuple[float, int]
 ExecutorFactory = Callable[[int], Executor]
+WORKER_START_METHOD = "spawn"
 
 
-def pin_worker_torch_threads() -> None:
+def prepare_scaling_worker(parent_correlation_id: str) -> None:
     torch.set_num_threads(1)
+    configure_logging()
+    bind_correlation_id(parent_correlation_id)
 
 
 def create_scaling_process_pool(workers: int) -> Executor:
-    return ProcessPoolExecutor(max_workers=workers, initializer=pin_worker_torch_threads)
+    return ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=multiprocessing.get_context(WORKER_START_METHOD),
+        initializer=prepare_scaling_worker,
+        initargs=(current_correlation_id(),),
+    )
 
 
 class AuthorshipScalingSweep:

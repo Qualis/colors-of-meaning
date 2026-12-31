@@ -14,7 +14,7 @@ names that exist at c05b7b6: its exactness oracle is built from `compute_distanc
 `np.lexsort`, not from the new domain function.
 
 Each commit leaves `tox` green. Commits 1–3 add searches that nothing uses yet, and commit 4 wires
-them in. Committed reports are regenerated once, in commit 6. Until then
+them in. Committed reports are regenerated once, in commit 7. Until then
 `reports/eval_results.md` and `reports/documents_authorship.md` still carry the shortlist
 sentence. No test reads the report values that change
 (`tests/colors_of_meaning/test_bin_generate_commands.py:398-403` reads only the manifest's
@@ -86,7 +86,8 @@ No container change. The core keeps receiving its `DistanceCalculator` and asks 
 | 3 | `feat(distances): find exact Earth-Mover neighbours by lower bounds and shortlist Sinkhorn on them` |
 | 4 | `fix(evaluation): rank colour histograms exactly instead of through an HNSW shortlist` |
 | 5 | `docs: describe exact colour k-NN and its tie rule` |
-| 6 | `fix(reports): regenerate the reports exact colour k-NN changes` |
+| 6 | `fix(evaluation): spawn the scaling sweep's workers instead of forking them` (added during implementation, Decision 14) |
+| 7 | `fix(reports): regenerate the reports exact colour k-NN changes` |
 
 ## Task List
 
@@ -282,7 +283,7 @@ Line numbers are at c05b7b6.
 
 5. [ ] **Docs** (commit 5)
    - Make the README.MD, `docs/design.md` and `docs/cli.md` edits in SPEC Decision 13, except the
-     numbers and the sweep timing, which commit 6 makes. That includes:
+     numbers and the sweep timing, which commit 7 makes. That includes:
      - README `:21-22`, `:39-40`, `:73-74`, `:81-82`, `:88-89`, `:141`, `:222`, `:225`;
      - `docs/design.md:8-9`, `:223-224`, `:243`, `:296-297`, and `:275` rewritten to cover both
        paths: colour rows rank exactly with no index, the hnsw baseline's index is built seeded
@@ -307,7 +308,21 @@ Line numbers are at c05b7b6.
        tests; the class's other two tests (`:524-528`) stay.
      - The guard reads README.MD and `docs/` only, so this spec's own text does not trip it.
 
-6. [ ] **Regenerate** (commit 6)
+6. [ ] **Spawn the sweep's workers** (commit 6, added during implementation; SPEC Decision 14)
+   - Test first in `test_authorship_scaling_sweep.py`: `create_scaling_process_pool` passes a
+     `spawn` multiprocessing context; it fails while the pool forks.
+   - `create_scaling_process_pool` builds its `ProcessPoolExecutor` with
+     `mp_context=multiprocessing.get_context(WORKER_START_METHOD)`, `WORKER_START_METHOD = "spawn"`.
+     The submitted work was already pickled under `fork`.
+   - The initializer, renamed `prepare_scaling_worker(parent_correlation_id)`, pins one torch
+     thread, calls `configure_logging()` and binds the id the pool passes as
+     `initargs=(current_correlation_id(),)`. Tests: the initializer and its `initargs`; a prepared
+     worker writes "Completed scaling sweep training" as a JSON line under the parent's id; a
+     real one-worker spawned pool returns the parent's id from `current_correlation_id`. That
+     last test runs in a subprocess with a 120 s timeout, because leaving the pool's `with`
+     block waits for its workers, so only a subprocess bounds a hung worker.
+
+7. [ ] **Regenerate** (commit 7)
    - Before the full run (V4a): in the regeneration worktree, run the investigation's
      scratch-only `regeneration-routes/scripts/retrain_sweep_cap60.py --seeds 0` with
      `TORCH_THREADS=1`, its `--sentence-cache` and a scratch output directory, and compare the
@@ -371,7 +386,8 @@ Line numbers are at c05b7b6.
 | The port can rank, empty inputs | 1, 2, 3 | the domain tests, the batch contract |
 | Vectorised cosine matrix | 2 | the batch contract |
 | Report wording, docs | 4, 5 | the wording and retired-phrase tests, the doc guard |
-| Regenerated reports, conclusions, sweep projectors, timing | 6 | V4a, V4 |
+| Sweep workers spawned, with logging and the parent's correlation id | 6 | the start-method, initializer and real spawned-worker tests |
+| Regenerated reports, conclusions, sweep projectors, timing | 7 | V4a, V4 |
 | Gate | all | V2, V3 |
 
 ## Testing Strategy
@@ -396,8 +412,8 @@ Line numbers are at c05b7b6.
     record 3 failures (not a collection error).
   - **V2.** Gate every commit tree with `gate.sh`: tox and shellcheck in a clean worktree.
   - **V3.** Run `bin/test` in the arm64 builder image on the final tree.
-  - **V4a.** Retrain one sweep projector at one thread and compare its sha256 (task 6).
-  - **V4.** Regenerate (task 6).
+  - **V4a.** Retrain one sweep projector at one thread and compare its sha256 (task 7).
+  - **V4.** Regenerate (task 7).
   - **V5.** Run `tox -e eval -- --config configs/base.yaml` (AG News, 12,000 training
     documents) once on the final tree. Accuracy must be about 0.82, against 0.4199 on c05b7b6;
     record the value.
@@ -425,7 +441,7 @@ Line numbers are at c05b7b6.
   the Lab extremes. A violation would show as a property failure, not a silent prune.
 - **Risk: the regenerated values miss the predictions.**
   → *Mitigation:* each prediction came from an independent trial script, and SPEC lists every
-  cell. A mismatch stops commit 6 until it is explained.
+  cell. A mismatch stops commit 7 until it is explained.
 - **Risk: `--refresh-scaling` produces projectors that differ from the cached ones.**
   → *Mitigation:* V4a checks one projector at one thread before the long run. The sha256
   comparison checks all 24. If they differ, the manifest reflects retraining as well as the

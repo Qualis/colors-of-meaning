@@ -380,7 +380,7 @@ use each report's own convention (sample for `rate_distortion.md`, population fo
     distinguishable from one colour per paragraph (gap 1.22 against 2.49; today 1.37 against
     2.48) and stays separated from one code per paragraph (3.72 against 2.60; today 3.87 against
     2.59). README's "within the noise" rests on the 22-work test set, not on that rule, and is
-    re-checked in commit 6. The sweep's trend over caps holds (+0.054, 1.41×, most of it between
+    re-checked in commit 7. The sweep's trend over caps holds (+0.054, 1.41×, most of it between
     150 and 300).
   - *Classification gaps.* AG News stays not distinguishable across the three colour rows (gaps
     up to 0.28 points against a margin of about 1.7); IMDB stays above chance (3.43 points
@@ -663,6 +663,26 @@ The `hnsw` rows' "approximate cosine similarity (HNSW)" wording stays (Decision 
 that describes Sinkhorn uses the max(k, 100) wording above and never "shortlist" or "re-rank",
 and the docs name no class or constant containing "Shortlist", so the doc guard's negative check
 can run on lowercased text.
+
+### Decision 14: the scaling sweep spawns its workers (owner, during implementation)
+
+The first regeneration of this spec's tree crashed in the authorship stage. Its parent process
+evaluates the held-out table first, which encodes sentences with torch, and then
+`create_scaling_process_pool` forked four workers. On the development VM (aarch64) the workers
+crashed (the parent recorded two SIGSEGV exits and one SIGTERM), and the parent then waited on the
+broken pool for four hours instead of failing. A re-run under Python's fault handler showed all
+four forked workers segfaulting in a torch `Linear` forward pass while encoding sentences. Main
+runs in the same order, so the fault predates this spec. Spec 038's four-worker cap-60 run in
+August used the same order and completed, so why the fork now crashes is not established: torch
+is 2.12.1 in both locks, while sentence-transformers has moved from 5.6.0 to 6.3.0, transformers
+from 5.14.1 to 5.25.1 and tokenizers from 0.22.2 to 0.23.3. A scratch reproduction (the parent
+encodes sentences, then four pool workers encode) breaks the pool under `fork` and completes
+under `spawn`. The owner chose to fix it here: the pool starts its workers with `spawn`. Each worker is a fresh interpreter with one torch thread, the setting
+the V4a retrain reproduced byte for byte. A spawned worker inherits neither the parent's logging
+configuration nor its correlation id, both of which a forked worker had for free, so each
+training's "Completed scaling sweep training" line would be dropped. The pool's initializer
+therefore pins the torch thread, configures the JSON-lines logging and binds the correlation id
+the parent passes it, and a test runs a real spawned worker to check the id arrives.
 
 ## Open Questions
 

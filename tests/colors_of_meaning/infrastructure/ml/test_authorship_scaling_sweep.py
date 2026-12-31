@@ -1,4 +1,8 @@
+import contextvars
+import json
 import pickle  # nosec B403
+import subprocess
+import sys
 from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
 from typing import List, Tuple
@@ -18,16 +22,31 @@ from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter impor
 from colors_of_meaning.infrastructure.ml.authorship_scaling_sweep import (
     AuthorshipScalingSweep,
     create_scaling_process_pool,
-    pin_worker_torch_threads,
+    prepare_scaling_worker,
 )
 from colors_of_meaning.infrastructure.ml.cosine_histogram_distance_calculator import (
     CosineHistogramDistanceCalculator,
 )
+from colors_of_meaning.shared.correlation_id import correlation_id_scope
 from colors_of_meaning.shared.synesthetic_config import DistanceConfig, SynestheticConfig
 from tests.colors_of_meaning.conftest import TrainingBatchSizes
 
 MODULE = "colors_of_meaning.infrastructure.ml.authorship_scaling_sweep"
 CONFIGURED_SMOOTHING = 3e-7
+PARENT_CORRELATION_ID = "scaling-sweep-parent"
+SPAWNED_WORKER_TIMEOUT_SECONDS = 120
+SPAWNED_WORKER_PROBE = f"""
+from {MODULE} import create_scaling_process_pool
+from colors_of_meaning.shared.correlation_id import correlation_id_scope, current_correlation_id
+
+with correlation_id_scope("{PARENT_CORRELATION_ID}"), create_scaling_process_pool(1) as pool:
+    print(pool.submit(current_correlation_id).result())
+"""
+
+
+def _log_a_training_from_a_prepared_worker() -> None:
+    prepare_scaling_worker(PARENT_CORRELATION_ID)
+    AuthorshipScalingSweep._log_completed_training(60, 0, 1000, 0.125, 1.5)
 
 
 def _config() -> SynestheticConfig:
@@ -167,12 +186,22 @@ class TestExecuteGrid:
 
 
 class TestWorkerConfiguration:
-    def test_should_pin_each_worker_to_a_single_torch_thread(self, mocker) -> None:
+    def test_should_pin_each_worker_to_a_single_torch_thread(self, mocker, bare_package_logger) -> None:
         torch_module = mocker.patch(f"{MODULE}.torch")
 
-        pin_worker_torch_threads()
+        contextvars.copy_context().run(prepare_scaling_worker, PARENT_CORRELATION_ID)
 
         torch_module.set_num_threads.assert_called_once_with(1)
+
+    def test_should_write_a_workers_completed_training_as_a_json_line_under_the_parents_correlation_id(
+        self, mocker, capsys, bare_package_logger
+    ) -> None:
+        mocker.patch(f"{MODULE}.torch")
+
+        contextvars.copy_context().run(_log_a_training_from_a_prepared_worker)
+
+        line = json.loads(capsys.readouterr().err.splitlines()[-1])
+        assert (line["message"], line["correlation_id"]) == ("Completed scaling sweep training", PARENT_CORRELATION_ID)
 
     def test_should_create_a_process_pool_sized_to_the_requested_workers(self, mocker) -> None:
         pool_class = mocker.patch(f"{MODULE}.ProcessPoolExecutor")
@@ -181,12 +210,38 @@ class TestWorkerConfiguration:
 
         assert pool_class.call_args.kwargs["max_workers"] == 3
 
-    def test_should_pin_torch_threads_from_the_process_pool_initializer(self, mocker) -> None:
+    def test_should_prepare_each_worker_from_the_process_pool_initializer(self, mocker) -> None:
         pool_class = mocker.patch(f"{MODULE}.ProcessPoolExecutor")
 
         create_scaling_process_pool(3)
 
-        assert pool_class.call_args.kwargs["initializer"] is pin_worker_torch_threads
+        assert pool_class.call_args.kwargs["initializer"] is prepare_scaling_worker
+
+    def test_should_hand_the_parents_correlation_id_to_each_worker(self, mocker) -> None:
+        pool_class = mocker.patch(f"{MODULE}.ProcessPoolExecutor")
+
+        with correlation_id_scope(PARENT_CORRELATION_ID):
+            create_scaling_process_pool(3)
+
+        assert pool_class.call_args.kwargs["initargs"] == (PARENT_CORRELATION_ID,)
+
+    def test_should_run_a_spawned_worker_under_the_parents_correlation_id(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, "-c", SPAWNED_WORKER_PROBE],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=SPAWNED_WORKER_TIMEOUT_SECONDS,
+        )
+
+        assert completed.stdout.strip() == PARENT_CORRELATION_ID
+
+    def test_should_spawn_fresh_worker_processes_instead_of_forking_the_torch_using_parent(self, mocker) -> None:
+        pool_class = mocker.patch(f"{MODULE}.ProcessPoolExecutor")
+
+        create_scaling_process_pool(3)
+
+        assert pool_class.call_args.kwargs["mp_context"].get_start_method() == "spawn"
 
 
 class TestPickling:
