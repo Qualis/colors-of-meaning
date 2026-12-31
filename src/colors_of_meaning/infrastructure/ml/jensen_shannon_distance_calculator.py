@@ -9,7 +9,12 @@ from scipy.spatial.distance import jensenshannon  # type: ignore
 from scipy.special import xlogy  # type: ignore
 
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
-from colors_of_meaning.domain.service.distance_calculator import DistanceCalculator
+from colors_of_meaning.domain.service.distance_calculator import (
+    DistanceCalculator,
+    NearestReferenceSearch,
+    RankedReferences,
+    nearest_by_distance_then_index,
+)
 
 FloatArray = npt.NDArray[np.float64]
 IntArray = npt.NDArray[np.int64]
@@ -112,6 +117,15 @@ class JensenShannonDistanceCalculator(DistanceCalculator):
     def metric_name(self) -> str:
         return "jensen_shannon"
 
+    def index_references(self, references: List[ColoredDocument]) -> NearestReferenceSearch:
+        self._reject_mismatched_bins(references)
+        return PreparedJensenShannonSearch(self, references)
+
+    def distances_to_prepared(self, query: ColoredDocument, reference_batch: SmoothedHistogramBatch) -> FloatArray:
+        if query.num_bins != reference_batch.num_bins:
+            raise ValueError(MISMATCHED_BINS_MESSAGE)
+        return np.asarray(self._distance_block([query], reference_batch)[0], dtype=np.float64)
+
     def _distance_block(self, queries: List[ColoredDocument], reference_batch: SmoothedHistogramBatch) -> FloatArray:
         query_batch = SmoothedHistogramBatch(queries, self.smoothing_epsilon)
         squared_distances = self._query_support_contribution(query_batch, reference_batch)
@@ -159,3 +173,14 @@ class JensenShannonDistanceCalculator(DistanceCalculator):
         return background_bins * squared_distance_contribution(
             query_batch.background[:, None], reference_batch.background[None, :]
         )
+
+
+class PreparedJensenShannonSearch(NearestReferenceSearch):
+    def __init__(self, calculator: JensenShannonDistanceCalculator, references: List[ColoredDocument]) -> None:
+        self.calculator = calculator
+        self.reference_batch = SmoothedHistogramBatch(references, calculator.smoothing_epsilon) if references else None
+
+    def nearest(self, query: ColoredDocument, k: int) -> RankedReferences:
+        if k <= 0 or self.reference_batch is None:
+            return []
+        return nearest_by_distance_then_index(self.calculator.distances_to_prepared(query, self.reference_batch), k)

@@ -8,7 +8,10 @@ from hypothesis import assume, example, given
 from scipy.spatial.distance import jensenshannon  # type: ignore
 
 from colors_of_meaning.infrastructure.ml.jensen_shannon_distance_calculator import (
+    QUERY_CHUNK_SIZE,
     JensenShannonDistanceCalculator,
+    PreparedJensenShannonSearch,
+    SmoothedHistogramBatch,
     _smoothed_support_values,
 )
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
@@ -316,6 +319,53 @@ class TestComputeDistanceMatrix:
         matrix = calculator.compute_distance_matrix(_documents([[1.0, 0.0]]), _documents([[0.0, 1.0]]))
 
         assert matrix[0, 0] == pytest.approx(DEFAULT_SMOOTHED_DISJOINT_DISTANCE, abs=TEN_DECIMAL_REFERENCE_TOLERANCE)
+
+
+def _rows_against_a_prepared_batch(
+    calculator: JensenShannonDistanceCalculator, queries: List[ColoredDocument], references: List[ColoredDocument]
+) -> np.ndarray:
+    reference_batch = SmoothedHistogramBatch(references, calculator.smoothing_epsilon)
+    return np.array([calculator.distances_to_prepared(query, reference_batch) for query in queries])
+
+
+def _sparse_documents(seed: int, count: int) -> List[ColoredDocument]:
+    return _documents(_normalised_rows(seed, count, num_bins=PROPERTY_BINS, density=0.3))
+
+
+class TestPreparedJensenShannonSearch:
+    def test_should_prepare_a_jensen_shannon_search_when_indexing_references(self) -> None:
+        search = JensenShannonDistanceCalculator().index_references(_sparse_documents(seed=5, count=3))
+
+        assert isinstance(search, PreparedJensenShannonSearch)
+
+    def test_should_reproduce_each_matrix_row_bit_for_bit_when_the_queries_fit_in_one_chunk(self) -> None:
+        calculator = JensenShannonDistanceCalculator()
+        queries, references = _sparse_documents(seed=6, count=7), _sparse_documents(seed=7, count=30)
+
+        rows = _rows_against_a_prepared_batch(calculator, queries, references)
+
+        assert np.array_equal(rows, calculator.compute_distance_matrix(queries, references))
+
+    def test_should_reproduce_each_matrix_row_bit_for_bit_when_the_queries_span_several_chunks(self) -> None:
+        calculator = JensenShannonDistanceCalculator()
+        queries = _sparse_documents(seed=8, count=QUERY_CHUNK_SIZE + 88)
+        references = _sparse_documents(seed=9, count=30)
+
+        rows = _rows_against_a_prepared_batch(calculator, queries, references)
+
+        assert np.array_equal(rows, calculator.compute_distance_matrix(queries, references))
+
+    def test_should_reject_a_query_with_another_bin_count_when_searching(self) -> None:
+        search = JensenShannonDistanceCalculator().index_references(_documents([_one_hot(1)]))
+
+        with pytest.raises(ValueError, match="Documents must have the same number of bins"):
+            search.nearest(ColoredDocument(histogram=np.array([0.5, 0.5])), k=1)
+
+    def test_should_reject_references_of_mixed_bin_counts_when_indexing(self) -> None:
+        references = _documents([[0.5, 0.5]]) + _documents([_one_hot(1)])
+
+        with pytest.raises(ValueError, match="Documents must have the same number of bins"):
+            JensenShannonDistanceCalculator().index_references(references)
 
 
 class TestSmoothedSupportValues:
