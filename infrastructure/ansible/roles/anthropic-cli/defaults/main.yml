@@ -1,0 +1,6 @@
+---
+anthropic_cli_version: "2.24.0"
+anthropic_cli_archive_sha256:
+  amd64: a1d3c83b8f9de32fb794614616ca75c6e61a3a9dacd403256f666dc174de2a0d
+  arm64: 5e3638a1fab00b85f2e323e39d5af90733bc472538a1c9a423521bbaffa04f42
+anthropic_cli_install_dir: /usr/local/bin

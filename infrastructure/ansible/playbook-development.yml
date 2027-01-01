@@ -66,6 +66,7 @@
     - pyscaffold
     - tox
     - claude-code
+    - anthropic-cli
     - semgrep
     - shellcheck
     - ansible-lint

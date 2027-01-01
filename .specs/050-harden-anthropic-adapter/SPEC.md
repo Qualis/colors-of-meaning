@@ -269,6 +269,17 @@ against both SDK versions (V3).
   `colors_of_meaning` other than the adapter that imports `anthropic`. It is written as a
   `.should` predicate over direct imports, because `should_not_import` is vacuous for external
   packages. The existing rule that the adapter does import it stays.
+- [ ] **The development environment installs `ant`** (Decision 18). A role,
+  `infrastructure/ansible/roles/anthropic-cli`, runs from `playbook-development.yml`, which
+  builds the development image and provisions the Vagrant VM, so `ant auth login` works where
+  `generate` runs. It downloads the pinned release's Linux archive for the machine's
+  architecture, checks it against a SHA-256 pinned in the role, confirms that the unpacked
+  program reports the pinned version, and installs it as `/usr/local/bin/ant`. A rerun at the
+  same version changes nothing, and another version of the Anthropic CLI is replaced. Another
+  program at that path, such as an Apache Ant launcher, and an architecture the role pins no
+  release for both fail before any download. Under `--check` the role reports the install it
+  would make and downloads nothing. The builder and service images never call the live API, so they
+  do not install it.
 
 ### `generate` saves what it has and exits cleanly (Decision 1)
 
@@ -363,6 +374,8 @@ against both SDK versions (V3).
 - [ ] **`docs/cli.md` `generate`** describes:
   - credentials: `ant auth login` first, `ANTHROPIC_API_KEY` second, and that the factory
     checks only presence, so a broken or expired sign-in fails at the first call;
+  - that the development VM and image install `ant`, and that the VM, which has no browser,
+    signs in with `ant auth login --no-browser`;
   - what is cached, and when caching cannot help:
     - below 1,024 tokens on `claude-opus-4-8`;
     - after the 5-minute cache lifetime, when a chapter and its colour analysis take longer
@@ -487,6 +500,8 @@ The CLI no longer imports the adapter class, only the factory.
 - `tox.ini:217-228`: the `generate` environment's description, and `ANTHROPIC_CUSTOM_HEADERS`
   in its `passenv`.
 - `docs/cli.md`, `README.MD`, `.specs/ROADMAP.md`.
+- `infrastructure/ansible/roles/anthropic-cli/` and `infrastructure/ansible/playbook-development.yml`
+  (Decision 18).
 - Tests:
   - `tests/colors_of_meaning/infrastructure/generation/test_anthropic_text_generator_adapter.py`
     (rewritten onto the transport);
@@ -686,6 +701,8 @@ Spec 024 is not edited. These claims stop holding, or never held:
 - **Adapter state.** One adapter still serves one book: `generate_outline` sets the bible, and
   the counters never reset.
 - **Moving to a newer Opus** (Open Question 2).
+- **Keeping `ant` current.** The role pins 2.24.0 and Dependabot cannot see the pin. A bump
+  changes the version and both checksums, which the release's checksums file gives.
 - **The roughly 200 fictional "Coconut" examples in `.claude/skills`** (a separate rewrite).
 
 ## Decisions
@@ -727,7 +744,7 @@ nothing is cached for chapter 3 to read, and the run proves nothing. So V9 uses 
 - **Worst case.** About $0.85. A scratchpad config caps each call at 8,000 output tokens, so
   4 × 8,000 × $25/M = $0.80, plus under $0.05 of input.
 
-V9 runs on commit 6's tree, where the code is complete, before commit 7's docs are written, so
+V9 runs on commit 6's tree, where the code is complete, before commit 8's docs are written, so
 the docs describe a cache that has been seen working. Open Question 1 asks the owner to confirm
 the size.
 
@@ -883,6 +900,36 @@ Proposed wording for `.claude/CLAUDE.md:448`:
 >   generation uses, which the SDK resolves from `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
 >   an `ant auth login` profile. Nothing reads `.env` into the environment.
 
+### Decision 18: install `ant` in the development environment with a pinned, checked role (the owner's request)
+
+The owner asked for `ant` to be installed through the project's Ansible in the environments that
+need it. Only the development environment runs `generate` against the live API; CI's builder
+image and the service image never do. So the role joins `playbook-development.yml` alone, which
+reaches the development image (`development.pkr.hcl`) and `vagrant provision`.
+
+The official Linux installer (`curl -fsSL https://platform.claude.com/install/ant.sh | sh`)
+downloads `ant_<version>_linux_<arch>.tar.gz` from the GitHub release, checks it against the
+release's checksums file, runs the unpacked `ant --version`, and installs into `/usr/local/bin`
+when run as root. It refuses to overwrite another program named `ant`. The role does the same in
+Ansible tasks, with three differences:
+- It pins the version, as the other roles pin Packer and semgrep, so a rebuilt image does not
+  change under the project.
+- It pins each architecture's SHA-256 in the role, instead of trusting a checksums file
+  fetched beside the archive, so a replaced release asset fails the download.
+- It pins x86_64 and aarch64 only, the machines the development environment runs on. The
+  release also ships 32-bit x86 and ARM archives, which the role refuses with a message that
+  names the two it pins.
+
+The installer recognises another program by its file type (a directory, a link or a `#!`
+script). The role asks it for its version instead: anything that does not answer
+`ant version <n>` is another program, and the role stops without installing.
+
+The release also ships a `.deb`. Debian already has an unrelated package named `ant` (Apache
+Ant), so the role uses the archive, as the installer does.
+
+The development VM has no browser, so the sign-in there is `ant auth login --no-browser`. It
+prints a URL to open on the host, then takes the code back.
+
 ## Open Questions
 
 1. **The live check's size.** Decision 3 changes the approved "3 chapters" to 3 chapters of 800
@@ -901,8 +948,9 @@ Proposed wording for `.claude/CLAUDE.md:448`:
 ## Verification plan
 
 V2-V8 run on commit 6's tree, where the code is complete, and V9 runs on it after they pass.
-Commit 7 changes only docs and the doc-guard test, so V1 gates it and V2 is run again on it.
-The results are recorded by task 7 under a new heading, "Verification of the implementation".
+Commit 7 adds the `ant` role, which V1, V2 and V10 check. Commit 8 changes only docs and the
+doc-guard test, so V1 gates it and V2 is run again on it. The results are recorded by task 8
+under a new heading, "Verification of the implementation".
 - **V1.** Each commit's tree passes the CI-toolchain gate in a clean worktree, and shellcheck.
 - **V2.** The tree passes `bin/test` in the arm64 builder image (`--pull never`).
 - **V3.** `mypy src` passes with anthropic 2.19.0 and with 2.25.0.
@@ -938,3 +986,16 @@ The results are recorded by task 7 under a new heading, "Verification of the imp
 
   A second live call, for example one passing `diagnostics={"previous_message_id": ...}` to get
   the server's `cache_miss_reason`, needs its own approval.
+- **V10** (commit 7). `ansible-lint` passes on every playbook. The role is run in containers of
+  the development base image (`dockette/vagrant:debian-12`, `--pull never`) as the `vagrant`
+  user with sudo, under ansible-core 2.14 (the builder image's), 2.18 (the Vagrant host's) and
+  2.19. In each it:
+  - reports the install under `--check` without downloading, and changes nothing there once
+    installed;
+  - installs `ant` 2.24.0, root-owned and mode 0755, leaving no download directory;
+  - changes nothing when run again;
+  - replaces an older `ant`;
+  - refuses another program at the install path, a launcher script or a directory;
+  - fails on a wrong checksum, and on an architecture it pins no release for, installing
+    nothing;
+  - installs the amd64 release, checked against its pin and run under emulation.

@@ -94,6 +94,7 @@ No live API call is made until V9, and V9 needs the owner's approval at the time
 - `pyproject.toml` and `uv.lock`;
 - `bin/generate`, `tox.ini:217-228`;
 - `docs/cli.md`, `README.MD`, `.specs/ROADMAP.md`;
+- `infrastructure/ansible/roles/anthropic-cli/` and `playbook-development.yml` (task 7);
 - the tests listed per task;
 - `.claude/CLAUDE.md:448`, with the owner's approval.
 
@@ -114,7 +115,8 @@ passes the generator to `GenerateBookUseCase`. Tests build the adapter with a cl
 | 4 | `feat(generation): cache earlier chapters as their own prompt blocks` |
 | 5 | `fix(generate): build the Anthropic client at the composition root and exit with one line when it fails` |
 | 6 | `fix(generate): keep the chapters written before a failure and replace the previous book` |
-| 7 | `docs: describe what book generation caches, counts and does when it fails` |
+| 7 | `feat(infrastructure): install the Anthropic CLI in the development environment` |
+| 8 | `docs: describe what book generation caches, counts and does when it fails` |
 
 No commit carries a Co-Authored-By trailer.
 
@@ -446,9 +448,31 @@ Line numbers are at 46ee4df.
          "n of N".
      - Keep each function at xenon grade A by splitting the report lines, the removal and the
        retry loop into helpers.
-   - **V9 runs on this tree** (see Testing Strategy), before task 7.
+   - **V9 runs on this tree** (see Testing Strategy), before task 8.
 
-7. [ ] **Docs** (commit 7, after V9)
+7. [ ] **Install `ant` in the development environment** (commit 7, Decision 18)
+   - New role `infrastructure/ansible/roles/anthropic-cli`:
+     - `defaults/main.yml`: `anthropic_cli_version` 2.24.0, `anthropic_cli_archive_sha256` for
+       `amd64` and `arm64` (from the release's `ant_2.24.0_checksums.txt`), and
+       `anthropic_cli_install_dir` `/usr/local/bin`.
+     - `vars/main.yml`: the `aarch64`/`x86_64` to `arm64`/`amd64` map and the releases URL.
+     - `tasks/main.yml`:
+       - assert the role pins a release for the architecture;
+       - read the installed `ant --version`, and stop when a program there does not answer
+         `ant version <n>`;
+       - under `--check`, report the install instead of downloading;
+       - when it is not the pinned version, in a block:
+         - download the archive into a temporary directory, with `get_url`'s `checksum`;
+         - unpack only `ant`;
+         - check the unpacked `ant --version`;
+         - copy it to the install directory as root, mode 0755;
+         - and, in `always`, remove the temporary directory;
+       - verify the installed `ant --version`, outside `--check`.
+   - `playbook-development.yml` lists `anthropic-cli` after `claude-code`. The builder and
+     service playbooks do not.
+   - Verify with V10 and `ansible-lint`.
+
+8. [ ] **Docs** (commit 8, after V9)
    - `docs/cli.md`, `generate` section:
      - `:754-757` becomes the credentials paragraph (`ant auth login` first, then
        `ANTHROPIC_API_KEY`; the factory checks presence only) and a sentence on how tests
@@ -526,8 +550,9 @@ Line numbers are at 46ee4df.
   developer's own credentials cannot leak into a test or make it pass.
 - Verification steps:
   - **V1.** Gate every commit tree with `gate.sh`: tox and shellcheck in a clean worktree.
-  - V2-V8 run on commit 6's tree, where the code is complete. Commit 7 changes only docs and
-    the doc-guard test, so V1 gates it and V2 is run again on it.
+  - V2-V8 run on commit 6's tree, where the code is complete. Commit 7 adds the `ant` role,
+    checked by V1, V2 and V10. Commit 8 changes only docs and the doc-guard test, so V1 gates
+    it and V2 is run again on it.
   - **V2.** Run `bin/test` in the arm64 builder image.
   - **V3.** Run `mypy src` in the 2.19.0 environment
     (`spec049/commits/toxwork/default`) and the 2.25.0 environment
@@ -565,9 +590,9 @@ Line numbers are at 46ee4df.
       - `--output-dir` and `--figure-path` in the scratchpad.
     - Capture the JSON logs.
     - It passes on SPEC's four criteria. Record each call's request id, stop reason, duration
-      and usage for task 7.
+      and usage for task 8.
     - If a criterion fails, diagnose in SPEC's order: the write size, the start-to-start gap,
-      then V8's bodies. Do not write task 7's caching text until the cause is known. A second
+      then V8's bodies. Do not write task 8's caching text until the cause is known. A second
       live call needs its own approval.
 
 ## Observability Plan
