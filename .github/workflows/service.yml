@@ -5,32 +5,37 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v*"
   schedule:
     - cron: 40 10 * * 1
 
+permissions:
+  contents: read
+
 concurrency:
-  group: build-service-${{ github.ref }}
+  group: build-service-${{ github.ref }}-${{ github.event_name }}-${{ github.run_attempt }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        configuration: [
-          {runner: ubuntu-latest, platform: amd64},
-          {runner: ubuntu-24.04-arm, platform: arm64},
-        ]
-
-    runs-on: ${{ matrix.configuration.runner }}
-
-    outputs:
-      VERSION: ${{ steps.docker-build.outputs.VERSION }}
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - id: checkout
         name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - id: first-parent-check
+        name: Release:First-parent check
+        shell: bash
+        run: |
+          commit=$(git rev-parse "${GITHUB_SHA}^{commit}")
+          git rev-list --first-parent origin/main | grep -Fx "$commit" >/dev/null
+        if: startsWith(github.ref, 'refs/tags/')
 
       - id: free-disk-space
         name: Free Disk Space
@@ -67,7 +72,6 @@ jobs:
         shell: bash
         run: |
           ./test.sh
-        if: matrix.configuration.platform == 'amd64'
 
       - id: pytest-upload
         name: Pytest:Upload
@@ -75,7 +79,62 @@ jobs:
         with:
           name: pytest
           path: build/pytest.xml
-        if: ${{ always() && matrix.configuration.platform == 'amd64' }}
+        if: ${{ always() }}
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [
+          {runner: ubuntu-latest, platform: amd64},
+          {runner: ubuntu-24.04-arm, platform: arm64},
+        ]
+
+    runs-on: ${{ matrix.configuration.runner }}
+    timeout-minutes: 45
+
+    outputs:
+      VERSION: ${{ steps.docker-build.outputs.VERSION }}
+      CHANNEL: ${{ steps.channel.outputs.CHANNEL }}
+      MOVING_TAG: ${{ steps.channel.outputs.MOVING_TAG }}
+
+    steps:
+      - id: checkout
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - id: free-disk-space
+        name: Free Disk Space
+        shell: bash
+        run: |
+          echo "Disk space before cleanup:"
+          df -h
+
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /usr/local/.ghcup
+          sudo rm -rf /usr/local/share/powershell
+          sudo rm -rf /usr/local/share/chromium
+          sudo rm -rf /usr/local/lib/node_modules
+
+          sudo docker image prune --all --force
+          sudo apt-get clean
+
+          echo "Disk space after cleanup:"
+          df -h
+
+      - id: docker-login
+        name: Docker:Login
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
 
       - id: docker-build
         name: Docker:Build
@@ -83,22 +142,15 @@ jobs:
         run: |
           set -o pipefail
           ./build-service.sh ${{ matrix.configuration.platform }} 2>&1 | tee /tmp/build.log
-          tail -n1 /tmp/build.log >> $GITHUB_OUTPUT
+          tail -n1 /tmp/build.log >> "$GITHUB_OUTPUT"
 
-      - id: stage-openapi
-        name: OpenAPI:Stage
+      - id: channel
+        name: Release:Channel
         shell: bash
+        env:
+          VERSION: ${{ steps.docker-build.outputs.VERSION }}
         run: |
-          sudo cp build/openapi.json "build/${{ steps.docker-build.outputs.VERSION }}.json"
-        if: matrix.configuration.platform == 'amd64'
-
-      - id: upload-openapi-artifact
-        name: OpenAPI:Upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: openapi
-          path: build/${{ steps.docker-build.outputs.VERSION }}.json
-        if: ${{ always() && matrix.configuration.platform == 'amd64' }}
+          git for-each-ref --format='%(refname:short) %(objecttype)' 'refs/tags/v*' | ./bin/release-channel "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_RUN_ATTEMPT" "$VERSION" >> "$GITHUB_OUTPUT"
 
       - id: image-smoke
         name: Docker:Smoke
@@ -106,19 +158,32 @@ jobs:
         timeout-minutes: 10
         env:
           SERVICE_IMAGE: svanosselaer/colors-of-meaning-service:${{ steps.docker-build.outputs.VERSION }}-${{ matrix.configuration.platform }}
+          VERSION: ${{ steps.docker-build.outputs.VERSION }}
         run: |
-          ./bin/smoke-service "$SERVICE_IMAGE"
+          ./bin/smoke-service "$SERVICE_IMAGE" "$VERSION"
+
+      - id: dist-upload
+        name: Dist:Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+        if: matrix.configuration.platform == 'amd64' && contains(fromJSON('["release","prerelease"]'), steps.channel.outputs.CHANNEL)
 
       - id: image-push
         name: Docker:Push
         shell: bash
         run: |
           ./push.sh service "${{ steps.docker-build.outputs.VERSION }}-${{ matrix.configuration.platform }}"
-        if: github.ref == 'refs/heads/main'
+        if: contains(fromJSON('["main","release","prerelease"]'), steps.channel.outputs.CHANNEL)
 
-  service-latest:
-    if: github.ref == 'refs/heads/main'
+  service-manifests:
+    if: github.run_attempt == 1 && contains(fromJSON('["main","release","prerelease"]'), needs.build.outputs.CHANNEL)
     runs-on: [ubuntu-latest]
+    timeout-minutes: 10
     needs: build
 
     steps:
@@ -133,134 +198,45 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
-      - id: docker-create-latest
-        name: Docker:create-latest
+      - id: docker-create-manifests
+        name: Docker:create-manifests
         shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.VERSION }}
+          MOVING_TAG: ${{ needs.build.outputs.MOVING_TAG }}
         run: |
-          ./create-latest.sh service "${{ needs.build.outputs.VERSION }}"
+          ./create-latest.sh service "$VERSION" "$MOVING_TAG"
 
-  mock-matrix:
-    if: false
-    needs: build
-
-    strategy:
-      matrix:
-        configuration: [
-          {runner: ubuntu-latest, platform: amd64},
-          {runner: ubuntu-24.04-arm, platform: arm64},
-        ]
-
-    runs-on: ${{ matrix.configuration.runner }}
+  release:
+    if: contains(fromJSON('["release","prerelease"]'), needs.build.outputs.CHANNEL)
+    runs-on: [ubuntu-latest]
+    timeout-minutes: 10
+    needs: [build, service-manifests]
+    permissions:
+      contents: write
 
     steps:
-      - id: checkout
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - id: docker-login
-        name: Docker:Login
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - id: download-openapi-artifact
-        name: OpenAPI:Download
+      - id: download-dist
+        name: Dist:Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: openapi
+          name: dist
+          path: dist
 
-      - id: docker-build
-        name: Docker:Build
+      - id: github-release
+        name: GitHub:Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.build.outputs.CHANNEL }}
+          MOVING_TAG: ${{ needs.build.outputs.MOVING_TAG }}
         run: |
-          ./build-using-version.sh mock ${{ needs.build.outputs.VERSION }} ${{ matrix.configuration.platform }}
-
-      - id: docker-push
-        name: Docker:Push
-        run:
-          ./push.sh mock ${{ matrix.configuration.platform }}
-
-  mock:
-    if: false
-    runs-on: [ubuntu-latest]
-    needs: [build, mock-matrix]
-
-    steps:
-      - id: checkout
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - id: docker-login
-        name: Docker:Login
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - id: docker-push-latest
-        name: Docker:push-latest
-        run: |
-          ./create-latest.sh mock
-
-  documentation-matrix:
-    if: false
-    needs: build
-
-    strategy:
-      matrix:
-        configuration: [
-          {runner: ubuntu-latest, platform: amd64},
-          {runner: ubuntu-24.04-arm, platform: arm64},
-        ]
-
-    runs-on: ${{ matrix.configuration.runner }}
-
-    steps:
-      - id: checkout
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - id: docker-login
-        name: Docker:Login
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - id: download-openapi-artifact
-        name: OpenAPI:Download
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: openapi
-
-      - id: docker-build
-        name: Docker:Build
-        run: |
-          ./build-using-version.sh documentation ${{ needs.build.outputs.VERSION }} ${{ matrix.configuration.platform }}
-
-      - id: docker-push
-        name: Docker:Push
-        run:
-          ./push.sh documentation ${{ matrix.configuration.platform }}
-
-  documentation:
-    if: false
-    runs-on: [ubuntu-latest]
-    needs: [build, documentation-matrix]
-
-    steps:
-      - id: checkout
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - id: docker-login
-        name: Docker:Login
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - id: docker-push-latest
-        name: Docker:push-latest
-        run: |
-          ./create-latest.sh documentation
+          ls dist/*.whl dist/*.tar.gz
+          if [ "$CHANNEL" = prerelease ]; then
+            release_kind=--prerelease
+          elif [ "$MOVING_TAG" = latest ]; then
+            release_kind=--latest=true
+          else
+            release_kind=--latest=false
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" "$release_kind" dist/*.whl dist/*.tar.gz

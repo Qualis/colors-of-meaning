@@ -28,6 +28,23 @@ TOX_CONFIGURATION_PATH = REPOSITORY_ROOT / "tox.ini"
 SERVICE_TEMPLATE_PATH = REPOSITORY_ROOT / "infrastructure" / "packer" / "service.pkr.hcl"
 SERVICE_WORKFLOW_PATH = REPOSITORY_ROOT / ".github" / "workflows" / "service.yml"
 CREATE_LATEST_SCRIPT_PATH = REPOSITORY_ROOT / "create-latest.sh"
+CONTRIBUTING_PATH = REPOSITORY_ROOT / "CONTRIBUTING.rst"
+CHANGELOG_PATH = REPOSITORY_ROOT / "CHANGELOG.rst"
+CONTRIBUTING_REQUIRED_PHRASES = (
+    "``gate``",
+    "bin/github-settings apply",
+    "bin/github-settings check",
+    "disabled",
+    "git tag -a vX.Y.Z -m vX.Y.Z origin/main",
+    "git push origin vX.Y.Z",
+    "CI never applies them",
+    "Build Service** run of the ``main`` commit",
+    "Docker token",
+    "patch release",
+    "until the next merge",
+)
+CONTRIBUTING_RETIRED_PHRASES = ("``pr-gate``", "git push upstream", "--repository pypi")
+CHANGELOG_RETIRED_PHRASE = "Initial project structure"
 
 
 def _read_readme() -> str:
@@ -190,9 +207,14 @@ QUOTED_VALUE = re.compile(r'"([^"]*)"')
 PER_ARCHITECTURE_SERVICE_TAG = "${var.version}-${source.name}"
 ARM64_BUILD_CONFIGURATION = {"runner": "ubuntu-24.04-arm", "platform": "arm64"}
 MATRIX_RUNNER = "${{ matrix.configuration.runner }}"
-MAIN_BRANCH_ONLY = "github.ref == 'refs/heads/main'"
-CREATE_LATEST_FROM_BUILD_VERSION = './create-latest.sh service "${{ needs.build.outputs.VERSION }}"'
-SERIALISED_SERVICE_RUNS = {"group": "build-service-${{ github.ref }}", "cancel-in-progress": False}
+SERIALISED_SERVICE_RUNS = {
+    "group": "build-service-${{ github.ref }}-${{ github.event_name }}-${{ github.run_attempt }}",
+    "cancel-in-progress": False,
+}
+PUBLISHING_JOBS = ("service-manifests", "release")
+MOVING_TAGS = ("latest", "main")
+RETIRED_SERVICE_IMAGE_CLAIM = "publishes `<version>` and `latest`"
+LATEST_IS_THE_NEWEST_RELEASE = "`latest` is always the newest release"
 BUILDER_REPOSITORY = "svanosselaer/colors-of-meaning-builder"
 SERVICE_REPOSITORY = "svanosselaer/colors-of-meaning-service"
 RECORDING_DOCKER = '#!/usr/bin/env bash\necho "$*" >> "$DOCKER_CALLS"\n[ "$*" != "$DOCKER_FAILS_ON" ]\n'
@@ -216,43 +238,46 @@ def _read_service_workflow() -> dict[str, Any]:
 
 
 def _service_workflow_job(name: str) -> dict[str, Any]:
-    return _read_service_workflow()["jobs"].get(name, {})
+    return _read_service_workflow()["jobs"][name]
 
 
 def _service_build_configurations() -> list[dict[str, str]]:
     return _service_workflow_job("build").get("strategy", {}).get("matrix", {}).get("configuration", [])
 
 
-def _runs_unconditionally(step: dict[str, Any]) -> bool:
-    return "run" in step and "if" not in step and not step.get("continue-on-error", False)
-
-
-def _service_latest_run_commands() -> list[str]:
-    steps = _service_workflow_job("service-latest").get("steps", [])
-    return [step["run"].strip() for step in steps if _runs_unconditionally(step)]
-
-
-def _create_latest_exit_status(scratch_directory: Path, arguments: tuple[str, ...], failing_call: str = "") -> int:
+def _run_create_latest(
+    scratch_directory: Path, arguments: tuple[str, ...], failing_call: str = ""
+) -> tuple[int, list[str]]:
     shim_directory = scratch_directory / "shims"
     shim_directory.mkdir()
     recording_docker = shim_directory / "docker"
     recording_docker.write_text(RECORDING_DOCKER, encoding="utf-8")
     recording_docker.chmod(0o755)
+    (scratch_directory / "docker-config").mkdir()
+    calls_path = scratch_directory / "docker-calls"
     environment = {
         **os.environ,
         "PATH": f"{shim_directory}{os.pathsep}{os.environ['PATH']}",
-        "DOCKER_CALLS": str(scratch_directory / "docker-calls"),
+        "DOCKER_CONFIG": str(scratch_directory / "docker-config"),
+        "DOCKER_CALLS": str(calls_path),
         "DOCKER_FAILS_ON": failing_call,
     }
     completed = subprocess.run(
         ["bash", str(CREATE_LATEST_SCRIPT_PATH), *arguments], env=environment, check=False, capture_output=True
     )
-    return completed.returncode
+    calls = calls_path.read_text(encoding="utf-8").splitlines() if calls_path.exists() else []
+    return completed.returncode, calls
+
+
+def _create_latest_exit_status(
+    scratch_directory: Path, arguments: tuple[str, ...], failing_call: str = ""
+) -> tuple[int, bool]:
+    exit_status, calls = _run_create_latest(scratch_directory, arguments, failing_call)
+    return exit_status, bool(calls)
 
 
 def _docker_calls_of_create_latest(scratch_directory: Path, *arguments: str, failing_call: str = "") -> list[str]:
-    _create_latest_exit_status(scratch_directory, arguments, failing_call)
-    return (scratch_directory / "docker-calls").read_text(encoding="utf-8").splitlines()
+    return _run_create_latest(scratch_directory, arguments, failing_call)[1]
 
 
 def _calls_naming(calls: list[str], tag: str) -> list[str]:
@@ -595,6 +620,12 @@ class TestReadmeDescribesServiceImage:
     def test_should_document_smoke_script_when_reading_service_image_section(self) -> None:
         assert_that(_readme_service_image_section()).contains("./bin/smoke-service")
 
+    def test_should_say_latest_is_the_newest_release_when_reading_service_image_section(self) -> None:
+        assert_that(_readme_service_image_section()).contains(LATEST_IS_THE_NEWEST_RELEASE)
+
+    def test_should_not_say_every_main_build_moves_latest_when_reading_service_image_section(self) -> None:
+        assert_that(_readme_service_image_section()).does_not_contain(RETIRED_SERVICE_IMAGE_CLAIM)
+
 
 class TestServiceTemplateBuildsEachArchitecture:
     def test_should_declare_amd64_and_arm64_platforms_when_reading_service_template(self) -> None:
@@ -611,19 +642,14 @@ class TestServiceWorkflowPublishesMultiArchManifests:
     def test_should_run_the_build_on_the_matrix_runner_when_reading_service_workflow(self) -> None:
         assert_that(_service_workflow_job("build").get("runs-on")).is_equal_to(MATRIX_RUNNER)
 
-    def test_should_publish_latest_only_from_main_when_reading_service_workflow(self) -> None:
-        assert_that(_service_workflow_job("service-latest").get("if")).is_equal_to(MAIN_BRANCH_ONLY)
-
-    def test_should_pass_the_build_version_to_create_latest_when_reading_service_workflow(self) -> None:
-        assert_that(_service_latest_run_commands()).contains(CREATE_LATEST_FROM_BUILD_VERSION)
-
     def test_should_serialise_runs_per_ref_without_cancelling_a_running_build_when_reading_service_workflow(
         self,
     ) -> None:
         assert_that(_read_service_workflow().get("concurrency")).is_equal_to(SERIALISED_SERVICE_RUNS)
 
-    def test_should_fail_the_run_when_publishing_latest_fails(self) -> None:
-        assert_that(_service_workflow_job("service-latest").get("continue-on-error", False)).is_false()
+    @pytest.mark.parametrize("job_name", PUBLISHING_JOBS)
+    def test_should_fail_the_run_when_a_publishing_job_fails(self, job_name: str) -> None:
+        assert_that(_service_workflow_job(job_name).get("continue-on-error", False)).is_false()
 
     def test_should_let_each_architecture_finish_when_the_other_fails(self) -> None:
         assert_that(_service_workflow_job("build").get("strategy", {}).get("fail-fast")).is_same_as(False)
@@ -639,47 +665,63 @@ class TestCreateLatestKeepsTheArchitectureTags:
             [_manifest_creation(BUILDER_REPOSITORY, "latest", "")]
         )
 
-    def test_should_build_the_version_and_latest_from_its_architecture_tags_when_create_latest_runs_with_a_version(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("moving_tag", MOVING_TAGS)
+    def test_should_build_the_version_and_the_moving_tag_from_its_architecture_tags_when_create_latest_runs_with_both(
+        self, tmp_path: Path, moving_tag: str
     ) -> None:
-        calls = _docker_calls_of_create_latest(tmp_path, "service", "1.2.3")
+        calls = _docker_calls_of_create_latest(tmp_path, "service", "1.2.3", moving_tag)
 
         assert_that(_manifest_calls(calls, "create")).is_equal_to(
             [
                 _manifest_creation(SERVICE_REPOSITORY, "1.2.3", "1.2.3-"),
-                _manifest_creation(SERVICE_REPOSITORY, "latest", "1.2.3-"),
+                _manifest_creation(SERVICE_REPOSITORY, moving_tag, "1.2.3-"),
             ]
         )
 
-    def test_should_push_the_version_before_latest_when_create_latest_runs_with_a_version(self, tmp_path: Path) -> None:
-        calls = _docker_calls_of_create_latest(tmp_path, "service", "1.2.3")
+    @pytest.mark.parametrize("moving_tag", MOVING_TAGS)
+    def test_should_push_the_version_before_the_moving_tag_when_create_latest_runs_with_both(
+        self, tmp_path: Path, moving_tag: str
+    ) -> None:
+        calls = _docker_calls_of_create_latest(tmp_path, "service", "1.2.3", moving_tag)
 
         assert_that(_manifest_calls(calls, "push")).is_equal_to(
-            [f"manifest push {SERVICE_REPOSITORY}:1.2.3", f"manifest push {SERVICE_REPOSITORY}:latest"]
+            [f"manifest push {SERVICE_REPOSITORY}:1.2.3", f"manifest push {SERVICE_REPOSITORY}:{moving_tag}"]
         )
 
+    @pytest.mark.parametrize("arguments", [("service", "1.2.3"), ("service", "1.2.3", "")])
+    def test_should_publish_only_the_version_when_create_latest_runs_without_a_moving_tag(
+        self, tmp_path: Path, arguments: tuple[str, ...]
+    ) -> None:
+        calls = _docker_calls_of_create_latest(tmp_path, *arguments)
+
+        assert_that(_manifest_calls(calls, "push")).is_equal_to([f"manifest push {SERVICE_REPOSITORY}:1.2.3"])
+
     def test_should_exit_zero_when_create_latest_runs_without_a_version(self, tmp_path: Path) -> None:
-        assert_that(_create_latest_exit_status(tmp_path, ("builder",))).is_equal_to(0)
+        assert_that(_create_latest_exit_status(tmp_path, ("builder",))).is_equal_to((0, True))
 
     def test_should_exit_zero_when_create_latest_publishes_both_lists(self, tmp_path: Path) -> None:
-        assert_that(_create_latest_exit_status(tmp_path, ("service", "1.2.3"))).is_equal_to(0)
+        assert_that(_create_latest_exit_status(tmp_path, ("service", "1.2.3", "latest"))).is_equal_to((0, True))
 
     def test_should_exit_non_zero_when_pushing_the_version_fails(self, tmp_path: Path) -> None:
         failing_push = f"manifest push {SERVICE_REPOSITORY}:1.2.3"
 
-        assert_that(_create_latest_exit_status(tmp_path, ("service", "1.2.3"), failing_push)).is_not_equal_to(0)
+        exit_status, recorded = _create_latest_exit_status(tmp_path, ("service", "1.2.3", "latest"), failing_push)
 
-    def test_should_leave_latest_untouched_when_pushing_the_version_fails(self, tmp_path: Path) -> None:
+        assert_that((exit_status != 0, recorded)).is_equal_to((True, True))
+
+    def test_should_leave_the_moving_tag_untouched_when_pushing_the_version_fails(self, tmp_path: Path) -> None:
         failing_push = f"manifest push {SERVICE_REPOSITORY}:1.2.3"
 
-        calls = _docker_calls_of_create_latest(tmp_path, "service", "1.2.3", failing_call=failing_push)
+        calls = _docker_calls_of_create_latest(tmp_path, "service", "1.2.3", "latest", failing_call=failing_push)
 
-        assert_that(_calls_naming(calls, "latest")).is_empty()
+        assert_that((bool(calls), _calls_naming(calls, "latest"))).is_equal_to((True, []))
 
-    def test_should_exit_non_zero_when_creating_latest_fails(self, tmp_path: Path) -> None:
+    def test_should_exit_non_zero_when_creating_the_moving_tag_fails(self, tmp_path: Path) -> None:
         failing_creation = _manifest_creation(SERVICE_REPOSITORY, "latest", "1.2.3-")
 
-        assert_that(_create_latest_exit_status(tmp_path, ("service", "1.2.3"), failing_creation)).is_not_equal_to(0)
+        exit_status, recorded = _create_latest_exit_status(tmp_path, ("service", "1.2.3", "latest"), failing_creation)
+
+        assert_that((exit_status != 0, recorded)).is_equal_to((True, True))
 
 
 class TestDocsDescribeTheContractTestsThatExist:
@@ -691,6 +733,26 @@ class TestDocsDescribeTheContractTestsThatExist:
 
     def test_should_not_claim_consumer_driven_contract_tests_when_reading_cli_doc(self) -> None:
         assert_that(_mentions_consumer_driven_contracts(_read_cli_doc())).is_false()
+
+
+class TestContributingDescribesTheProtectedMainAndReleases:
+    @pytest.mark.parametrize("phrase", CONTRIBUTING_REQUIRED_PHRASES)
+    def test_should_describe_the_gate_settings_and_release_steps_when_reading_contributing(self, phrase: str) -> None:
+        assert_that(CONTRIBUTING_PATH.read_text(encoding="utf-8")).contains(phrase)
+
+    @pytest.mark.parametrize("phrase", CONTRIBUTING_RETIRED_PHRASES)
+    def test_should_not_describe_the_retired_check_or_release_steps_when_reading_contributing(
+        self, phrase: str
+    ) -> None:
+        assert_that(CONTRIBUTING_PATH.read_text(encoding="utf-8")).does_not_contain(phrase)
+
+
+class TestChangelogPointsToTheGitHubReleases:
+    def test_should_not_keep_the_stub_entry_when_reading_the_changelog(self) -> None:
+        assert_that(CHANGELOG_PATH.read_text(encoding="utf-8")).does_not_contain(CHANGELOG_RETIRED_PHRASE)
+
+    def test_should_point_to_the_github_releases_when_reading_the_changelog(self) -> None:
+        assert_that(CHANGELOG_PATH.read_text(encoding="utf-8")).contains("GitHub releases")
 
 
 class TestReadmeNamesTheCorrelationHeader:

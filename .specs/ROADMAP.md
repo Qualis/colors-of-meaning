@@ -129,6 +129,21 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > image install the `ant` CLI from a pinned release whose archive is checked against a SHA-256
 > pinned per architecture.
 >
+> `051` protects `main` and tags releases. A repository ruleset, kept as JSON in
+> `.github/settings/` with `bin/github-settings` to apply and check it, lets a change reach `main`
+> only through a pull request whose `gate` check passed on an up-to-date branch, merged as a merge
+> commit or a squash, with no bypass; a second ruleset leaves tags to organization admins. An
+> annotated `vX.Y.Z` tag on `main`'s first-parent line now publishes `X.Y.Z` images for both
+> architectures and a GitHub release with the wheel and the sdist, and only a release moves
+> `latest`. Each `main` build publishes its development version and moves a `main` tag;
+> schedules and manual runs publish nothing, and re-runs push no image. `bin/release-channel`
+> decides from the event, the ref, the attempt, the version and the repository's annotated tags.
+> The tests now run once,
+> before either architecture is built, where before the arm64 image was pushed untested. Every
+> workflow declares read-only permissions and time limits, the toolchain images publish only from
+> `main`, the disabled mock and documentation image jobs are gone, and the API reports the package
+> version instead of `1.0.0`, which the smoke test checks before any image is pushed.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

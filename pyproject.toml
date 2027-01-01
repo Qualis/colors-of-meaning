@@ -140,8 +140,13 @@ do_not_mutate_patterns = [
 ]
 disable_mutation_types = ["string.lower", "string.upper"]
 also_copy = [
+    ".gitattributes",
+    ".git_archival.txt",
     ".gitignore",
     ".github/",
+    "CHANGELOG.rst",
+    "CONTRIBUTING.rst",
+    "MANIFEST.in",
     "README.MD",
     "bin/",
     "configs/",

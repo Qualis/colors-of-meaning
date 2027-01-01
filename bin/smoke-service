@@ -2,7 +2,8 @@
 
 set -euo pipefail
 
-image=${1:?usage: bin/smoke-service <image>}
+image=${1:?usage: bin/smoke-service <image> [version]}
+expected_version=${2:-}
 timeout_seconds=${SMOKE_TIMEOUT_SECONDS:-120}
 container=${SMOKE_CONTAINER_NAME:-colors-of-meaning-smoke-$$}
 
@@ -11,6 +12,13 @@ import json, socket, sys, urllib.request
 address = socket.gethostbyname(socket.gethostname())
 with urllib.request.urlopen(f"http://{address}:8000/health/live", timeout=3) as response:
     sys.exit(0 if json.load(response) == {"status": "up"} else 1)
+'
+
+version_probe='
+import json, socket, urllib.request
+address = socket.gethostbyname(socket.gethostname())
+with urllib.request.urlopen(f"http://{address}:8000/openapi.json", timeout=3) as response:
+    print(json.load(response)["info"]["version"])
 '
 
 correlation_probe='
@@ -68,6 +76,15 @@ until docker exec "$container_id" python3 -c "$liveness_probe" >/dev/null 2>&1; 
   sleep 2
 done
 
+version_report=""
+if [ -n "$expected_version" ]; then
+  reported_version=$(docker exec "$container_id" python3 -c "$version_probe") || fail "GET /openapi.json could not be reached"
+  if [ "${reported_version//+/.}" != "${expected_version//+/.}" ]; then
+    fail "the image reports version ${reported_version}, not the build version ${expected_version}"
+  fi
+  version_report="reports version ${expected_version}, "
+fi
+
 sent_correlation_id="smoke-$$"
 correlation_problems=()
 readiness_probe=$(docker exec "$container_id" python3 -c "$correlation_probe" "$sent_correlation_id") || fail "GET /health/ready could not be reached"
@@ -107,4 +124,4 @@ case "$exit_code" in
   *) fail "service exited ${exit_code} on SIGTERM, expected 0 or 143" ;;
 esac
 
-echo "smoke-service: ${image} is live on /health/live as uid ${pid_one_uid}, echoes and logs request correlation ids as JSON, runs without the reloader, and stops cleanly"
+echo "smoke-service: ${image} ${version_report}is live on /health/live as uid ${pid_one_uid}, echoes and logs request correlation ids as JSON, runs without the reloader, and stops cleanly"

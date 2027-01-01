@@ -14,6 +14,9 @@ on:
   schedule:
     - cron: 0 10 * * 1
 
+permissions:
+  contents: read
+
 jobs:
   matrix:
     strategy:
@@ -24,6 +27,7 @@ jobs:
         ]
 
     runs-on: ${{ matrix.configuration.runner }}
+    timeout-minutes: 30
 
     steps:
       - id: checkout
@@ -48,9 +52,12 @@ jobs:
         name: Docker:Push
         run: |
           ./push.sh builder ${{ matrix.configuration.platform }}
+        if: github.ref == 'refs/heads/main'
 
   latest:
+    if: github.ref == 'refs/heads/main'
     runs-on: [ubuntu-latest]
+    timeout-minutes: 10
     needs: [matrix]
 
     steps:

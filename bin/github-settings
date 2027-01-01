@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+settings_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.github/settings" && pwd -P)"
+
+usage() {
+  echo "usage: bin/github-settings apply|check [--repo OWNER/NAME]" >&2
+  exit 2
+}
+
+repository_ruleset_id() {
+  python3 -I -c '
+import json, sys
+rulesets = json.load(sys.stdin)
+ids = [str(ruleset["id"]) for ruleset in rulesets if ruleset["name"] == sys.argv[1] and ruleset.get("source_type") == "Repository"]
+print(ids[0] if ids else "")
+' "$1" <<<"$listing"
+}
+
+ruleset_name() {
+  python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["name"])' "$1"
+}
+
+apply_settings() {
+  local settings_file name id
+  for settings_file in "$settings_directory"/ruleset-*.json; do
+    name=$(ruleset_name "$settings_file")
+    id=$(repository_ruleset_id "$name")
+    if [ -n "$id" ]; then
+      gh api -X PUT "repos/$repository/rulesets/$id" --input "$settings_file" >/dev/null
+    else
+      gh api -X POST "repos/$repository/rulesets" --input "$settings_file" >/dev/null
+    fi
+    echo "applied ruleset: $name"
+  done
+  gh api -X PUT "repos/$repository/actions/permissions/workflow" \
+    --input "$settings_directory/actions-workflow-permissions.json" >/dev/null
+  echo "applied workflow permissions"
+}
+
+check_settings() {
+  local settings_file id
+  live_directory=$(mktemp -d)
+  trap 'rm -rf "${live_directory:?}"' EXIT
+  printf '%s' "$listing" >"$live_directory/rulesets.json"
+  for settings_file in "$settings_directory"/ruleset-*.json; do
+    id=$(repository_ruleset_id "$(ruleset_name "$settings_file")")
+    if [ -n "$id" ]; then
+      gh api "repos/$repository/rulesets/$id" >"$live_directory/$(basename "$settings_file")"
+    fi
+  done
+  gh api "repos/$repository/actions/permissions/workflow" >"$live_directory/actions-workflow-permissions.json"
+  python3 -I - "$settings_directory" "$live_directory" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+settings_directory, live_directory = Path(sys.argv[1]), Path(sys.argv[2])
+
+
+def identity(item):
+    if isinstance(item, dict):
+        return str(item.get("type") or item.get("context") or item.get("actor_type"))
+    return json.dumps(item)
+
+
+def canonical(template, live):
+    if isinstance(template, dict) and isinstance(live, dict):
+        kept = {key: canonical(value, live.get(key)) for key, value in template.items()}
+        if kept.get("actor_type") == "OrganizationAdmin":
+            kept.pop("actor_id", None)
+        return kept
+    if isinstance(template, list) and isinstance(live, list):
+        templates = {identity(item): item for item in template}
+        return sorted((canonical(templates.get(identity(item), item), item) for item in live), key=identity)
+    return live
+
+
+def differences(path, committed, live):
+    if isinstance(committed, dict) and isinstance(live, dict):
+        return [line for key in committed for line in differences(f"{path}.{key}", committed[key], live.get(key))]
+    if isinstance(committed, list) and isinstance(live, list) and list(map(identity, committed)) == list(map(identity, live)):
+        return [line for pair in zip(committed, live) for line in differences(f"{path}[{identity(pair[0])}]", *pair)]
+    return [] if committed == live else [f"{path}: committed {json.dumps(committed)}, live {json.dumps(live)}"]
+
+
+found, compared_ruleset_ids = [], set()
+for settings_file in sorted(settings_directory.glob("*.json")):
+    committed = json.loads(settings_file.read_text(encoding="utf-8"))
+    label = committed.get("name", settings_file.stem)
+    live_file = live_directory / settings_file.name
+    if not live_file.exists():
+        found.append(f"{label}: not on GitHub")
+        continue
+    live = json.loads(live_file.read_text(encoding="utf-8"))
+    compared_ruleset_ids.add(live.get("id"))
+    found += differences(label, canonical(committed, committed), canonical(committed, live))
+for ruleset in json.loads((live_directory / "rulesets.json").read_text(encoding="utf-8")):
+    if ruleset["id"] not in compared_ruleset_ids and ruleset.get("enforcement") == "active" and ruleset.get("target") in ("branch", "tag"):
+        owner = f"{ruleset.get('source_type', 'Repository').lower()} {ruleset.get('source', '')}".strip()
+        found.append(f"{ruleset['name']}: an active {ruleset['target']} ruleset of the {owner} that is not committed")
+print("\n".join(found) if found else "GitHub matches .github/settings")
+sys.exit(1 if found else 0)
+PYTHON
+}
+
+[ $# -eq 1 ] || [ $# -eq 3 ] || usage
+action=$1
+case "$action" in
+  apply | check) ;;
+  *) usage ;;
+esac
+if [ $# -eq 3 ]; then
+  [ "$2" = "--repo" ] || usage
+  [[ "$3" =~ ^[^/[:space:]]+/[^/[:space:]]+$ ]] || usage
+  repository=$3
+else
+  repository=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+fi
+
+listing=$(gh api "repos/$repository/rulesets?per_page=100")
+"${action}_settings"
