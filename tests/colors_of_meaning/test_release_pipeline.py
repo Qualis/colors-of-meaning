@@ -15,7 +15,8 @@ SETTINGS_DIRECTORY = REPOSITORY_ROOT / ".github" / "settings"
 MAIN_RULESET_PATH = SETTINGS_DIRECTORY / "ruleset-main.json"
 TAG_RULESET_PATH = SETTINGS_DIRECTORY / "ruleset-tags.json"
 WORKFLOW_PERMISSIONS_PATH = SETTINGS_DIRECTORY / "actions-workflow-permissions.json"
-GATE_WORKFLOW_PATH = REPOSITORY_ROOT / ".github" / "workflows" / "pr-gate.yml"
+WORKFLOWS_DIRECTORY = REPOSITORY_ROOT / ".github" / "workflows"
+GATE_WORKFLOW_PATH = WORKFLOWS_DIRECTORY / "pr-gate.yml"
 GITHUB_SETTINGS_SCRIPT = REPOSITORY_ROOT / "bin" / "github-settings"
 
 GATE_JOB = "gate"
@@ -39,6 +40,19 @@ REQUIRED_RULE_PARAMETERS = {
 }
 TAG_RULE_TYPES = {"creation", "update", "deletion", "non_fast_forward"}
 ORGANIZATION_ADMIN_BYPASS = [{"actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "always"}]
+TOOLCHAIN_WORKFLOWS = ("builder.yml", "development.yml")
+MAIN_BRANCH_ONLY = "github.ref == 'refs/heads/main'"
+WRITE_PERMISSION_EXCEPTIONS = {"service.yml:release"}
+PULL_REQUEST_CONCURRENCY_GROUP = "pr-gate-${{ github.event.pull_request.number }}"
+TIME_LIMITS_IN_MINUTES = {
+    "builder.yml:matrix": 30,
+    "builder.yml:latest": 10,
+    "development.yml:matrix": 30,
+    "development.yml:latest": 10,
+    "pr-gate.yml:gate": 20,
+    "service.yml:build": 45,
+    "service.yml:service-latest": 10,
+}
 READ_ONLY_WORKFLOW_PERMISSIONS = {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False}
 
 TEST_REPOSITORY = "example/settings-under-test"
@@ -100,6 +114,50 @@ def _read_gate_workflow() -> Dict[Any, Any]:
 
 def _workflow_triggers(workflow: Dict[Any, Any]) -> Dict[str, Any]:
     return workflow.get("on", workflow.get(True, {}))
+
+
+def _read_workflows() -> Dict[str, Dict[Any, Any]]:
+    paths = sorted(WORKFLOWS_DIRECTORY.glob("*.yml"))
+    return {path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in paths}
+
+
+def _workflow_jobs() -> Dict[str, Dict[str, Any]]:
+    workflows = _read_workflows()
+    return {f"{name}:{job_id}": job for name, workflow in workflows.items() for job_id, job in workflow["jobs"].items()}
+
+
+def _grants_write(permissions: Any) -> bool:
+    return permissions == "write-all" or (isinstance(permissions, dict) and "write" in permissions.values())
+
+
+def _workflows_without_read_only_permissions() -> List[str]:
+    workflows = _read_workflows()
+    return [
+        name
+        for name, workflow in workflows.items()
+        if not workflow.get("permissions") or _grants_write(workflow["permissions"])
+    ]
+
+
+def _jobs_granted_write() -> List[str]:
+    return [job_name for job_name, job in _workflow_jobs().items() if _grants_write(job.get("permissions"))]
+
+
+def _jobs_without_time_limit() -> List[str]:
+    return [job_name for job_name, job in _workflow_jobs().items() if "timeout-minutes" not in job]
+
+
+def _time_limits() -> Dict[str, Any]:
+    return {job_name: job.get("timeout-minutes") for job_name, job in _workflow_jobs().items()}
+
+
+def _toolchain_workflow(name: str) -> Dict[Any, Any]:
+    return _read_workflows()[name]
+
+
+def _toolchain_push_step(name: str) -> Dict[str, Any]:
+    steps = _toolchain_workflow(name)["jobs"]["matrix"]["steps"]
+    return next(step for step in steps if step.get("id") == "docker-push")
 
 
 def _gate_job() -> Dict[str, Any]:
@@ -418,6 +476,33 @@ class TestTagRulesetKeepsTagsToAdmins:
 class TestWorkflowPermissionsAreReadOnly:
     def test_should_keep_the_default_token_read_only_when_reading_the_permissions_file(self) -> None:
         assert_that(_read_json(WORKFLOW_PERMISSIONS_PATH)).is_equal_to(READ_ONLY_WORKFLOW_PERMISSIONS)
+
+
+class TestWorkflowsHaveLeastPrivilegeAndTimeLimits:
+    def test_should_declare_read_only_permissions_at_the_top_when_reading_every_workflow(self) -> None:
+        assert_that(_workflows_without_read_only_permissions()).is_empty()
+
+    def test_should_grant_write_only_to_the_release_job_when_reading_every_workflow(self) -> None:
+        assert_that(set(_jobs_granted_write()) - WRITE_PERMISSION_EXCEPTIONS).is_empty()
+
+    def test_should_give_every_job_a_time_limit_when_reading_every_workflow(self) -> None:
+        assert_that(_jobs_without_time_limit()).is_empty()
+
+    def test_should_use_the_specified_time_limits_when_reading_every_workflow(self) -> None:
+        assert_that(_time_limits()).is_equal_to(TIME_LIMITS_IN_MINUTES)
+
+    def test_should_key_the_gate_concurrency_on_the_pull_request_when_reading_the_gate_workflow(self) -> None:
+        assert_that(_read_gate_workflow()["concurrency"]["group"]).is_equal_to(PULL_REQUEST_CONCURRENCY_GROUP)
+
+
+class TestToolchainImagesPublishOnlyFromMain:
+    @pytest.mark.parametrize("workflow_name", TOOLCHAIN_WORKFLOWS)
+    def test_should_push_images_only_from_main_when_reading_a_toolchain_workflow(self, workflow_name: str) -> None:
+        assert_that(_toolchain_push_step(workflow_name).get("if")).is_equal_to(MAIN_BRANCH_ONLY)
+
+    @pytest.mark.parametrize("workflow_name", TOOLCHAIN_WORKFLOWS)
+    def test_should_move_latest_only_from_main_when_reading_a_toolchain_workflow(self, workflow_name: str) -> None:
+        assert_that(_toolchain_workflow(workflow_name)["jobs"]["latest"].get("if")).is_equal_to(MAIN_BRANCH_ONLY)
 
 
 class TestGitHubSettingsApply:

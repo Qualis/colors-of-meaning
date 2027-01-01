@@ -8,6 +8,9 @@ on:
   schedule:
     - cron: 40 10 * * 1
 
+permissions:
+  contents: read
+
 concurrency:
   group: build-service-${{ github.ref }}
   cancel-in-progress: false
@@ -23,6 +26,7 @@ jobs:
         ]
 
     runs-on: ${{ matrix.configuration.runner }}
+    timeout-minutes: 45
 
     outputs:
       VERSION: ${{ steps.docker-build.outputs.VERSION }}
@@ -104,6 +108,7 @@ jobs:
   service-latest:
     if: github.ref == 'refs/heads/main'
     runs-on: [ubuntu-latest]
+    timeout-minutes: 10
     needs: build
 
     steps:

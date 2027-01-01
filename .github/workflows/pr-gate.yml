@@ -9,12 +9,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-gate-${{ github.head_ref || github.ref }}
+  group: pr-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - id: checkout
