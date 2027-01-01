@@ -1,6 +1,6 @@
 import operator
 from dataclasses import dataclass, fields
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
 from colors_of_meaning.domain.model.narrative_arc import NarrativeArc
@@ -48,10 +48,23 @@ class GeneratedChapter:
 
 
 @dataclass(frozen=True)
+class GenerationFailure:
+    beat_index: int
+    reason: str
+    stop_reason: Optional[str]
+    request_id: Optional[str]
+
+    def __post_init__(self) -> None:
+        if self.beat_index < 0:
+            raise ValueError(f"beat_index must be non-negative, got {self.beat_index}")
+
+
+@dataclass(frozen=True)
 class GenerationMetadata:
     total_tokens: TokenUsage
     total_retries: int
     flagged_beat_indices: List[int]
+    failure: Optional[GenerationFailure] = None
 
     def __post_init__(self) -> None:
         if self.total_retries < 0:
@@ -74,3 +87,7 @@ class GeneratedBook:
     @property
     def chapter_count(self) -> int:
         return len(self.chapters)
+
+    @property
+    def is_complete(self) -> bool:
+        return self.metadata.failure is None

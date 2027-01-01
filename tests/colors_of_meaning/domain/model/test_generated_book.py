@@ -9,6 +9,7 @@ from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.generated_book import (
     GeneratedBook,
     GeneratedChapter,
+    GenerationFailure,
     GenerationMetadata,
     TokenUsage,
 )
@@ -117,12 +118,45 @@ class TestGenerationMetadata:
         with pytest.raises(ValueError):
             GenerationMetadata(total_tokens=TokenUsage(1, 1), total_retries=-1, flagged_beat_indices=[])
 
+    def test_should_record_no_failure_by_default(self) -> None:
+        metadata = GenerationMetadata(total_tokens=TokenUsage(1, 1), total_retries=0, flagged_beat_indices=[])
+
+        assert_that(metadata.failure).is_none()
+
+
+class TestGenerationFailure:
+    def test_should_keep_the_failed_beat_the_reason_the_stop_reason_and_the_request_id(self) -> None:
+        failure = GenerationFailure(beat_index=2, reason="chapter 3 failed", stop_reason="refusal", request_id="req_1")
+
+        assert_that((failure.beat_index, failure.reason, failure.stop_reason, failure.request_id)).is_equal_to(
+            (2, "chapter 3 failed", "refusal", "req_1")
+        )
+
+    def test_should_reject_a_negative_beat_index(self) -> None:
+        with pytest.raises(ValueError, match="beat_index must be non-negative, got -1"):
+            GenerationFailure(beat_index=-1, reason="r", stop_reason=None, request_id=None)
+
 
 class TestGeneratedBook:
     def test_should_report_chapter_count(self) -> None:
         book = GeneratedBook(specification=_specification(), chapters=_chapters(2), arc=_arc(2), metadata=_metadata())
 
         assert_that(book.chapter_count).is_equal_to(2)
+
+    def test_should_be_complete_when_no_failure_is_recorded(self) -> None:
+        book = GeneratedBook(specification=_specification(), chapters=_chapters(2), arc=_arc(2), metadata=_metadata())
+
+        assert_that(book.is_complete).is_true()
+
+    def test_should_be_incomplete_when_a_failure_is_recorded(self) -> None:
+        failure = GenerationFailure(beat_index=1, reason="chapter 2 failed", stop_reason=None, request_id=None)
+        metadata = GenerationMetadata(
+            total_tokens=TokenUsage(1, 2), total_retries=0, flagged_beat_indices=[], failure=failure
+        )
+
+        book = GeneratedBook(specification=_specification(), chapters=_chapters(1), arc=_arc(1), metadata=metadata)
+
+        assert_that(book.is_complete).is_false()
 
     def test_should_reject_empty_chapters(self) -> None:
         with pytest.raises(ValueError):

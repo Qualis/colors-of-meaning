@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from colors_of_meaning.application.use_case.analyze_narrative_arc_use_case import (
     AnalyzeNarrativeArcUseCase,
@@ -9,6 +9,7 @@ from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpe
 from colors_of_meaning.domain.model.generated_book import (
     GeneratedBook,
     GeneratedChapter,
+    GenerationFailure,
     GenerationMetadata,
     TokenUsage,
 )
@@ -33,6 +34,10 @@ class _ChapterAccumulator:
     beats: List[NarrativeBeat]
     flagged_indices: List[int]
     total_retries: int
+    failure: Optional[GenerationFailure] = None
+
+
+_Draft = Tuple[NarrativeBeat, float]
 
 
 class GenerateBookUseCase:
@@ -50,8 +55,7 @@ class GenerateBookUseCase:
 
     def execute(self, specification: BookSpecification) -> GeneratedBook:
         correlation_id = current_correlation_id()
-        outline = self._text_generator.generate_outline(specification)
-        _require_outline_matches(outline, specification)
+        outline = self._planned_outline(specification, correlation_id)
         self._log_outline(correlation_id, len(outline))
         accumulator = self._write_chapters(outline, correlation_id)
         arc = self._narrative_arc_analyzer.execute(accumulator.beats)
@@ -59,6 +63,7 @@ class GenerateBookUseCase:
             total_tokens=self._text_generator.consumed_tokens(),
             total_retries=accumulator.total_retries,
             flagged_beat_indices=accumulator.flagged_indices,
+            failure=accumulator.failure,
         )
         book = GeneratedBook(
             specification=specification,
@@ -69,12 +74,35 @@ class GenerateBookUseCase:
         self._log_summary(correlation_id, book)
         return book
 
+    def _planned_outline(self, specification: BookSpecification, correlation_id: str) -> List[BeatBrief]:
+        try:
+            outline = self._text_generator.generate_outline(specification)
+            _require_outline_matches(outline, specification)
+        except GenerationError as error:
+            self._log_failure(correlation_id, None, error, chapters_accepted=0)
+            raise
+        return outline
+
     def _write_chapters(self, outline: List[BeatBrief], correlation_id: str) -> _ChapterAccumulator:
         accumulator = _ChapterAccumulator(chapters=[], beats=[], flagged_indices=[], total_retries=0)
         for brief in outline:
-            outcome = self._generate_beat(brief, accumulator.beats, tuple(accumulator.chapters), correlation_id)
+            try:
+                outcome = self._generate_beat(brief, accumulator.beats, tuple(accumulator.chapters), correlation_id)
+            except GenerationError as error:
+                accumulator.failure = self._stop_at(brief, error, len(accumulator.chapters), correlation_id)
+                break
             self._record_beat(accumulator, brief, outcome)
         return accumulator
+
+    def _stop_at(
+        self, brief: BeatBrief, error: GenerationError, chapters_accepted: int, correlation_id: str
+    ) -> GenerationFailure:
+        self._log_failure(correlation_id, brief.index, error, chapters_accepted)
+        if chapters_accepted == 0:
+            raise error
+        return GenerationFailure(
+            beat_index=brief.index, reason=str(error), stop_reason=error.stop_reason, request_id=error.request_id
+        )
 
     @staticmethod
     def _record_beat(accumulator: _ChapterAccumulator, brief: BeatBrief, outcome: _BeatOutcome) -> None:
@@ -92,16 +120,32 @@ class GenerateBookUseCase:
         correlation_id: str,
     ) -> _BeatOutcome:
         tokens_before = self._text_generator.consumed_tokens()
-        beat, coherence = self._draft(brief, prior_beats, preceding_chapters, None)
-        best = (beat, coherence)
-        attempt = 0
-        while coherence > self._drift_threshold and attempt < self._retry_budget:
-            attempt += 1
-            beat, coherence = self._draft(brief, prior_beats, preceding_chapters, self._corrective_note(coherence))
-            best = _lower_coherence(best, beat, coherence)
+        first_draft = self._draft(brief, prior_beats, preceding_chapters, None)
+        best, attempt = self._retry_drift(brief, prior_beats, preceding_chapters, first_draft, correlation_id)
         outcome = self._finalize(best, attempt)
         self._log_beat(correlation_id, brief.index, tokens_before, outcome)
         return outcome
+
+    def _retry_drift(
+        self,
+        brief: BeatBrief,
+        prior_beats: List[NarrativeBeat],
+        preceding_chapters: Tuple[GeneratedChapter, ...],
+        first_draft: _Draft,
+        correlation_id: str,
+    ) -> Tuple[_Draft, int]:
+        best = first_draft
+        coherence = first_draft[1]
+        attempt = 0
+        while coherence > self._drift_threshold and attempt < self._retry_budget:
+            attempt += 1
+            try:
+                beat, coherence = self._draft(brief, prior_beats, preceding_chapters, self._corrective_note(coherence))
+            except GenerationError as error:
+                self._log_retry_failure(correlation_id, brief.index, error)
+                break
+            best = _lower_coherence(best, beat, coherence)
+        return best, attempt
 
     def _draft(
         self,
@@ -139,6 +183,26 @@ class GenerateBookUseCase:
             extra={"correlation_id": correlation_id, "outline_size": outline_size},
         )
 
+    def _log_retry_failure(self, correlation_id: str, beat_index: int, error: GenerationError) -> None:
+        logger.warning(
+            "Drift retry failed",
+            extra={"correlation_id": correlation_id, "beat_index": beat_index, **_error_facts(error)},
+        )
+
+    def _log_failure(
+        self, correlation_id: str, beat_index: Optional[int], error: GenerationError, chapters_accepted: int
+    ) -> None:
+        logger.error(
+            "Book generation failed",
+            extra={
+                "correlation_id": correlation_id,
+                "beat_index": beat_index,
+                **_error_facts(error),
+                "chapters_accepted": chapters_accepted,
+                **_token_fields(self._text_generator.consumed_tokens()),
+            },
+        )
+
     def _log_beat(self, correlation_id: str, beat_index: int, tokens_before: TokenUsage, outcome: _BeatOutcome) -> None:
         used = self._text_generator.consumed_tokens() - tokens_before
         logger.info(
@@ -163,15 +227,26 @@ class GenerateBookUseCase:
             extra={
                 "correlation_id": correlation_id,
                 "chapters": book.chapter_count,
+                "is_complete": book.is_complete,
                 "total_tokens": tokens.total_tokens,
-                "input_tokens": tokens.input_tokens,
-                "cache_creation_input_tokens": tokens.cache_creation_input_tokens,
-                "cache_read_input_tokens": tokens.cache_read_input_tokens,
-                "output_tokens": tokens.output_tokens,
+                **_token_fields(tokens),
                 "total_retries": book.metadata.total_retries,
                 "flagged_beats": book.metadata.flagged_beat_indices,
             },
         )
+
+
+def _error_facts(error: GenerationError) -> Dict[str, Optional[str]]:
+    return {"reason": str(error), "stop_reason": error.stop_reason, "request_id": error.request_id}
+
+
+def _token_fields(tokens: TokenUsage) -> Dict[str, int]:
+    return {
+        "input_tokens": tokens.input_tokens,
+        "cache_creation_input_tokens": tokens.cache_creation_input_tokens,
+        "cache_read_input_tokens": tokens.cache_read_input_tokens,
+        "output_tokens": tokens.output_tokens,
+    }
 
 
 def _require_outline_matches(outline: List[BeatBrief], specification: BookSpecification) -> None:
@@ -183,9 +258,7 @@ def _require_outline_matches(outline: List[BeatBrief], specification: BookSpecif
         raise GenerationError(f"the outline's beats are not numbered 1 to {requested} in order")
 
 
-def _lower_coherence(
-    best: Tuple[NarrativeBeat, float], beat: NarrativeBeat, coherence: float
-) -> Tuple[NarrativeBeat, float]:
+def _lower_coherence(best: _Draft, beat: NarrativeBeat, coherence: float) -> _Draft:
     if coherence < best[1]:
         return (beat, coherence)
     return best
