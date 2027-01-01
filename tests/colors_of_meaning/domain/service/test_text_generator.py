@@ -44,3 +44,17 @@ class TestTextGenerator:
 class TestGenerationError:
     def test_should_be_an_exception(self) -> None:
         assert_that(issubclass(GenerationError, Exception)).is_true()
+
+    def test_should_have_no_stop_reason_when_none_is_given(self) -> None:
+        assert_that(GenerationError("failed").stop_reason).is_none()
+
+    def test_should_have_no_request_id_when_none_is_given(self) -> None:
+        assert_that(GenerationError("failed").request_id).is_none()
+
+    def test_should_keep_the_stop_reason_and_request_id_when_both_are_given(self) -> None:
+        error = GenerationError("failed", stop_reason="max_tokens", request_id="req_1")
+
+        assert_that((error.stop_reason, error.request_id)).is_equal_to(("max_tokens", "req_1"))
+
+    def test_should_collapse_whitespace_in_the_message_to_single_spaces(self) -> None:
+        assert_that(str(GenerationError("chapter 4\n  failed:\tHTTP 502 "))).is_equal_to("chapter 4 failed: HTTP 502")

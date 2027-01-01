@@ -133,7 +133,9 @@ def _arc_report_lines(args: GenerateArgs, book: GeneratedBook) -> List[str]:
         "",
         f"Model: {args.model} (effort {args.effort}). Chapters: {book.chapter_count}. "
         f"Retries: {book.metadata.total_retries}. Flagged: {len(flagged)}.",
-        f"Tokens: {tokens.input_tokens} in / {tokens.output_tokens} out.",
+        f"Tokens: {tokens.input_tokens} uncached input + {tokens.cache_creation_input_tokens} cache writes + "
+        f"{tokens.cache_read_input_tokens} cache reads = {tokens.total_input_tokens} input / "
+        f"{tokens.output_tokens} output.",
         "",
         "| beat | title | lightness | chroma | hue_deg | coherence | flagged |",
         "|---|---|---|---|---|---|---|",

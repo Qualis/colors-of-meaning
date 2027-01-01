@@ -54,12 +54,15 @@ def _arc(beat_count: int) -> NarrativeArc:
     return NarrativeArc(points=points, drift_series=[0.5] * (beat_count - 1), coherence_series=[1.0] * beat_count)
 
 
-def _book(flagged: Optional[List[int]] = None) -> GeneratedBook:
+_SMALL_USAGE = TokenUsage(10, 20)
+
+
+def _book(flagged: Optional[List[int]] = None, tokens: TokenUsage = _SMALL_USAGE) -> GeneratedBook:
     chapters = [
         GeneratedChapter(brief=BeatBrief(index=index, title=f"Beat {index}", synopsis="s"), prose=f"Prose {index}.")
         for index in range(2)
     ]
-    metadata = GenerationMetadata(total_tokens=TokenUsage(10, 20), total_retries=1, flagged_beat_indices=flagged or [])
+    metadata = GenerationMetadata(total_tokens=tokens, total_retries=1, flagged_beat_indices=flagged or [])
     specification = BookSpecification(summary="A town.", num_beats=2, words_per_beat=200)
     return GeneratedBook(specification=specification, chapters=chapters, arc=_arc(2), metadata=metadata)
 
@@ -197,6 +200,17 @@ class TestReporting:
         lines = _arc_report_lines(GenerateArgs(), _book())
 
         assert lines[0] == "# Generated book — colour compass audit"
+
+    def test_should_split_the_arc_report_tokens_into_uncached_input_and_cache_traffic(self) -> None:
+        tokens = TokenUsage(
+            input_tokens=1200, output_tokens=7000, cache_creation_input_tokens=1500, cache_read_input_tokens=30000
+        )
+
+        lines = _arc_report_lines(GenerateArgs(), _book(tokens=tokens))
+
+        assert (
+            "Tokens: 1200 uncached input + 1500 cache writes + 30000 cache reads = 32700 input / 7000 output." in lines
+        )
 
     def test_should_write_the_arc_report_file(self, tmp_path: Path) -> None:
         with patch("builtins.print"):

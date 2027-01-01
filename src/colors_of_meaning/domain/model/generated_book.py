@@ -1,5 +1,6 @@
-from dataclasses import dataclass
-from typing import List
+import operator
+from dataclasses import dataclass, fields
+from typing import Callable, List
 
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
 from colors_of_meaning.domain.model.narrative_arc import NarrativeArc
@@ -9,16 +10,31 @@ from colors_of_meaning.domain.model.narrative_arc import NarrativeArc
 class TokenUsage:
     input_tokens: int
     output_tokens: int
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
 
     def __post_init__(self) -> None:
-        if self.input_tokens < 0:
-            raise ValueError(f"input_tokens must be non-negative, got {self.input_tokens}")
-        if self.output_tokens < 0:
-            raise ValueError(f"output_tokens must be non-negative, got {self.output_tokens}")
+        for count in fields(self):
+            value = getattr(self, count.name)
+            if value < 0:
+                raise ValueError(f"{count.name} must be non-negative, got {value}")
+
+    @property
+    def total_input_tokens(self) -> int:
+        return self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens
 
     @property
     def total_tokens(self) -> int:
-        return self.input_tokens + self.output_tokens
+        return self.total_input_tokens + self.output_tokens
+
+    def __add__(self, other: "TokenUsage") -> "TokenUsage":
+        return self._combined(other, operator.add)
+
+    def __sub__(self, other: "TokenUsage") -> "TokenUsage":
+        return self._combined(other, operator.sub)
+
+    def _combined(self, other: "TokenUsage", combine: Callable[[int, int], int]) -> "TokenUsage":
+        return TokenUsage(*(combine(getattr(self, count.name), getattr(other, count.name)) for count in fields(self)))
 
 
 @dataclass(frozen=True)

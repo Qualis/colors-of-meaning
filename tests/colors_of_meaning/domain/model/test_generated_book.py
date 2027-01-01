@@ -61,6 +61,40 @@ class TestTokenUsage:
         with pytest.raises(ValueError):
             TokenUsage(input_tokens=0, output_tokens=-1)
 
+    def test_should_count_no_cache_tokens_when_only_input_and_output_are_given(self) -> None:
+        usage = TokenUsage(input_tokens=10, output_tokens=20)
+
+        assert_that((usage.cache_creation_input_tokens, usage.cache_read_input_tokens)).is_equal_to((0, 0))
+
+    @pytest.mark.parametrize("field_name", ["cache_creation_input_tokens", "cache_read_input_tokens"])
+    def test_should_reject_a_negative_cache_count_by_name(self, field_name: str) -> None:
+        with pytest.raises(ValueError, match=f"{field_name} must be non-negative, got -1"):
+            TokenUsage(input_tokens=0, output_tokens=0, **{field_name: -1})
+
+    def test_should_include_cache_writes_and_reads_in_the_total_input(self) -> None:
+        usage = TokenUsage(
+            input_tokens=10, output_tokens=20, cache_creation_input_tokens=30, cache_read_input_tokens=40
+        )
+
+        assert_that(usage.total_input_tokens).is_equal_to(80)
+
+    def test_should_include_cache_tokens_in_the_total(self) -> None:
+        usage = TokenUsage(
+            input_tokens=10, output_tokens=20, cache_creation_input_tokens=30, cache_read_input_tokens=40
+        )
+
+        assert_that(usage.total_tokens).is_equal_to(100)
+
+    def test_should_add_every_count_when_two_usages_are_added(self) -> None:
+        total = TokenUsage(1, 2, 3, 4) + TokenUsage(10, 20, 30, 40)
+
+        assert_that(total).is_equal_to(TokenUsage(11, 22, 33, 44))
+
+    def test_should_subtract_every_count_when_an_earlier_usage_is_subtracted(self) -> None:
+        difference = TokenUsage(11, 22, 33, 44) - TokenUsage(1, 2, 3, 4)
+
+        assert_that(difference).is_equal_to(TokenUsage(10, 20, 30, 40))
+
 
 class TestGeneratedChapter:
     def test_should_store_prose_when_present(self) -> None:

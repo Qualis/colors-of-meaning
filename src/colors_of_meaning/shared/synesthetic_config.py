@@ -194,7 +194,7 @@ class GenerationConfig(ConfigSection):
     section_name: ClassVar[str] = "generation"
     model: str = _checked("claude-opus-4-8", _text)
     effort: Effort = _checked("high", _one_of(Effort))
-    outline_max_tokens: int = _checked(4096, POSITIVE_INTEGER)
+    outline_max_tokens: int = _checked(16000, POSITIVE_INTEGER)
     prose_max_tokens: int = _checked(16000, POSITIVE_INTEGER)
     num_beats: int = _checked(8, POSITIVE_INTEGER)
     words_per_beat: int = _checked(400, POSITIVE_INTEGER)

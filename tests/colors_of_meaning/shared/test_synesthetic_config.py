@@ -803,7 +803,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "compass.figure_path": "reports/figures/story_compass.png",
     "generation.model": "claude-opus-4-8",
     "generation.effort": "high",
-    "generation.outline_max_tokens": 4096,
+    "generation.outline_max_tokens": 16000,
     "generation.prose_max_tokens": 16000,
     "generation.num_beats": 8,
     "generation.words_per_beat": 400,

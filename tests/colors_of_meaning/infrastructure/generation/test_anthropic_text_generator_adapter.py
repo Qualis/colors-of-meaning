@@ -1,5 +1,7 @@
 import json
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import logging
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 from unittest.mock import MagicMock, patch
 
 import anthropic
@@ -11,15 +13,18 @@ from colors_of_meaning.domain.model.book_specification import (
     BookSpecification,
     ToneTarget,
 )
+from colors_of_meaning.domain.model.generated_book import TokenUsage
 from colors_of_meaning.domain.service.text_generator import GenerationError
 from colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapter import (
     AnthropicTextGeneratorAdapter,
     _OutlineSchema,
 )
+from colors_of_meaning.shared.correlation_id import correlation_id_scope
 from colors_of_meaning.shared.synesthetic_config import GenerationConfig
 
 _MODULE = "colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapter"
 _FIXTURE_MODEL = "claude-fixture-model"
+_SERVED_MODEL = "claude-fixture-model-20270101"
 _REQUEST_ID = "req_fixture"
 _CONFIG = GenerationConfig(model=_FIXTURE_MODEL)
 _SPEC = BookSpecification(summary="A quiet town.", num_beats=2, words_per_beat=300)
@@ -67,7 +72,7 @@ def _message_body(blocks: Sequence[Block], stop_reason: Optional[str], usage: Di
         "id": "msg_fixture",
         "type": "message",
         "role": "assistant",
-        "model": _FIXTURE_MODEL,
+        "model": _SERVED_MODEL,
         "content": list(blocks),
         "stop_reason": stop_reason,
         "stop_sequence": None,
@@ -156,12 +161,41 @@ def _outline_reply(
     return _message_reply([_text(json.dumps({"beats": list(beats)}))], stop_reason, usage)
 
 
-def _status_reply(status: int, error_type: str = "api_error", message: str = "Something failed.") -> Reply:
+def _status_reply(status: int, error_type: Any = "api_error", message: Any = "Something failed.") -> Reply:
     def reply(request: httpx2.Request) -> httpx2.Response:
         body = {"type": "error", "error": {"type": error_type, "message": message}}
         return httpx2.Response(status, headers={"request-id": _REQUEST_ID}, json=body)
 
     return reply
+
+
+def _html_reply(status: int) -> Reply:
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        headers = {"content-type": "text/html", "request-id": _REQUEST_ID}
+        return httpx2.Response(status, headers=headers, content=b"<html>\n<body>Bad gateway</body>\n</html>\n")
+
+    return reply
+
+
+def _stream_error_reply(error_type: Any, message: Any) -> Reply:
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        error = ("error", {"type": "error", "error": {"type": error_type, "message": message}})
+        events = _server_sent_events([_message_start(_usage(input_tokens=900)), error])
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream", "request-id": _REQUEST_ID}, content=events
+        )
+
+    return reply
+
+
+def _dropped_stream_reply(request: httpx2.Request) -> httpx2.Response:
+    def chunks() -> Iterator[bytes]:
+        yield _server_sent_events([_message_start(_usage())])
+        raise httpx2.ReadError("connection reset", request=request)
+
+    return httpx2.Response(
+        200, headers={"content-type": "text/event-stream", "request-id": _REQUEST_ID}, content=chunks()
+    )
 
 
 def _refused_connection_reply(request: httpx2.Request) -> httpx2.Response:
@@ -189,6 +223,34 @@ def _client(server: _RecordingServer) -> anthropic.Anthropic:
 
 def _adapter(server: _RecordingServer, config: GenerationConfig = _CONFIG) -> AnthropicTextGeneratorAdapter:
     return AnthropicTextGeneratorAdapter(config, client=_client(server))
+
+
+def _failing_credentials(error: anthropic.AnthropicError) -> Callable[..., Any]:
+    def provide_token(*, force_refresh: bool = False) -> Any:
+        raise error
+
+    return provide_token
+
+
+def _adapter_with_credentials(
+    server: _RecordingServer, error: anthropic.AnthropicError
+) -> AnthropicTextGeneratorAdapter:
+    client = anthropic.Anthropic(
+        credentials=_failing_credentials(error),
+        base_url="http://fixture.invalid",
+        max_retries=0,
+        http_client=httpx2.Client(transport=httpx2.MockTransport(server)),
+    )
+    return AnthropicTextGeneratorAdapter(_CONFIG, client=client)
+
+
+def _without_anthropic_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_CUSTOM_HEADERS"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _call_records(caplog: pytest.LogCaptureFixture) -> List[logging.LogRecord]:
+    return [record for record in caplog.records if record.getMessage() == "Anthropic call finished"]
 
 
 def _brief(target_tone: Optional[ToneTarget] = None) -> BeatBrief:
@@ -427,15 +489,24 @@ class TestRefusalAndErrors:
     def test_should_map_an_error_status_to_generation_error_when_the_outline_is_requested(self, status: int) -> None:
         server = _RecordingServer(_status_reply(status))
 
-        with pytest.raises(GenerationError):
+        with pytest.raises(GenerationError) as raised:
             _adapter(server).generate_outline(_SPEC)
+
+        assert (
+            str(raised.value)
+            == f"the outline failed: HTTP {status} api_error: Something failed. (request {_REQUEST_ID})"
+        )
 
     @pytest.mark.parametrize("status", [429, 500, 529])
     def test_should_map_an_error_status_to_generation_error_when_prose_is_requested(self, status: int) -> None:
         server = _RecordingServer(_status_reply(status))
 
-        with pytest.raises(GenerationError):
+        with pytest.raises(GenerationError) as raised:
             _write_prose(_adapter(server), _brief())
+
+        assert (
+            str(raised.value) == f"chapter 1 failed: HTTP {status} api_error: Something failed. (request {_REQUEST_ID})"
+        )
 
     def test_should_map_a_refused_connection_to_generation_error(self) -> None:
         server = _RecordingServer(_refused_connection_reply)
@@ -450,3 +521,467 @@ class TestClientConstruction:
         adapter = AnthropicTextGeneratorAdapter(GenerationConfig())
 
         assert adapter._client is mock_anthropic.return_value
+
+
+_CAPPED_CONFIG = GenerationConfig(model=_FIXTURE_MODEL, outline_max_tokens=999, prose_max_tokens=1234)
+
+_PROSE_STOP_REASONS = [
+    (
+        "max_tokens",
+        "chapter 1 stopped at the max_tokens limit (generation.prose_max_tokens = 1234); raise it in the config",
+    ),
+    ("refusal", "chapter 1 was refused by the model's safety classifier"),
+    ("pause_turn", "chapter 1 stopped with stop reason pause_turn"),
+    ("stop_sequence", "chapter 1 stopped with stop reason stop_sequence"),
+    ("tool_use", "chapter 1 stopped with stop reason tool_use"),
+    ("model_context_window_exceeded", "chapter 1 stopped with stop reason model_context_window_exceeded"),
+    ("schema_enforcement_failed", "chapter 1 stopped with stop reason schema_enforcement_failed"),
+    (None, "chapter 1's response ended without a stop reason"),
+]
+
+_OUTLINE_STOP_REASONS = [
+    (
+        "max_tokens",
+        "the outline stopped at the max_tokens limit (generation.outline_max_tokens = 999); raise it in the config",
+    ),
+    ("refusal", "the outline was refused by the model's safety classifier"),
+    ("pause_turn", "the outline stopped with stop reason pause_turn"),
+    ("stop_sequence", "the outline stopped with stop reason stop_sequence"),
+    ("tool_use", "the outline stopped with stop reason tool_use"),
+    ("model_context_window_exceeded", "the outline stopped with stop reason model_context_window_exceeded"),
+    ("schema_enforcement_failed", "the outline stopped with stop reason schema_enforcement_failed"),
+    (None, "the outline's response ended without a stop reason"),
+]
+
+
+class TestStopReasons:
+    @pytest.mark.parametrize(("stop_reason", "reason"), _PROSE_STOP_REASONS)
+    def test_should_fail_the_chapter_when_it_stops_for_any_reason_but_end_turn(
+        self, stop_reason: Optional[str], reason: str
+    ) -> None:
+        server = _RecordingServer(_message_reply(stop_reason=stop_reason))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server, _CAPPED_CONFIG), _brief())
+
+        assert (str(raised.value), raised.value.stop_reason) == (f"{reason} (request {_REQUEST_ID})", stop_reason)
+
+    @pytest.mark.parametrize(("stop_reason", "reason"), _OUTLINE_STOP_REASONS)
+    def test_should_fail_the_outline_when_it_stops_for_any_reason_but_end_turn(
+        self, stop_reason: Optional[str], reason: str
+    ) -> None:
+        server = _RecordingServer(_outline_reply(stop_reason=stop_reason))
+
+        with pytest.raises(GenerationError) as raised:
+            _adapter(server, _CAPPED_CONFIG).generate_outline(_SPEC)
+
+        assert (str(raised.value), raised.value.stop_reason) == (f"{reason} (request {_REQUEST_ID})", stop_reason)
+
+    @pytest.mark.parametrize(
+        ("text", "stop_reason"),
+        [
+            ('{"beats": [{"title": "Open', "max_tokens"),
+            ('{"beats": [],}', "schema_enforcement_failed"),
+            ('{"beats": [{"ti', "refusal"),
+        ],
+        ids=["cut_off", "invalid", "refused_partway"],
+    )
+    def test_should_report_the_stop_reason_of_an_outline_whose_text_is_not_json(
+        self, text: str, stop_reason: str
+    ) -> None:
+        server = _RecordingServer(_message_reply([_text(text)], stop_reason=stop_reason))
+
+        with pytest.raises(GenerationError) as raised:
+            _adapter(server).generate_outline(_SPEC)
+
+        assert raised.value.stop_reason == stop_reason
+
+    def test_should_fail_the_outline_when_it_stops_at_max_tokens_even_if_its_json_is_complete(self) -> None:
+        server = _RecordingServer(_outline_reply(stop_reason="max_tokens"))
+
+        with pytest.raises(GenerationError, match="the outline stopped at the max_tokens limit"):
+            _adapter(server).generate_outline(_SPEC)
+
+    def test_should_return_no_text_from_a_chapter_that_was_cut_off(self) -> None:
+        server = _RecordingServer(_message_reply([_text("Cut off mid")], stop_reason="max_tokens"))
+        adapter = _adapter(server)
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(adapter, _brief())
+
+        assert "Cut off mid" not in str(raised.value)
+
+
+class TestTokenCounting:
+    def test_should_count_cache_writes_and_reads_when_the_reply_reports_them(self) -> None:
+        usage = _usage(input_tokens=10, output_tokens=50, cache_creation_input_tokens=30, cache_read_input_tokens=40)
+        server = _RecordingServer(_message_reply(usage=usage))
+        adapter = _adapter(server)
+
+        _write_prose(adapter, _brief())
+
+        assert adapter.consumed_tokens() == TokenUsage(10, 50, 30, 40)
+
+    def test_should_count_no_cache_tokens_when_the_reply_omits_them(self) -> None:
+        usage = _usage(
+            input_tokens=10, output_tokens=50, cache_creation_input_tokens=None, cache_read_input_tokens=None
+        )
+        server = _RecordingServer(_message_reply(usage=usage))
+        adapter = _adapter(server)
+
+        _write_prose(adapter, _brief())
+
+        assert adapter.consumed_tokens() == TokenUsage(10, 50, 0, 0)
+
+    def test_should_count_a_chapter_that_failed_its_stop_reason(self) -> None:
+        usage = _usage(input_tokens=10, output_tokens=50, cache_creation_input_tokens=7, cache_read_input_tokens=11)
+        server = _RecordingServer(_message_reply(stop_reason="max_tokens", usage=usage))
+        adapter = _adapter(server)
+
+        with pytest.raises(GenerationError):
+            _write_prose(adapter, _brief())
+
+        assert adapter.consumed_tokens() == TokenUsage(10, 50, 7, 11)
+
+    def test_should_count_an_outline_whose_text_is_not_json(self) -> None:
+        usage = _usage(input_tokens=5, output_tokens=20)
+        server = _RecordingServer(_message_reply([_text("not json")], usage=usage))
+        adapter = _adapter(server)
+
+        with pytest.raises(GenerationError):
+            adapter.generate_outline(_SPEC)
+
+        assert adapter.consumed_tokens() == TokenUsage(5, 20)
+
+
+class TestStreamedOutline:
+    def test_should_stream_the_outline(self) -> None:
+        server = _RecordingServer(_outline_reply())
+
+        _adapter(server).generate_outline(_SPEC)
+
+        assert server.requests[0]["stream"] is True
+
+    def test_should_request_an_outline_above_the_limit_a_non_streamed_call_allows(self) -> None:
+        server = _RecordingServer(_outline_reply())
+
+        outline = _adapter(server, GenerationConfig(model=_FIXTURE_MODEL, outline_max_tokens=21334)).generate_outline(
+            _SPEC
+        )
+
+        assert (server.requests[0]["max_tokens"], len(outline)) == (21334, 1)
+
+    def test_should_read_the_outline_from_the_last_text_block(self) -> None:
+        blocks = [_thinking(), _text("Let me plan."), _text(json.dumps({"beats": [_beat(0, "Harbour")]}))]
+        server = _RecordingServer(_message_reply(blocks))
+
+        outline = _adapter(server).generate_outline(_SPEC)
+
+        assert outline[0].title == "Harbour"
+
+    def test_should_fail_when_the_outline_text_is_not_json(self) -> None:
+        server = _RecordingServer(_message_reply([_text("not json")]))
+
+        with pytest.raises(GenerationError) as raised:
+            _adapter(server).generate_outline(_SPEC)
+
+        assert str(raised.value) == (
+            f"the outline did not match the schema (1 error; first at the top level) (request {_REQUEST_ID})"
+        )
+
+    def test_should_fail_when_the_outline_misses_required_fields(self) -> None:
+        server = _RecordingServer(_message_reply([_text(json.dumps({"beats": [{"index": 0}]}))]))
+
+        with pytest.raises(GenerationError) as raised:
+            _adapter(server).generate_outline(_SPEC)
+
+        assert str(raised.value) == (
+            f"the outline did not match the schema (2 errors; first at beats.0.title) (request {_REQUEST_ID})"
+        )
+
+
+class TestMissingText:
+    @pytest.mark.parametrize("blocks", [[_thinking()], [_text("  \n")]], ids=["thinking_only", "blank"])
+    def test_should_fail_a_chapter_without_text(self, blocks: List[Block]) -> None:
+        server = _RecordingServer(_message_reply(blocks))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert str(raised.value) == f"chapter 1 contained no text (request {_REQUEST_ID})"
+
+    def test_should_fail_an_outline_without_text(self) -> None:
+        server = _RecordingServer(_message_reply([_thinking()]))
+
+        with pytest.raises(GenerationError) as raised:
+            _adapter(server).generate_outline(_SPEC)
+
+        assert str(raised.value) == f"the outline contained no text (request {_REQUEST_ID})"
+
+
+class TestErrorReasons:
+    def test_should_name_the_status_when_the_error_body_is_html(self) -> None:
+        server = _RecordingServer(_html_reply(502))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert str(raised.value) == f"chapter 1 failed: HTTP 502 (request {_REQUEST_ID})"
+
+    def test_should_give_the_api_error_type_and_message_when_the_error_body_is_json(self) -> None:
+        message = "effort: 'max' is not supported\nby this model"
+        server = _RecordingServer(_status_reply(400, "invalid_request_error", message))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert str(raised.value) == (
+            "chapter 1 failed: HTTP 400 invalid_request_error: effort: 'max' is not supported by this model "
+            f"(request {_REQUEST_ID})"
+        )
+
+    def test_should_cut_a_long_api_message_to_two_hundred_characters(self) -> None:
+        server = _RecordingServer(_status_reply(400, "invalid_request_error", "x" * 2000))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert (
+            str(raised.value)
+            == f"chapter 1 failed: HTTP 400 invalid_request_error: {'x' * 200} (request {_REQUEST_ID})"
+        )
+
+    def test_should_say_mid_stream_when_the_stream_reports_an_error_event(self) -> None:
+        server = _RecordingServer(_stream_error_reply("overloaded_error", "Overloaded"))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert str(raised.value) == f"chapter 1 failed mid-stream: overloaded_error: Overloaded (request {_REQUEST_ID})"
+
+    @pytest.mark.parametrize(
+        ("error_type", "message", "reason"),
+        [
+            ("invalid_request_error", {"detail": "x"}, "HTTP 400 invalid_request_error"),
+            ("invalid_request_error", 7, "HTTP 400 invalid_request_error"),
+            (7, "Bad effort.", "HTTP 400 Bad effort."),
+            (["a"], ["b"], "HTTP 400"),
+        ],
+        ids=["message_object", "message_number", "type_number", "both_lists"],
+    )
+    def test_should_leave_out_an_error_field_that_is_not_text(self, error_type: Any, message: Any, reason: str) -> None:
+        server = _RecordingServer(_status_reply(400, error_type, message))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert str(raised.value) == f"chapter 1 failed: {reason} (request {_REQUEST_ID})"
+
+    def test_should_leave_out_an_error_field_that_is_not_text_when_the_stream_reports_an_error_event(self) -> None:
+        server = _RecordingServer(_stream_error_reply("overloaded_error", {"detail": "x"}))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert str(raised.value) == f"chapter 1 failed mid-stream: overloaded_error (request {_REQUEST_ID})"
+
+    def test_should_name_the_error_class_when_the_connection_drops_mid_stream(self) -> None:
+        server = _RecordingServer(_dropped_stream_reply)
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert str(raised.value) == f"chapter 1 failed: APIConnectionError (request {_REQUEST_ID})"
+
+    def test_should_name_the_error_class_when_the_connection_is_refused(self) -> None:
+        server = _RecordingServer(_refused_connection_reply)
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert str(raised.value) == "chapter 1 failed: APIConnectionError"
+
+    @pytest.mark.parametrize(
+        "reply",
+        [_html_reply(502), _status_reply(400, "invalid_request_error", "line one\nline two")],
+        ids=["html", "json_with_newline"],
+    )
+    def test_should_give_a_one_line_reason_for_an_error_status(self, reply: Reply) -> None:
+        server = _RecordingServer(reply)
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert "\n" not in str(raised.value)
+
+    def test_should_give_a_one_line_reason_for_a_schema_failure(self) -> None:
+        server = _RecordingServer(_message_reply([_text(json.dumps({"beats": [{"index": 0}]}))]))
+
+        with pytest.raises(GenerationError) as raised:
+            _adapter(server).generate_outline(_SPEC)
+
+        assert "\n" not in str(raised.value)
+
+
+class TestRequestIds:
+    def test_should_carry_the_request_id_of_an_error_status(self) -> None:
+        server = _RecordingServer(_status_reply(429, "rate_limit_error"))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert raised.value.request_id == _REQUEST_ID
+
+    def test_should_carry_the_request_id_of_a_failed_stop_reason(self) -> None:
+        server = _RecordingServer(_message_reply(stop_reason="max_tokens"))
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert raised.value.request_id == _REQUEST_ID
+
+    def test_should_carry_the_request_id_of_a_stream_that_dropped(self) -> None:
+        server = _RecordingServer(_dropped_stream_reply)
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert raised.value.request_id == _REQUEST_ID
+
+    def test_should_carry_no_request_id_when_the_connection_is_refused(self) -> None:
+        server = _RecordingServer(_refused_connection_reply)
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter(server), _brief())
+
+        assert raised.value.request_id is None
+
+
+_CREDENTIAL_ERRORS: Dict[str, Callable[[], anthropic.AnthropicError]] = {
+    "credentials": lambda: anthropic.CredentialsError("Config file not found at /fixture/config.json"),
+    "workload_identity": lambda: anthropic.WorkloadIdentityError(
+        "token exchange refused", status_code=401, request_id="req_token_endpoint"
+    ),
+}
+
+
+class TestCredentialErrorsAtRequestTime:
+    @pytest.mark.parametrize("kind", _CREDENTIAL_ERRORS)
+    def test_should_fail_with_the_sign_in_hint_when_the_credentials_cannot_be_used(
+        self, kind: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _without_anthropic_environment(monkeypatch)
+        error = _CREDENTIAL_ERRORS[kind]()
+        server = _RecordingServer(_message_reply())
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter_with_credentials(server, error), _brief())
+
+        assert str(raised.value) == (
+            f"chapter 1 failed: Anthropic credentials could not be loaded: {error}; "
+            "run `ant auth login`, or set ANTHROPIC_API_KEY"
+        )
+
+    @pytest.mark.parametrize("kind", _CREDENTIAL_ERRORS)
+    def test_should_send_no_request_when_the_credentials_cannot_be_used(
+        self, kind: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _without_anthropic_environment(monkeypatch)
+        server = _RecordingServer(_message_reply())
+
+        with pytest.raises(GenerationError):
+            _write_prose(_adapter_with_credentials(server, _CREDENTIAL_ERRORS[kind]()), _brief())
+
+        assert server.requests == []
+
+    def test_should_not_use_the_token_endpoints_request_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _without_anthropic_environment(monkeypatch)
+        server = _RecordingServer(_message_reply())
+
+        with pytest.raises(GenerationError) as raised:
+            _write_prose(_adapter_with_credentials(server, _CREDENTIAL_ERRORS["workload_identity"]()), _brief())
+
+        assert raised.value.request_id is None
+
+
+class TestCallLog:
+    def test_should_log_one_event_per_finished_call(self, caplog: pytest.LogCaptureFixture) -> None:
+        server = _RecordingServer(_outline_reply(), _message_reply())
+        adapter = _adapter(server)
+
+        with caplog.at_level(logging.INFO, logger=_MODULE):
+            adapter.generate_outline(_SPEC)
+            _write_prose(adapter, _brief())
+
+        assert [vars(record)["call"] for record in _call_records(caplog)] == ["outline", "prose"]
+
+    def test_should_log_the_facts_of_a_finished_call(self, caplog: pytest.LogCaptureFixture) -> None:
+        usage = _usage(input_tokens=10, output_tokens=50, cache_creation_input_tokens=30, cache_read_input_tokens=40)
+        server = _RecordingServer(_message_reply(usage=usage))
+
+        with caplog.at_level(logging.INFO, logger=_MODULE), correlation_id_scope("fixture-correlation-id"):
+            _write_prose(_adapter(server), _brief())
+
+        fields = ("correlation_id", "call", "beat_index", "request_id", "model", "stop_reason", "input_tokens")
+        fields += ("cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+        assert {name: vars(_call_records(caplog)[0])[name] for name in fields} == {
+            "correlation_id": "fixture-correlation-id",
+            "call": "prose",
+            "beat_index": 0,
+            "request_id": _REQUEST_ID,
+            "model": _SERVED_MODEL,
+            "stop_reason": "end_turn",
+            "input_tokens": 10,
+            "cache_creation_input_tokens": 30,
+            "cache_read_input_tokens": 40,
+            "output_tokens": 50,
+        }
+
+    def test_should_log_how_long_the_call_took(
+        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(f"{_MODULE}.time", SimpleNamespace(monotonic=iter([100.0, 102.5]).__next__))
+        server = _RecordingServer(_message_reply())
+
+        with caplog.at_level(logging.INFO, logger=_MODULE):
+            _write_prose(_adapter(server), _brief())
+
+        assert vars(_call_records(caplog)[0])["duration_seconds"] == 2.5
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            _status_reply(400, "invalid_request_error", "Bad effort."),
+            _message_reply(stop_reason="max_tokens"),
+            _stream_error_reply("overloaded_error", "Overloaded"),
+            _refused_connection_reply,
+        ],
+        ids=["error_status", "stop_reason", "stream_error", "refused_connection"],
+    )
+    def test_should_leave_logging_a_failed_call_to_the_use_case(
+        self, reply: Reply, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        server = _RecordingServer(reply)
+
+        with caplog.at_level(logging.DEBUG, logger=_MODULE), pytest.raises(GenerationError):
+            _write_prose(_adapter(server), _brief())
+
+        assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+    def test_should_log_a_call_that_failed_its_stop_reason(self, caplog: pytest.LogCaptureFixture) -> None:
+        server = _RecordingServer(_message_reply(stop_reason="max_tokens"))
+
+        with caplog.at_level(logging.INFO, logger=_MODULE), pytest.raises(GenerationError):
+            _write_prose(_adapter(server), _brief())
+
+        assert vars(_call_records(caplog)[0])["stop_reason"] == "max_tokens"
+
+    def test_should_log_no_credential(self, caplog: pytest.LogCaptureFixture) -> None:
+        server = _RecordingServer(_outline_reply(), _message_reply())
+        adapter = _adapter(server)
+
+        with caplog.at_level(logging.DEBUG):
+            adapter.generate_outline(_SPEC)
+            _write_prose(adapter, _brief())
+
+        assert not any("test-key" in str(value) for record in caplog.records for value in vars(record).values())

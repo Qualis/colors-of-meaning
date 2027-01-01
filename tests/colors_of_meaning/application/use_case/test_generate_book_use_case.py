@@ -1,3 +1,4 @@
+import logging
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
@@ -21,6 +22,13 @@ import pytest
 
 _SPEC = BookSpecification(summary="A quiet town.", num_beats=3, words_per_beat=200)
 _DRIFT_MARK = "DRIFT"
+_USE_CASE_LOGGER = "colors_of_meaning.application.use_case.generate_book_use_case"
+_OUTLINE_CALL_USAGE = TokenUsage(
+    input_tokens=5, output_tokens=20, cache_creation_input_tokens=7, cache_read_input_tokens=11
+)
+_PROSE_CALL_USAGE = TokenUsage(
+    input_tokens=10, output_tokens=50, cache_creation_input_tokens=7, cache_read_input_tokens=11
+)
 
 
 class _StubTextGenerator(TextGenerator):
@@ -28,24 +36,21 @@ class _StubTextGenerator(TextGenerator):
         self._outline = outline
         self._prose_fn = prose_fn
         self.prose_calls: List[Tuple[int, str, Optional[str]]] = []
-        self._input = 0
-        self._output = 0
+        self._usage = TokenUsage(input_tokens=0, output_tokens=0)
 
     def generate_outline(self, specification: BookSpecification) -> List[BeatBrief]:
-        self._input += 5
-        self._output += 20
+        self._usage = self._usage + _OUTLINE_CALL_USAGE
         return self._outline
 
     def generate_beat_prose(
         self, brief: BeatBrief, preceding_context: str, corrective_note: Optional[str] = None
     ) -> str:
         self.prose_calls.append((brief.index, preceding_context, corrective_note))
-        self._input += 10
-        self._output += 50
+        self._usage = self._usage + _PROSE_CALL_USAGE
         return self._prose_fn(brief.index, corrective_note)
 
     def consumed_tokens(self) -> TokenUsage:
-        return TokenUsage(input_tokens=self._input, output_tokens=self._output)
+        return self._usage
 
 
 class _FakeArcAnalyzer:
@@ -179,7 +184,7 @@ def test_should_accumulate_token_totals_in_metadata() -> None:
 
     book = _use_case(generator).execute(_SPEC)
 
-    assert book.metadata.total_tokens.total_tokens == 145
+    assert book.metadata.total_tokens.total_tokens == 199
 
 
 def test_should_return_the_final_arc_over_all_chapters() -> None:
@@ -188,6 +193,42 @@ def test_should_return_the_final_arc_over_all_chapters() -> None:
     book = _use_case(generator).execute(_SPEC)
 
     assert book.arc.beat_count == 3
+
+
+def _records(caplog: pytest.LogCaptureFixture, message: str) -> List[logging.LogRecord]:
+    return [record for record in caplog.records if record.getMessage() == message]
+
+
+def test_should_log_each_beats_own_token_split(caplog: pytest.LogCaptureFixture) -> None:
+    generator = _StubTextGenerator(_outline(2), _clean_prose)
+
+    with caplog.at_level(logging.INFO, logger=_USE_CASE_LOGGER):
+        _use_case(generator).execute(_SPEC)
+
+    second_beat = vars(_records(caplog, "Generated book beat")[1])
+    fields = ("tokens_in", "tokens_out", "cache_write_tokens", "cache_read_tokens")
+    assert {name: second_beat[name] for name in fields} == {
+        "tokens_in": 10,
+        "tokens_out": 50,
+        "cache_write_tokens": 7,
+        "cache_read_tokens": 11,
+    }
+
+
+def test_should_log_the_book_token_split_when_generation_completes(caplog: pytest.LogCaptureFixture) -> None:
+    generator = _StubTextGenerator(_outline(2), _clean_prose)
+
+    with caplog.at_level(logging.INFO, logger=_USE_CASE_LOGGER):
+        _use_case(generator).execute(_SPEC)
+
+    summary = vars(_records(caplog, "Completed book generation")[0])
+    fields = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+    assert {name: summary[name] for name in fields} == {
+        "input_tokens": 25,
+        "cache_creation_input_tokens": 21,
+        "cache_read_input_tokens": 33,
+        "output_tokens": 120,
+    }
 
 
 def test_should_raise_when_the_outline_is_empty() -> None:

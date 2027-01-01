@@ -145,14 +145,16 @@ class GenerateBookUseCase:
         )
 
     def _log_beat(self, correlation_id: str, beat_index: int, tokens_before: TokenUsage, outcome: _BeatOutcome) -> None:
-        after = self._text_generator.consumed_tokens()
+        used = self._text_generator.consumed_tokens() - tokens_before
         logger.info(
             "Generated book beat",
             extra={
                 "correlation_id": correlation_id,
                 "beat_index": beat_index,
-                "tokens_in": after.input_tokens - tokens_before.input_tokens,
-                "tokens_out": after.output_tokens - tokens_before.output_tokens,
+                "tokens_in": used.input_tokens,
+                "tokens_out": used.output_tokens,
+                "cache_write_tokens": used.cache_creation_input_tokens,
+                "cache_read_tokens": used.cache_read_input_tokens,
                 "retries": outcome.retries,
                 "coherence": outcome.coherence,
                 "flagged": outcome.flagged,
@@ -160,12 +162,17 @@ class GenerateBookUseCase:
         )
 
     def _log_summary(self, correlation_id: str, book: GeneratedBook) -> None:
+        tokens = book.metadata.total_tokens
         logger.info(
             "Completed book generation",
             extra={
                 "correlation_id": correlation_id,
                 "chapters": book.chapter_count,
-                "total_tokens": book.metadata.total_tokens.total_tokens,
+                "total_tokens": tokens.total_tokens,
+                "input_tokens": tokens.input_tokens,
+                "cache_creation_input_tokens": tokens.cache_creation_input_tokens,
+                "cache_read_input_tokens": tokens.cache_read_input_tokens,
+                "output_tokens": tokens.output_tokens,
                 "total_retries": book.metadata.total_retries,
                 "flagged_beats": book.metadata.flagged_beat_indices,
             },
