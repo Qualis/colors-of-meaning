@@ -1,12 +1,15 @@
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
-from colors_of_meaning.domain.model.generated_book import TokenUsage
+from colors_of_meaning.domain.model.generated_book import GeneratedChapter, TokenUsage
 
 
 class GenerationError(Exception):
-    pass
+    def __init__(self, message: str, *, stop_reason: Optional[str] = None, request_id: Optional[str] = None) -> None:
+        super().__init__(" ".join(message.split()))
+        self.stop_reason = stop_reason
+        self.request_id = request_id
 
 
 class TextGenerator(ABC):
@@ -18,7 +21,7 @@ class TextGenerator(ABC):
     def generate_beat_prose(
         self,
         brief: BeatBrief,
-        preceding_context: str,
+        preceding_chapters: Sequence[GeneratedChapter],
         corrective_note: Optional[str] = None,
     ) -> str:
         raise NotImplementedError

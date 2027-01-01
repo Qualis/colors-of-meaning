@@ -1,0 +1,113 @@
+---
+- name: Check that the role pins an Anthropic CLI release for this architecture
+  ansible.builtin.assert:
+    that: ansible_facts['architecture'] in anthropic_cli_release_architectures
+    fail_msg: >-
+      The anthropic-cli role pins an ant release for
+      {{ anthropic_cli_release_architectures | list | join(' and ') }} only, not for
+      {{ ansible_facts['architecture'] }}
+    quiet: true
+
+- name: Resolve the Anthropic CLI release archive for this architecture
+  ansible.builtin.set_fact:
+    anthropic_cli_architecture: "{{ anthropic_cli_release_architectures[ansible_facts['architecture']] }}"
+    anthropic_cli_archive: "ant_{{ anthropic_cli_version }}_linux_{{ anthropic_cli_release_architectures[ansible_facts['architecture']] }}.tar.gz"
+    anthropic_cli_expected_version: "ant version {{ anthropic_cli_version }}"
+
+- name: Look for an installed ant program
+  ansible.builtin.stat:
+    path: "{{ anthropic_cli_install_dir }}/ant"
+  register: anthropic_cli_present
+
+- name: Read the version of the installed Anthropic CLI
+  ansible.builtin.command:
+    argv:
+      - "{{ anthropic_cli_install_dir }}/ant"
+      - --version
+  register: anthropic_cli_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check that an installed ant program is the Anthropic CLI
+  ansible.builtin.assert:
+    that: >-
+      not anthropic_cli_present.stat.exists
+      or anthropic_cli_installed.stdout | default('') is regex('^ant version [0-9][^ ]*$')
+    fail_msg: >-
+      {{ anthropic_cli_install_dir }}/ant is another program, not the Anthropic CLI,
+      so nothing was installed
+    quiet: true
+
+- name: Report the Anthropic CLI release a real run would install
+  ansible.builtin.debug:
+    msg: "A real run would install ant {{ anthropic_cli_version }} as {{ anthropic_cli_install_dir }}/ant"
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - anthropic_cli_installed.stdout | default('') != anthropic_cli_expected_version
+
+- name: Install the pinned Anthropic CLI release
+  when:
+    - not ansible_check_mode
+    - anthropic_cli_installed.stdout | default('') != anthropic_cli_expected_version
+  block:
+    - name: Create a download directory for the Anthropic CLI
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: anthropic-cli.
+      register: anthropic_cli_download
+
+    - name: Download the Anthropic CLI release and check its SHA-256
+      ansible.builtin.get_url:
+        url: "{{ anthropic_cli_releases_url }}/v{{ anthropic_cli_version }}/{{ anthropic_cli_archive }}"
+        dest: "{{ anthropic_cli_download.path }}/{{ anthropic_cli_archive }}"
+        checksum: "sha256:{{ anthropic_cli_archive_sha256[anthropic_cli_architecture] }}"
+        mode: "0600"
+      register: anthropic_cli_fetch
+      retries: 3
+      delay: 5
+      until: anthropic_cli_fetch is not failed
+
+    - name: Unpack the ant program from the Anthropic CLI release
+      ansible.builtin.unarchive:
+        src: "{{ anthropic_cli_download.path }}/{{ anthropic_cli_archive }}"
+        dest: "{{ anthropic_cli_download.path }}"
+        remote_src: true
+        include:
+          - ant
+
+    - name: Check that the unpacked program is the pinned Anthropic CLI release
+      ansible.builtin.command:
+        argv:
+          - "{{ anthropic_cli_download.path }}/ant"
+          - --version
+      register: anthropic_cli_unpacked
+      changed_when: false
+      failed_when: anthropic_cli_unpacked.stdout != anthropic_cli_expected_version
+
+    - name: Install the ant program
+      ansible.builtin.copy:
+        src: "{{ anthropic_cli_download.path }}/ant"
+        dest: "{{ anthropic_cli_install_dir }}/ant"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+  always:
+    - name: Remove the Anthropic CLI download directory
+      ansible.builtin.file:
+        path: "{{ anthropic_cli_download.path }}"
+        state: absent
+      when: anthropic_cli_download.path is defined
+
+- name: Verify the Anthropic CLI installation
+  ansible.builtin.command:
+    argv:
+      - "{{ anthropic_cli_install_dir }}/ant"
+      - --version
+  register: anthropic_cli_verified
+  changed_when: false
+  failed_when: anthropic_cli_verified.stdout != anthropic_cli_expected_version
+  when: not ansible_check_mode

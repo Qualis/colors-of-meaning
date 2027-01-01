@@ -751,13 +751,19 @@ ones in context, and runs the compass over the beats so far after each one. A ch
 past the threshold is regenerated with a corrective note within the retry budget, and recorded as
 a flagged beat if it still drifts.
 
-**Needs a live `ANTHROPIC_API_KEY` and is not run in CI.** The unit suite replaces the SDK
-client with a mock specified from the SDK's `Messages` class, so a call to a method or keyword the
-real class lacks fails the test, and mypy checks the adapter's requests against the SDK's
-published types.
+**Needs Anthropic credentials and is not run in CI.** Sign in with `ant auth login`, or set
+`ANTHROPIC_API_KEY`. The development VM and image install `ant` (the `anthropic-cli` Ansible role).
+The VM has no browser, so sign in there with `ant auth login --no-browser`: open the URL it prints
+on the host, then paste the code back into the terminal. Before it loads the projector, `generate`
+checks that a credential is present: an API key, an auth token, an `Authorization` or `X-Api-Key`
+header in `ANTHROPIC_CUSTOM_HEADERS`, a sign-in profile, or workload identity federation variables.
+With none it stops with one line. It checks presence only, so a sign-in that has expired or been
+revoked fails at the first call instead. The unit suite drives the real SDK over a mock HTTP
+transport, so every request and every scripted response passes through the SDK's own code, and mypy
+checks the adapter's requests against the SDK's published types.
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
+ant auth login   # or export ANTHROPIC_API_KEY=...
 tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends the ghost of a drowned sailor." \
   --num-beats 6 --words-per-beat 500 --tone "sombre, tender" \
   --config configs/structured.yaml --model-path artifacts/models/structured_projector.pth
@@ -781,10 +787,72 @@ tox -e generate -- --summary "A lighthouse keeper on a fog-bound coast befriends
 
 Chapters are written to `reports/book/NN_<title>.md` and the compass audit to
 `reports/book/arc.md`. The generator is reached through a provider-agnostic `TextGenerator` port,
-so the domain and application layers stay provider-agnostic. The adapter plans the outline with
-structured outputs and streams each chapter, caching the summary-and-outline context so per-beat
-calls pay only for the delta. Refusals and typed API errors surface as a domain-level
-`GenerationError`.
+so the domain and application layers stay provider-agnostic. The adapter streams both calls: the
+outline, planned with structured outputs and numbered by position, and each chapter.
+
+**What is cached.** The outline call carries no cache marker. Each chapter call sends the book
+bible (the premise and the outline) as a cached system block, then every chapter written so far as
+its own text block, the last of them marked for the cache, then the instruction for the new
+chapter. So the call for chapter n + 1 reads the bible and chapters 1 to n - 1 from the cache entry
+that chapter n's call wrote. It writes chapter n to the cache for the next call, at 1.25 times the
+base input price, and sends only the instruction uncached. In one live run of 3 chapters of 800
+words, the chapter calls wrote 1,121, 1,431 and 1,497 tokens to the cache, read 0, 1,121 and 2,552,
+and sent 403, 380 and 391 uncached: chapter 3's call read the bible and chapter 1 (1,121 + 1,431)
+and wrote chapter 2. A drift rewrite repeats its first attempt byte for byte up to the instruction,
+so it reads the whole prefix.
+
+**When caching cannot help.** Each marker caches the whole prefix up to and including its block,
+and `claude-opus-4-8` caches no prefix under 1,024 tokens, so the minimum applies to that prefix,
+not to the marked block alone. The first chapter's call marks only the bible: if the bible is under
+1,024 tokens, that call caches nothing, and the next call caches the bible together with chapter 1
+once the two reach 1,024 tokens. In the live run the first chapter's call wrote the 3-beat bible,
+1,121 tokens, to the cache. Nor can caching help after the 5-minute cache lifetime, which runs from
+the start of the call that last wrote or read the entry: when a chapter and its colour analysis
+take longer than that, the next call starts cold and writes its whole prefix again. In the live run
+at `high` effort, chapter calls took 28 to 35 seconds, about 50 output tokens a second, so a call
+would need about 15,000 output tokens to pass 5 minutes. That can happen at `xhigh` or `max` when a
+call uses nearly all of the default 16,000-token cap, or more of a raised one.
+
+**What is counted.** Each call that finishes logs one "Anthropic call finished" event with its
+request id, stop reason, duration and four token counts, and `arc.md` adds them up as uncached
+input + cache writes + cache reads = input, and output. `input_tokens` is the input neither read
+from nor written to the cache. A finished call that fails its stop reason is logged and counted. A
+call that raises an HTTP error, loses its connection or gets an error event mid-stream logs no such
+event and adds nothing to the totals, although a stream that had started may have been billed for
+its input. Where the API gave a request id, it is in the failure instead.
+
+**What fails a call.** A call succeeds only when it stops with `end_turn`. Any other stop reason
+fails it: `max_tokens` names the field to raise (`generation.outline_max_tokens` or
+`generation.prose_max_tokens`, both 16,000 by default), a refusal says the model's safety
+classifier refused, and a response that ends without a stop reason says so. A response with no
+text, an outline that does not match its schema, and an outline whose beat count differs from
+`--num-beats` fail the same way. Every failure crosses the port as one `GenerationError`, with the
+API's explanation and the request id where there is one. The beat count is the use case's own
+check, so that failure has no request id: the outline call's id is in its "Anthropic call
+finished" event.
+
+**When a call fails.** A failure before any chapter is accepted writes nothing and exits 1 with
+"Book generation failed: <reason>. Nothing was written; reports/book still holds any earlier
+book." A failure at a later chapter keeps what was paid for: `generate` writes the chapters before
+it, `arc.md` marked incomplete and the figure, then exits 1 with "Book generation stopped at
+chapter 5 of 8: <reason>. Saved 4 chapters to reports/book." A failed drift rewrite keeps the
+chapter's best draft, flagged if it still drifts, logs a warning and the book goes on. Each
+failure that ends the run is logged once at ERROR under the run's correlation id, which `arc.md`
+also records.
+
+**The output directory.** Before it writes, `generate` removes its own earlier files from the
+output directory: `arc.md`, and each regular file named as it names a chapter, which is the
+chapter number from `01`, an underscore, the title reduced to lowercase letters, digits and
+underscores and cut to 60 characters, and `.md`. Other files and subdirectories stay, and a run
+that writes nothing removes nothing. `arc.md` and the summary number chapters from 1, as the file
+names do.
+
+**Retries and timeouts.** The SDK retries a call up to 2 times, only before the response starts,
+on connection errors, 408, 409, 429 and 5xx, unless the server's `x-should-retry` header says
+otherwise. With a sign-in profile or workload identity federation, it also retries a 401 once,
+with a fresh token. It allows 5 s to connect and up to 10 minutes for the response headers, then
+at most 5 minutes between stream events. A failure after the stream has started is not retried
+and fails the call.
 
 ---
 
@@ -806,9 +874,11 @@ tox -e cli -- eval --dataset ag_news --method tfidf   # the same run as tox -e e
 colors-of-meaning-cli eval_suite --help               # wherever the package is installed
 ```
 
-`tox -e cli` passes no `ANTHROPIC_*` variable, so `generate` gets no API key through it: only
-`tox -e generate` passes `ANTHROPIC_API_KEY` through. Run `generate` with `tox -e generate -- ...`,
-or with an installed `colors-of-meaning-cli generate ...` in a shell that exports the key.
+`tox -e cli` passes no `ANTHROPIC_*` variable, so `generate` gets no key from the environment
+through it. It does pass `HOME`, so an `ant auth login` profile works through it. Only
+`tox -e generate` passes `ANTHROPIC_API_KEY` and the other Anthropic credential variables through.
+Run `generate` with `tox -e generate -- ...`, or with an installed `colors-of-meaning-cli generate
+...` in a shell that holds the credential.
 
 A dispatched command logs as it does under `tox -e <command>`: one `cli_started` event with the
 command's name and arguments, then its own events, each written once under one correlation id. No

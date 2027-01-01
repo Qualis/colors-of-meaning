@@ -35,7 +35,6 @@ CALL_TERMINATOR = "\0\n"
 PRINTED_COMMAND_PREFIX = "+ "
 STUBBED_COMMANDS = ("tox", "mkdir", "curl", "cmp")
 RECORDING_STUB = '#!/usr/bin/env bash\necho "$(basename "$0") $*" >> "$STUB_CALLS"\n'
-PLACEHOLDER_API_KEY = "dry-run-placeholder"
 QUALIFYING_PARAGRAPH = "The keeper climbed the lighthouse stair at dusk, trimmed the wick and watched the fog. " * 3
 PARAGRAPHS_PER_BOOK = 3
 CORPUS_BOOKS = ("first_author/first_work.txt", "second_author/second_work.txt")
@@ -44,6 +43,7 @@ EVERY_STAGE_OPTIONS = ("--with-book", "--retrain")
 REFRESHED_AUTHORSHIP_OPTIONS = ("--only", "authorship", "--refresh-scaling", "--scaling-workers", "2")
 REFRESHED_SCALING = (True, 2)
 ONLY_EVAL_SUITE_OPTIONS = ("--only", "eval-suite")
+ONLY_BOOK_OPTIONS = ("--only", "book", "--with-book")
 ONLY_DOCUMENTS_RATE_DISTORTION_OPTIONS = ("--only", "documents-rate-distortion")
 DEFAULT_DOCUMENTS_DIRECTORY = "documents"
 DOCUMENTED_COMMAND_PREFIX = "tox -e "
@@ -224,8 +224,12 @@ def _stub_directory(scratch_directory: Path) -> Path:
     return stub_directory
 
 
-def _environment_without_trace() -> Dict[str, str]:
-    return {name: value for name, value in os.environ.items() if name != TRACE_VARIABLE}
+def _is_trace_or_anthropic_variable(name: str) -> bool:
+    return name == TRACE_VARIABLE or name.startswith("ANTHROPIC_")
+
+
+def _environment_without_trace_or_credentials() -> Dict[str, str]:
+    return {name: value for name, value in os.environ.items() if not _is_trace_or_anthropic_variable(name)}
 
 
 def _absolute_trace(scratch_directory: Path) -> Dict[str, str]:
@@ -242,10 +246,9 @@ def _dry_run(
     stub_calls = scratch_directory / "stub-calls"
     (scratch_directory / TRACE_PATH_FROM_SCRATCH).parent.mkdir()
     environment = {
-        **_environment_without_trace(),
+        **_environment_without_trace_or_credentials(),
         "PATH": f"{_stub_directory(scratch_directory)}{os.pathsep}{os.environ['PATH']}",
         "STUB_CALLS": str(stub_calls),
-        "ANTHROPIC_API_KEY": PLACEHOLDER_API_KEY,
         **trace_variables,
     }
     checkout_before = _checkout_status()
@@ -294,6 +297,12 @@ def refreshed_authorship_dry_run(tmp_path_factory: pytest.TempPathFactory, docum
 def untraced_every_stage_dry_run(tmp_path_factory: pytest.TempPathFactory, documents_corpus: Path) -> DryRun:
     options = _corpus_options(documents_corpus) + EVERY_STAGE_OPTIONS
     return _dry_run(tmp_path_factory.mktemp("untraced_every_stage"), GENERATE_SCRIPT_PATH, options, {})
+
+
+@pytest.fixture(scope="module")
+def only_book_dry_run(tmp_path_factory: pytest.TempPathFactory) -> DryRun:
+    scratch_directory = tmp_path_factory.mktemp("only_book")
+    return _dry_run(scratch_directory, GENERATE_SCRIPT_PATH, ONLY_BOOK_OPTIONS, _absolute_trace(scratch_directory))
 
 
 @pytest.fixture(scope="module")
@@ -381,6 +390,12 @@ class TestBinGenerateCommands:
     ) -> None:
         environments = {environment for environment, _ in every_stage_dry_run.tox_calls}
         assert environments <= set(COMMAND_LOADERS)
+
+    def test_should_record_the_book_call_without_any_anthropic_variable_when_only_the_book_is_asked_for(
+        self, only_book_dry_run: DryRun
+    ) -> None:
+        environments = [environment for environment, _ in only_book_dry_run.tox_calls]
+        assert environments == ["generate"]
 
     def test_should_record_only_the_authorship_call_when_only_authorship_refreshes_its_scaling_sweep(
         self, refreshed_authorship_dry_run: DryRun

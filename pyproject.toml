@@ -16,7 +16,7 @@ classifiers = [
 ]
 dynamic = ["version"]
 dependencies = [
-    "anthropic",
+    "anthropic>=2.19",
     "datasets",
     "hnswlib",
     "fastapi",
@@ -43,6 +43,7 @@ testing = [
     "assertpy",
     "bandit",
     "httpx",
+    "httpx2",
     "hypothesis>=6.177",
     "mypy",
     "pip-audit",

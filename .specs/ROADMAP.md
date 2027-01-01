@@ -111,6 +111,24 @@ This roadmap fixes the chain end-to-end (P0), then addresses the blog's secondar
 > regenerated from it. The authorship scaling sweep now spawns its workers instead of forking them:
 > on the development VM the forked workers crashed in torch and the sweep hung.
 >
+> `050` hardens the Anthropic adapter behind `generate`. Every failure of an outline or chapter call
+> now crosses the port as one `GenerationError`, with the stop reason and the request id where the
+> call has them: any stop reason but `end_turn` fails the call, `max_tokens` names the config field
+> to raise, and an HTTP error keeps the API's explanation. Both calls stream, the outline is
+> numbered by position, and its beat count is checked before any prose is written. Each earlier
+> chapter is sent as its own prompt block, the last one marked for the cache, so each chapter call
+> after the first reads the bible and all but the latest earlier chapter from the cache and writes
+> the latest one for the next call to read. In a 3-chapter live run, chapter 3's call read 2,552
+> tokens, wrote 1,497 and sent 391 uncached. Every finished call logs its request id, duration and
+> four token counts, and `arc.md` splits input into uncached input, cache writes and cache reads. A
+> factory at the composition root builds the client and checks for a credential before the projector
+> loads, so an `ant auth login` profile works and `bin/generate` no longer skips it. A failure exits
+> with one line; after the first chapter it saves the chapters before it with `arc.md` marked
+> incomplete, a failed drift rewrite keeps the best draft, and `generate` replaces only its own
+> earlier files. The tests drive the real SDK over a mock HTTP transport. The development VM and
+> image install the `ant` CLI from a pinned release whose archive is checked against a SHA-256
+> pinned per architecture.
+>
 > The remaining un-started items are the **§7 research extensions** R-1 (other modalities) and R-3 (cross-system
 > consistency).
 

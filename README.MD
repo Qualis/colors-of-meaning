@@ -243,8 +243,8 @@ tox -e interpretability -- --config configs/interpretability.yaml --structured-m
 - The `documents/` corpus is git-ignored, so authorship results, per-book figures, and
   documents-sourced sweeps are local opt-in runs. The AG News results are the CI-reproducible
   ones.
-- Book generation needs a live API key and a non-deterministic model, so it is the one artifact
-  here with no reproducible command.
+- Book generation needs Anthropic credentials and a non-deterministic model, so it is the one
+  artifact here with no reproducible command.
 - The grounding audit is a distributional off-context signal, not a factuality or citation
   checker. A small divergence says an answer's colors sit inside its retrieved context, not that
   the answer is correct.
@@ -419,13 +419,14 @@ cannot write. `generate` pairs Claude — behind a provider-agnostic `TextGenera
 the compass: the model plans an outline and writes each chapter with the preceding ones in
 context, while the compass audits the color arc after every beat. A chapter that drifts past the
 threshold is rewritten with a corrective note, up to a bounded retry budget, and flagged if it
-still drifts. In one run, `claude-opus-4-8` wrote six ~520-word chapters (~16.1k input / 7.2k
-output tokens) with zero regenerations and zero flags, lightness and hue dipping through the
+still drifts. In one run, `claude-opus-4-8` wrote six ~520-word chapters (~16.1k uncached input
+tokens and 7.2k output tokens; that run predates cache accounting, so any cache writes and reads
+went unrecorded) with zero regenerations and zero flags, lightness and hue dipping through the
 flashback and the crisis and recovering at the finale.
-Needs `ANTHROPIC_API_KEY`; not run in CI.
+Needs Anthropic credentials (`ant auth login`, or `ANTHROPIC_API_KEY`); not run in CI.
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
+ant auth login   # or export ANTHROPIC_API_KEY=...
 tox -e generate -- --summary "A lighthouse keeper befriends the ghost of a drowned sailor." --num-beats 6 --words-per-beat 500
 ```
 
@@ -499,7 +500,7 @@ the lock.
 | `./bin/run-local -c` | Run the API locally |
 | `./bin/smoke-service <image>` | Start a service image and check it is live, non-root, echoes and logs a request's correlation ID, and stops cleanly |
 | `./bin/generate` | Regenerate every artifact under `reports/` |
-| `tox -e cli -- <command> [flags]` | Run any CLI command but `generate` through the `colors-of-meaning-cli` dispatcher; `<command>` is its tox environment name, and `tox -e cli -- --help` lists them. Under tox, `generate` runs with `tox -e generate`, the only environment that passes its API key ([details](docs/cli.md#cli)) |
+| `tox -e cli -- <command> [flags]` | Run any CLI command but `generate` through the `colors-of-meaning-cli` dispatcher; `<command>` is its tox environment name, and `tox -e cli -- --help` lists them. Under tox, run `generate` with `tox -e generate`, the only environment that passes the Anthropic credential variables; `tox -e cli` passes `HOME`, so only an `ant auth login` profile reaches `generate` through it ([details](docs/cli.md#cli)) |
 
 Every science and visualization command is in [`docs/cli.md`](docs/cli.md), with the config rule
 (an explicit flag wins over the YAML, which wins over the schema default) and the distance

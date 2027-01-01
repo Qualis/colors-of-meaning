@@ -445,7 +445,7 @@ class VisualizeCodebookUseCase:
 - Tamper-proof / append-only audit storage is not implemented; the audit trail is structured logging
 
 ### Secrets Management
-- Load secrets from the environment (today the only one is `ANTHROPIC_API_KEY`, used by book generation) or a git-ignored `.env`
+- Load secrets from the environment: the Anthropic credential that book generation uses (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, a gateway key in `ANTHROPIC_CUSTOM_HEADERS`, workload identity federation variables, or an `ant auth login` profile), `HUGGING_FACE_HUB_TOKEN` for downloads, and `TWINE_PASSWORD` for `tox -e publish`. Nothing reads `.env` into the environment.
 - Never commit credentials or secrets, and never hardcode them in code
 - A dedicated secret manager (e.g. Vault) is not used; the environment-based approach above is the current mechanism
 

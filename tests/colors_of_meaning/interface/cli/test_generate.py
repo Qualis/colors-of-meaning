@@ -1,6 +1,9 @@
-from contextlib import ExitStack
+import configparser
+import logging
+import re
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -13,10 +16,12 @@ from colors_of_meaning.domain.model.colored_document import ColoredDocument
 from colors_of_meaning.domain.model.generated_book import (
     GeneratedBook,
     GeneratedChapter,
+    GenerationFailure,
     GenerationMetadata,
     TokenUsage,
 )
 from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.domain.service.text_generator import GenerationError
 from colors_of_meaning.domain.model.narrative_arc import ArcPoint, NarrativeArc, NarrativeBeat
 from colors_of_meaning.interface.cli.generate import (
     GenerateArgs,
@@ -25,6 +30,7 @@ from colors_of_meaning.interface.cli.generate import (
     _build_mapper,
     _build_narrative_arc_analyzer,
     _build_use_case,
+    _print_summary,
     _read_summary,
     _slugify,
     _strip_leading_heading,
@@ -32,9 +38,26 @@ from colors_of_meaning.interface.cli.generate import (
     _write_chapter,
     main,
 )
+from colors_of_meaning.shared.correlation_id import correlation_id_scope
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.generate"
+TOX_FILE = Path(__file__).resolve().parents[4] / "tox.ini"
+SDK_CREDENTIAL_VARIABLES = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_CONFIG_DIR",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "ANTHROPIC_IDENTITY_TOKEN",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_ORGANIZATION_ID",
+    "ANTHROPIC_SERVICE_ACCOUNT_ID",
+    "ANTHROPIC_WORKSPACE_ID",
+    "ANTHROPIC_SCOPE",
+)
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -54,12 +77,16 @@ def _arc(beat_count: int) -> NarrativeArc:
     return NarrativeArc(points=points, drift_series=[0.5] * (beat_count - 1), coherence_series=[1.0] * beat_count)
 
 
-def _book(flagged: Optional[List[int]] = None) -> GeneratedBook:
+_SMALL_USAGE = TokenUsage(10, 20)
+_NO_CREDENTIALS_REASON = "no Anthropic credentials: run `ant auth login`, or set ANTHROPIC_API_KEY"
+
+
+def _book(flagged: Optional[List[int]] = None, tokens: TokenUsage = _SMALL_USAGE) -> GeneratedBook:
     chapters = [
         GeneratedChapter(brief=BeatBrief(index=index, title=f"Beat {index}", synopsis="s"), prose=f"Prose {index}.")
         for index in range(2)
     ]
-    metadata = GenerationMetadata(total_tokens=TokenUsage(10, 20), total_retries=1, flagged_beat_indices=flagged or [])
+    metadata = GenerationMetadata(total_tokens=tokens, total_retries=1, flagged_beat_indices=flagged or [])
     specification = BookSpecification(summary="A town.", num_beats=2, words_per_beat=200)
     return GeneratedBook(specification=specification, chapters=chapters, arc=_arc(2), metadata=metadata)
 
@@ -152,12 +179,33 @@ class TestBuildUseCase:
 
     def test_should_assemble_the_generate_book_use_case(self) -> None:
         with ExitStack() as stack:
-            stack.enter_context(patch(f"{MODULE}.AnthropicTextGeneratorAdapter"))
+            stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator"))
             stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
             use_case_class = stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
             use_case = _build_use_case(GenerateArgs(), _config())
 
         assert use_case is use_case_class.return_value
+
+    def test_should_check_the_credentials_before_loading_the_projector_when_building_the_use_case(self) -> None:
+        build_order = Mock()
+        with ExitStack() as stack:
+            text_generator = stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator"))
+            analyzer = stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+            build_order.attach_mock(text_generator, "text_generator")
+            build_order.attach_mock(analyzer, "analyzer")
+            stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
+            _build_use_case(GenerateArgs(), _config())
+
+        assert [name for name, _, _ in build_order.mock_calls] == ["text_generator", "analyzer"]
+
+    def test_should_not_load_the_projector_when_the_credentials_are_missing(self) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator", side_effect=_no_credentials()))
+            analyzer = stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+            with pytest.raises(GenerationError):
+                _build_use_case(GenerateArgs(), _config())
+
+        analyzer.assert_not_called()
 
 
 class TestReporting:
@@ -166,6 +214,32 @@ class TestReporting:
 
     def test_should_fall_back_to_chapter_for_an_empty_slug(self) -> None:
         assert _slugify("!!!") == "chapter"
+
+    def test_should_keep_at_most_sixty_characters_of_the_title_in_the_slug(self) -> None:
+        assert _slugify("a" * 300) == "a" * 60
+
+    def test_should_not_end_a_shortened_slug_with_an_underscore(self) -> None:
+        assert _slugify("a" * 59 + " b") == "a" * 59
+
+    @pytest.mark.parametrize("title", ["T" * 300, "\U0001d538" * 300], ids=["ascii", "four_byte_characters"])
+    def test_should_keep_a_chapter_file_name_within_the_file_system_limit(self, tmp_path: Path, title: str) -> None:
+        chapter = GeneratedChapter(brief=BeatBrief(index=0, title=title, synopsis="s"), prose="Rain fell hard.")
+
+        _write_chapter(tmp_path, chapter)
+
+        assert len(next(tmp_path.iterdir()).name.encode("utf-8")) <= 255
+
+    def test_should_escape_a_pipe_in_a_title_in_the_arc_rows(self) -> None:
+        book = _book()
+        chapters = [GeneratedChapter(brief=BeatBrief(index=0, title="Storm | Calm", synopsis="s"), prose="p")]
+        chapters.append(book.chapters[1])
+        titled = GeneratedBook(
+            specification=book.specification, chapters=chapters, arc=book.arc, metadata=book.metadata
+        )
+
+        row = _arc_rows(titled, set())[0]
+
+        assert ("Storm \\| Calm" in row, len(re.findall(r"(?<!\\)\|", row))) == (True, 8)
 
     def test_should_drop_a_leading_title_heading_from_prose(self) -> None:
         assert _strip_leading_heading("# The Storm\n\nRain fell hard.") == "Rain fell hard."
@@ -188,6 +262,21 @@ class TestReporting:
 
         assert rows[1].endswith("| yes |")
 
+    def test_should_number_the_arc_rows_by_chapter_from_one(self) -> None:
+        rows = _arc_rows(_book(), set())
+
+        assert [row.split("|")[1].strip() for row in rows] == ["1", "2"]
+
+    def test_should_head_the_arc_table_with_a_chapter_column(self) -> None:
+        lines = _arc_report_lines(GenerateArgs(), _book())
+
+        assert any(line.startswith("| chapter | title |") for line in lines)
+
+    def test_should_print_the_flagged_chapters_numbered_from_one(self, capsys: pytest.CaptureFixture[str]) -> None:
+        _print_summary(_book(flagged=[1]))
+
+        assert "Flagged chapters: [2]." in capsys.readouterr().out
+
     def test_should_mark_an_unflagged_beat_in_the_arc_rows(self) -> None:
         rows = _arc_rows(_book(flagged=[1]), {1})
 
@@ -197,6 +286,17 @@ class TestReporting:
         lines = _arc_report_lines(GenerateArgs(), _book())
 
         assert lines[0] == "# Generated book — colour compass audit"
+
+    def test_should_split_the_arc_report_tokens_into_uncached_input_and_cache_traffic(self) -> None:
+        tokens = TokenUsage(
+            input_tokens=1200, output_tokens=7000, cache_creation_input_tokens=1500, cache_read_input_tokens=30000
+        )
+
+        lines = _arc_report_lines(GenerateArgs(), _book(tokens=tokens))
+
+        assert (
+            "Tokens: 1200 uncached input + 1500 cache writes + 30000 cache reads = 32700 input / 7000 output." in lines
+        )
 
     def test_should_write_the_arc_report_file(self, tmp_path: Path) -> None:
         with patch("builtins.print"):
@@ -214,7 +314,7 @@ class TestReporting:
 def _distance_factory_under_main(args: GenerateArgs, config: SynestheticConfig) -> Mock:
     with ExitStack() as stack:
         stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
-        for collaborator in ("AnthropicTextGeneratorAdapter", "SentenceEmbeddingAdapter", "_build_mapper"):
+        for collaborator in ("create_anthropic_text_generator", "SentenceEmbeddingAdapter", "_build_mapper"):
             stack.enter_context(patch(f"{MODULE}.{collaborator}"))
         stack.enter_context(patch(f"{MODULE}.load_codebook"))
         stack.enter_context(patch(f"{MODULE}.AnalyzeNarrativeArcUseCase"))
@@ -299,7 +399,7 @@ class GenerateRun(NamedTuple):
 def _generate_run(args: GenerateArgs, config: SynestheticConfig) -> GenerateRun:
     with ExitStack() as stack:
         stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
-        text_generator = stack.enter_context(patch(f"{MODULE}.AnthropicTextGeneratorAdapter"))
+        text_generator = stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator"))
         stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
         use_case_class = stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
         use_case_class.return_value.execute.return_value = _book()
@@ -423,3 +523,271 @@ class TestGenerationConfigSection:
         run = _generate_run(args, SynestheticConfig.from_yaml(str(REPOSITORY_ROOT / args.config)))
 
         assert _use_case_drift_threshold(run) == 25.0
+
+
+@contextmanager
+def _failing_generation(failure: GenerationError, failing_collaborator: str) -> Iterator[None]:
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = _config()
+        text_generator = stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator"))
+        stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+        use_case_class = stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
+        failing = {"text_generator": text_generator, "execute": use_case_class.return_value.execute}
+        failing[failing_collaborator].side_effect = failure
+        stack.enter_context(patch(f"{MODULE}.MatplotlibFigureRenderer"))
+        stack.enter_context(patch("builtins.print"))
+        yield
+
+
+def _no_credentials() -> GenerationError:
+    return GenerationError(_NO_CREDENTIALS_REASON)
+
+
+class TestGenerationFailure:
+    def test_should_exit_with_one_line_when_the_credentials_are_missing(self, tmp_path: Path) -> None:
+        with _failing_generation(_no_credentials(), "text_generator"), pytest.raises(SystemExit) as raised:
+            main(_summary_args(tmp_path))
+
+        assert raised.value.code == (
+            f"Book generation failed: {_NO_CREDENTIALS_REASON}. "
+            f"Nothing was written; {tmp_path / 'book'} still holds any earlier book."
+        )
+
+    def test_should_exit_with_one_line_when_the_book_fails_before_any_chapter(self, tmp_path: Path) -> None:
+        failure = GenerationError("the outline failed: HTTP 500 api_error: Internal server error (request req_x)")
+
+        with _failing_generation(failure, "execute"), pytest.raises(SystemExit) as raised:
+            main(_summary_args(tmp_path))
+
+        assert raised.value.code == (
+            "Book generation failed: the outline failed: HTTP 500 api_error: Internal server error (request req_x). "
+            f"Nothing was written; {tmp_path / 'book'} still holds any earlier book."
+        )
+
+    def test_should_not_double_the_full_stop_when_the_reason_ends_with_one(self, tmp_path: Path) -> None:
+        failure = GenerationError("the outline failed: APIConnectionError.")
+
+        with _failing_generation(failure, "execute"), pytest.raises(SystemExit) as raised:
+            main(_summary_args(tmp_path))
+
+        assert raised.value.code == (
+            "Book generation failed: the outline failed: APIConnectionError. "
+            f"Nothing was written; {tmp_path / 'book'} still holds any earlier book."
+        )
+
+    @pytest.mark.parametrize("failing_collaborator", ["text_generator", "execute"])
+    def test_should_write_nothing_when_the_book_fails_before_any_chapter(
+        self, tmp_path: Path, failing_collaborator: str
+    ) -> None:
+        with _failing_generation(_no_credentials(), failing_collaborator), pytest.raises(SystemExit):
+            main(_summary_args(tmp_path))
+
+        assert not (tmp_path / "book").exists()
+
+    @pytest.mark.parametrize("failing_collaborator", ["text_generator", "execute"])
+    def test_should_log_no_warning_or_error_of_its_own_when_the_book_fails_before_any_chapter(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, failing_collaborator: str
+    ) -> None:
+        with caplog.at_level(logging.DEBUG), _failing_generation(_no_credentials(), failing_collaborator):
+            with pytest.raises(SystemExit):
+                main(_summary_args(tmp_path))
+
+        assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+    def test_should_keep_the_traceback_of_an_error_that_is_not_a_generation_error(self, tmp_path: Path) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = _config()
+            stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator", side_effect=KeyError("bug")))
+            stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+            with pytest.raises(KeyError):
+                main(_summary_args(tmp_path))
+
+
+_STOPPED_REASON = "chapter 3 failed: HTTP 529 overloaded_error: Overloaded (request req_x)"
+_EARLIER_BOOK_FILES = (
+    "01_a.md",
+    "100_b.md",
+    "12_caf\u00e9.md",
+    "03_part_one__the_town.md",
+    f"04_{'a' * 60}.md",
+    "arc.md",
+)
+_OTHER_FILES = (
+    "notes.md",
+    "1_x.md",
+    "\u0661\u0662_x.md",
+    "00_readme.md",
+    "007_x.md",
+    "01_Notes.md",
+    "01_notes.v2.md",
+    "01_my notes.md",
+    "01_draft.md.orig",
+    "01_x.mdx",
+    "01__x.md",
+    f"01_{'a' * 61}.md",
+)
+_OTHER_DIRECTORY = "01_dir.md"
+
+
+def _partial_book(chapters_written: int = 2) -> GeneratedBook:
+    chapters = [
+        GeneratedChapter(brief=BeatBrief(index=index, title=f"Beat {index}", synopsis="s"), prose=f"Prose {index}.")
+        for index in range(chapters_written)
+    ]
+    failure = GenerationFailure(
+        beat_index=chapters_written, reason=_STOPPED_REASON, stop_reason=None, request_id="req_x"
+    )
+    metadata = GenerationMetadata(total_tokens=_SMALL_USAGE, total_retries=0, flagged_beat_indices=[], failure=failure)
+    specification = BookSpecification(summary="A town.", num_beats=3, words_per_beat=200)
+    return GeneratedBook(specification=specification, chapters=chapters, arc=_arc(chapters_written), metadata=metadata)
+
+
+class BookRun(NamedTuple):
+    args: GenerateArgs
+    render_figure: Mock
+
+
+@contextmanager
+def _book_run(tmp_path: Path, book: GeneratedBook) -> Iterator[BookRun]:
+    args = _summary_args(tmp_path)
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = _config()
+        stack.enter_context(patch(f"{MODULE}._build_use_case")).return_value.execute.return_value = book
+        render_figure = stack.enter_context(patch(f"{MODULE}._render_figure"))
+        stack.enter_context(patch("builtins.print"))
+        stack.enter_context(correlation_id_scope("fixture-correlation-id"))
+        yield BookRun(args, render_figure)
+
+
+def _earlier_book(output_dir: Path) -> None:
+    output_dir.mkdir(parents=True)
+    for name in (*_EARLIER_BOOK_FILES, *_OTHER_FILES):
+        (output_dir / name).write_text("earlier", encoding="utf-8")
+    (output_dir / _OTHER_DIRECTORY).mkdir()
+
+
+def _names(directory: Path) -> List[str]:
+    return sorted(path.name for path in directory.iterdir())
+
+
+def _removal_counts(caplog: pytest.LogCaptureFixture) -> List[int]:
+    return [
+        vars(record)["removed_files"]
+        for record in caplog.records
+        if record.getMessage() == "Removed earlier book files"
+    ]
+
+
+class TestPartialBook:
+    def test_should_log_no_warning_or_error_of_its_own_when_the_book_stopped_early(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.DEBUG), _book_run(tmp_path, _partial_book()) as run, pytest.raises(SystemExit):
+            main(run.args)
+
+        assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+    def test_should_write_the_accepted_chapters_when_the_book_stopped_early(self, tmp_path: Path) -> None:
+        with _book_run(tmp_path, _partial_book()) as run, pytest.raises(SystemExit):
+            main(run.args)
+
+        assert _names(tmp_path / "book") == ["01_beat_0.md", "02_beat_1.md", "arc.md"]
+
+    def test_should_mark_the_arc_report_incomplete_when_the_book_stopped_early(self, tmp_path: Path) -> None:
+        with _book_run(tmp_path, _partial_book()) as run, pytest.raises(SystemExit):
+            main(run.args)
+
+        report = (tmp_path / "book" / "arc.md").read_text(encoding="utf-8")
+        assert f"Status: incomplete — chapter 3 of 3 failed: {_STOPPED_REASON}" in report
+
+    def test_should_name_the_correlation_id_in_the_arc_report(self, tmp_path: Path) -> None:
+        with _book_run(tmp_path, _partial_book()) as run, pytest.raises(SystemExit):
+            main(run.args)
+
+        assert "Correlation id: fixture-correlation-id" in (tmp_path / "book" / "arc.md").read_text(encoding="utf-8")
+
+    def test_should_count_the_chapters_against_the_requested_beats_in_the_arc_report(self, tmp_path: Path) -> None:
+        with _book_run(tmp_path, _partial_book()) as run, pytest.raises(SystemExit):
+            main(run.args)
+
+        assert "Chapters: 2 of 3." in (tmp_path / "book" / "arc.md").read_text(encoding="utf-8")
+
+    def test_should_render_the_figure_when_the_book_stopped_early(self, tmp_path: Path) -> None:
+        book = _partial_book()
+
+        with _book_run(tmp_path, book) as run, pytest.raises(SystemExit):
+            main(run.args)
+
+        run.render_figure.assert_called_once_with(book, run.args.figure_path)
+
+    def test_should_exit_with_the_stop_line_when_the_book_stopped_early(self, tmp_path: Path) -> None:
+        with _book_run(tmp_path, _partial_book()) as run, pytest.raises(SystemExit) as raised:
+            main(run.args)
+
+        assert raised.value.code == (
+            f"Book generation stopped at chapter 3 of 3: {_STOPPED_REASON}. Saved 2 chapters to {tmp_path / 'book'}."
+        )
+
+    def test_should_name_a_single_saved_chapter_in_the_singular(self, tmp_path: Path) -> None:
+        with _book_run(tmp_path, _partial_book(chapters_written=1)) as run, pytest.raises(SystemExit) as raised:
+            main(run.args)
+
+        assert str(raised.value.code).endswith(f"Saved 1 chapter to {tmp_path / 'book'}.")
+
+    def test_should_return_normally_and_mark_the_report_complete_when_the_book_is_complete(
+        self, tmp_path: Path
+    ) -> None:
+        with _book_run(tmp_path, _book()) as run:
+            main(run.args)
+
+        assert "Status: complete" in (tmp_path / "book" / "arc.md").read_text(encoding="utf-8")
+
+
+class TestEarlierBook:
+    def test_should_remove_only_the_earlier_books_own_files_when_writing_a_book(self, tmp_path: Path) -> None:
+        _earlier_book(tmp_path / "book")
+
+        with _book_run(tmp_path, _book()) as run:
+            main(run.args)
+
+        assert _names(tmp_path / "book") == sorted(
+            ["01_beat_0.md", "02_beat_1.md", "arc.md", *_OTHER_FILES, _OTHER_DIRECTORY]
+        )
+
+    def test_should_replace_the_earlier_arc_report_when_writing_a_book(self, tmp_path: Path) -> None:
+        _earlier_book(tmp_path / "book")
+
+        with _book_run(tmp_path, _book()) as run:
+            main(run.args)
+
+        assert (tmp_path / "book" / "arc.md").read_text(encoding="utf-8") != "earlier"
+
+    def test_should_remove_nothing_when_the_run_writes_nothing(self, tmp_path: Path) -> None:
+        _earlier_book(tmp_path / "book")
+        before = _names(tmp_path / "book")
+
+        with _failing_generation(_no_credentials(), "execute"), pytest.raises(SystemExit):
+            main(_summary_args(tmp_path))
+
+        assert _names(tmp_path / "book") == before
+
+    def test_should_log_how_many_earlier_files_it_removed(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _earlier_book(tmp_path / "book")
+
+        with caplog.at_level(logging.INFO, logger=MODULE), _book_run(tmp_path, _book()) as run:
+            main(run.args)
+
+        assert _removal_counts(caplog) == [len(_EARLIER_BOOK_FILES)]
+
+
+def _generate_environment_passenv() -> List[str]:
+    tox_configuration = configparser.ConfigParser(interpolation=None)
+    tox_configuration.read_string(TOX_FILE.read_text(encoding="utf-8"))
+    return tox_configuration["testenv:generate"]["passenv"].split()
+
+
+class TestGenerateToxEnvironment:
+    def test_should_pass_every_anthropic_credential_variable_the_sdk_reads(self) -> None:
+        assert sorted(set(SDK_CREDENTIAL_VARIABLES) - set(_generate_environment_passenv())) == []

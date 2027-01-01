@@ -299,6 +299,24 @@ def test_should_import_anthropic_in_the_generation_adapter() -> None:
     )
 
 
+def test_should_import_anthropic_only_in_the_generation_adapter() -> None:
+    (
+        archrule(
+            "Anthropic Confinement",
+            comment="Only the Claude-backed text generator may depend on the anthropic SDK",
+        )
+        .match("colors_of_meaning.*")
+        .exclude("colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapter")
+        .should(
+            lambda module, direct_imports, all_imports: (
+                not any(imported == "anthropic" or imported.startswith("anthropic.") for imported in direct_imports)
+            ),
+            "no_anthropic_import",
+        )
+        .check("colors_of_meaning")
+    )
+
+
 def test_should_implement_text_generator_in_the_anthropic_adapter() -> None:
     from colors_of_meaning.domain.service.text_generator import TextGenerator
     from colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapter import (
