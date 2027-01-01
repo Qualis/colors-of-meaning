@@ -7,7 +7,7 @@ import anthropic
 import pydantic
 from anthropic.types import Message, TextBlockParam, ThinkingConfigParam, Usage
 from anthropic.types.message_create_params import MessageCreateParamsBase
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
 from colors_of_meaning.domain.model.generated_book import TokenUsage
@@ -25,9 +25,8 @@ _CREDENTIAL_ERRORS = (anthropic.CredentialsError, anthropic.WorkloadIdentityErro
 
 
 class _BeatBriefSchema(BaseModel):
-    index: int
-    title: str
-    synopsis: str
+    title: str = Field(min_length=1, max_length=120)
+    synopsis: str = Field(min_length=1, max_length=1500)
 
 
 class _OutlineSchema(BaseModel):
@@ -55,7 +54,7 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
         call = _Call("outline", "the outline", "generation.outline_max_tokens", self._config.outline_max_tokens, None)
         message, request_id = self._stream_message(self._outline_request(specification), call)
         parsed = _parse_outline(_text_blocks(message, call, request_id)[-1], call, request_id)
-        outline = [self._to_brief(beat, specification) for beat in parsed.beats]
+        outline = [_to_brief(position, beat, specification, request_id) for position, beat in enumerate(parsed.beats)]
         self._bible = self._book_bible(specification, outline)
         self._words_per_beat = specification.words_per_beat
         return outline
@@ -142,15 +141,6 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
             ],
         }
 
-    @staticmethod
-    def _to_brief(beat: _BeatBriefSchema, specification: BookSpecification) -> BeatBrief:
-        return BeatBrief(
-            index=beat.index,
-            title=beat.title,
-            synopsis=beat.synopsis,
-            target_tone=specification.tone_target_for(beat.index),
-        )
-
     def _premise_text(self, specification: BookSpecification) -> str:
         tone = specification.tone or "unspecified"
         return f"BOOK PREMISE\n{specification.summary}\n\nTARGET TONE: {tone}"
@@ -183,6 +173,29 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
         if corrective_note:
             sections.append(corrective_note)
         return "\n\n".join(sections)
+
+
+def _single_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _required_text(text: str, field_name: str, position: int, request_id: Optional[str]) -> str:
+    normalised = _single_line(text)
+    if not normalised:
+        reason = f"the outline's beat {position + 1} has an empty {field_name}"
+        raise GenerationError(_with_request_id(reason, request_id), request_id=request_id)
+    return normalised
+
+
+def _to_brief(
+    position: int, beat: _BeatBriefSchema, specification: BookSpecification, request_id: Optional[str]
+) -> BeatBrief:
+    return BeatBrief(
+        index=position,
+        title=_required_text(beat.title, "title", position, request_id),
+        synopsis=_required_text(beat.synopsis, "synopsis", position, request_id),
+        target_tone=specification.tone_target_for(position),
+    )
 
 
 def _token_usage(usage: Usage) -> TokenUsage:

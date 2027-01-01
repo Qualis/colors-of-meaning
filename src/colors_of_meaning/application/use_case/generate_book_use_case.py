@@ -13,7 +13,7 @@ from colors_of_meaning.domain.model.generated_book import (
     TokenUsage,
 )
 from colors_of_meaning.domain.model.narrative_arc import NarrativeBeat
-from colors_of_meaning.domain.service.text_generator import TextGenerator
+from colors_of_meaning.domain.service.text_generator import GenerationError, TextGenerator
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 
 logger = logging.getLogger(__name__)
@@ -52,8 +52,7 @@ class GenerateBookUseCase:
     def execute(self, specification: BookSpecification) -> GeneratedBook:
         correlation_id = current_correlation_id()
         outline = self._text_generator.generate_outline(specification)
-        if not outline:
-            raise ValueError("generated outline must contain at least one beat")
+        _require_outline_matches(outline, specification)
         self._log_outline(correlation_id, len(outline))
         accumulator = self._write_chapters(outline, correlation_id)
         arc = self._narrative_arc_analyzer.execute(accumulator.beats)
@@ -177,6 +176,15 @@ class GenerateBookUseCase:
                 "flagged_beats": book.metadata.flagged_beat_indices,
             },
         )
+
+
+def _require_outline_matches(outline: List[BeatBrief], specification: BookSpecification) -> None:
+    requested = specification.num_beats
+    if len(outline) != requested:
+        beats = "beat" if len(outline) == 1 else "beats"
+        raise GenerationError(f"the outline has {len(outline)} {beats}; the specification asked for {requested}")
+    if [brief.index for brief in outline] != list(range(requested)):
+        raise GenerationError(f"the outline's beats are not numbered 1 to {requested} in order")
 
 
 def _lower_coherence(

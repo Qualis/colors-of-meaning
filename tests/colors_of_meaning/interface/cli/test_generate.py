@@ -1,3 +1,4 @@
+import re
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
@@ -169,6 +170,32 @@ class TestReporting:
 
     def test_should_fall_back_to_chapter_for_an_empty_slug(self) -> None:
         assert _slugify("!!!") == "chapter"
+
+    def test_should_keep_at_most_sixty_characters_of_the_title_in_the_slug(self) -> None:
+        assert _slugify("a" * 300) == "a" * 60
+
+    def test_should_not_end_a_shortened_slug_with_an_underscore(self) -> None:
+        assert _slugify("a" * 59 + " b") == "a" * 59
+
+    @pytest.mark.parametrize("title", ["T" * 300, "\U0001d538" * 300], ids=["ascii", "four_byte_characters"])
+    def test_should_keep_a_chapter_file_name_within_the_file_system_limit(self, tmp_path: Path, title: str) -> None:
+        chapter = GeneratedChapter(brief=BeatBrief(index=0, title=title, synopsis="s"), prose="Rain fell hard.")
+
+        _write_chapter(tmp_path, chapter)
+
+        assert len(next(tmp_path.iterdir()).name.encode("utf-8")) <= 255
+
+    def test_should_escape_a_pipe_in_a_title_in_the_arc_rows(self) -> None:
+        book = _book()
+        chapters = [GeneratedChapter(brief=BeatBrief(index=0, title="Storm | Calm", synopsis="s"), prose="p")]
+        chapters.append(book.chapters[1])
+        titled = GeneratedBook(
+            specification=book.specification, chapters=chapters, arc=book.arc, metadata=book.metadata
+        )
+
+        row = _arc_rows(titled, set())[0]
+
+        assert ("Storm \\| Calm" in row, len(re.findall(r"(?<!\\)\|", row))) == (True, 8)
 
     def test_should_drop_a_leading_title_heading_from_prose(self) -> None:
         assert _strip_leading_heading("# The Storm\n\nRain fell hard.") == "Rain fell hard."

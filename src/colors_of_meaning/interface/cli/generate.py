@@ -91,9 +91,12 @@ def _build_use_case(args: GenerateArgs, config: SynestheticConfig) -> GenerateBo
     )
 
 
+_SLUG_LIMIT = 60
+
+
 def _slugify(title: str) -> str:
     slug = "".join(character if character.isalnum() else "_" for character in title.lower())
-    return slug.strip("_") or "chapter"
+    return slug.strip("_")[:_SLUG_LIMIT].rstrip("_") or "chapter"
 
 
 def _strip_leading_heading(prose: str) -> str:
@@ -115,8 +118,9 @@ def _arc_rows(book: GeneratedBook, flagged: Set[int]) -> List[str]:
     rows = []
     for chapter, point, coherence in zip(book.chapters, book.arc.points, book.arc.coherence_series, strict=True):
         marker = "yes" if chapter.brief.index in flagged else "no"
+        title = chapter.brief.title.replace("|", "\\|")
         rows.append(
-            f"| {chapter.brief.index} | {chapter.brief.title} | {point.lightness:.2f} | "
+            f"| {chapter.brief.index} | {title} | {point.lightness:.2f} | "
             f"{point.chroma:.2f} | {point.hue_degrees:.1f} | {coherence:.4f} | {marker} |"
         )
     return rows

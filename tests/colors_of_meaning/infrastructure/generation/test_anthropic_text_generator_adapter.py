@@ -63,8 +63,8 @@ def _thinking(thinking: str = "Weighing the scene.") -> Block:
     return {"type": "thinking", "thinking": thinking, "signature": "fixture-signature"}
 
 
-def _beat(index: int, title: str = "Opening", synopsis: str = "A calm morning.") -> Dict[str, Any]:
-    return {"index": index, "title": title, "synopsis": synopsis}
+def _beat(title: str = "Opening", synopsis: str = "A calm morning.") -> Dict[str, Any]:
+    return {"title": title, "synopsis": synopsis}
 
 
 def _message_body(blocks: Sequence[Block], stop_reason: Optional[str], usage: Dict[str, Optional[int]]) -> Block:
@@ -154,7 +154,7 @@ def _message_reply(
 
 
 def _outline_reply(
-    beats: Sequence[Dict[str, Any]] = (_beat(0),),
+    beats: Sequence[Dict[str, Any]] = (_beat(),),
     stop_reason: Optional[str] = "end_turn",
     usage: Optional[Dict[str, Optional[int]]] = None,
 ) -> Reply:
@@ -327,21 +327,21 @@ class TestOutlineRequest:
         assert server.requests[0]["system"][0]["cache_control"] == {"type": "ephemeral"}
 
     def test_should_return_beat_briefs_from_the_structured_output(self) -> None:
-        server = _RecordingServer(_outline_reply([_beat(0, "Opening", "A calm morning.")]))
+        server = _RecordingServer(_outline_reply([_beat("Opening", "A calm morning.")]))
 
         outline = _adapter(server).generate_outline(_SPEC)
 
         assert outline[0].title == "Opening"
 
     def test_should_attach_tone_targets_to_the_briefs(self) -> None:
-        server = _RecordingServer(_outline_reply([_beat(0), _beat(1, "Turn")]))
+        server = _RecordingServer(_outline_reply([_beat(), _beat("Turn")]))
 
         outline = _adapter(server).generate_outline(_TONED_SPEC)
 
         assert outline[0].target_tone == ToneTarget(lightness=20.0)
 
     def test_should_attach_the_tone_target_of_its_position_to_a_later_brief(self) -> None:
-        server = _RecordingServer(_outline_reply([_beat(0), _beat(1, "Turn")]))
+        server = _RecordingServer(_outline_reply([_beat(), _beat("Turn")]))
 
         outline = _adapter(server).generate_outline(_TONED_SPEC)
 
@@ -403,7 +403,7 @@ class TestProseRequest:
         assert "OUTLINE" in _system_text(server.requests[1])
 
     def test_should_number_the_first_beat_one_in_the_bible(self) -> None:
-        server = _RecordingServer(_outline_reply([_beat(0, "Opening", "A calm morning.")]), _message_reply())
+        server = _RecordingServer(_outline_reply([_beat("Opening", "A calm morning.")]), _message_reply())
         adapter = _adapter(server)
         adapter.generate_outline(_SPEC)
 
@@ -672,7 +672,7 @@ class TestStreamedOutline:
         assert (server.requests[0]["max_tokens"], len(outline)) == (21334, 1)
 
     def test_should_read_the_outline_from_the_last_text_block(self) -> None:
-        blocks = [_thinking(), _text("Let me plan."), _text(json.dumps({"beats": [_beat(0, "Harbour")]}))]
+        blocks = [_thinking(), _text("Let me plan."), _text(json.dumps({"beats": [_beat("Harbour")]}))]
         server = _RecordingServer(_message_reply(blocks))
 
         outline = _adapter(server).generate_outline(_SPEC)
@@ -985,3 +985,67 @@ class TestCallLog:
             _write_prose(adapter, _brief())
 
         assert not any("test-key" in str(value) for record in caplog.records for value in vars(record).values())
+
+
+class TestOutlineNumbering:
+    def test_should_not_ask_the_model_to_number_the_beats(self) -> None:
+        server = _RecordingServer(_outline_reply())
+
+        _adapter(server).generate_outline(_SPEC)
+
+        assert '"index"' not in json.dumps(server.requests[0]["output_config"]["format"])
+
+    def test_should_number_the_beats_by_their_position_whatever_the_model_writes(self) -> None:
+        beats = [{"index": 7, **_beat("Opening")}, {"index": 7, **_beat("Turn")}, {"index": -1, **_beat("Close")}]
+        server = _RecordingServer(_outline_reply(beats))
+
+        outline = _adapter(server).generate_outline(
+            BookSpecification(summary="A town.", num_beats=3, words_per_beat=300)
+        )
+
+        assert [brief.index for brief in outline] == [0, 1, 2]
+
+    def test_should_collapse_whitespace_in_a_title(self) -> None:
+        server = _RecordingServer(_outline_reply([_beat("  The\nKeeper  ")]))
+
+        outline = _adapter(server).generate_outline(_SPEC)
+
+        assert outline[0].title == "The Keeper"
+
+    def test_should_collapse_whitespace_in_a_synopsis(self) -> None:
+        server = _RecordingServer(_outline_reply([_beat("Opening", "A calm\n\n  morning. ")]))
+
+        outline = _adapter(server).generate_outline(_SPEC)
+
+        assert outline[0].synopsis == "A calm morning."
+
+    @pytest.mark.parametrize(
+        ("beat", "reason"),
+        [
+            (_beat("\n \t"), "the outline's beat 2 has an empty title"),
+            (_beat("Turn", "  \n"), "the outline's beat 2 has an empty synopsis"),
+        ],
+        ids=["title", "synopsis"],
+    )
+    def test_should_fail_a_beat_whose_text_is_only_whitespace(self, beat: Dict[str, Any], reason: str) -> None:
+        server = _RecordingServer(_outline_reply([_beat(), beat]))
+
+        with pytest.raises(GenerationError) as raised:
+            _adapter(server).generate_outline(_SPEC)
+
+        assert str(raised.value) == f"{reason} (request {_REQUEST_ID})"
+
+    @pytest.mark.parametrize(
+        ("beat", "location"),
+        [(_beat("T" * 121), "beats.0.title"), (_beat("Opening", "S" * 1501), "beats.0.synopsis")],
+        ids=["title", "synopsis"],
+    )
+    def test_should_fail_a_beat_whose_text_is_too_long(self, beat: Dict[str, Any], location: str) -> None:
+        server = _RecordingServer(_outline_reply([beat]))
+
+        with pytest.raises(GenerationError) as raised:
+            _adapter(server).generate_outline(_SPEC)
+
+        assert str(raised.value) == (
+            f"the outline did not match the schema (1 error; first at {location}) (request {_REQUEST_ID})"
+        )
