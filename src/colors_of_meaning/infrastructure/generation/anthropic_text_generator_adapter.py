@@ -1,7 +1,7 @@
 import logging
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import anthropic
 import pydantic
@@ -10,7 +10,7 @@ from anthropic.types.message_create_params import MessageCreateParamsBase
 from pydantic import BaseModel, Field
 
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
-from colors_of_meaning.domain.model.generated_book import TokenUsage
+from colors_of_meaning.domain.model.generated_book import GeneratedChapter, TokenUsage
 from colors_of_meaning.domain.service.text_generator import GenerationError, TextGenerator
 from colors_of_meaning.shared.correlation_id import current_correlation_id
 from colors_of_meaning.shared.synesthetic_config import GenerationConfig
@@ -21,6 +21,7 @@ _ADAPTIVE_THINKING: ThinkingConfigParam = {"type": "adaptive"}
 _API_MESSAGE_LIMIT = 200
 _STREAM_ERROR_STATUS = 200
 _SIGN_IN_HINT = "run `ant auth login`, or set ANTHROPIC_API_KEY"
+_PRECEDING_CHAPTERS_HEADER = "PRECEDING CHAPTERS SO FAR:"
 _CREDENTIAL_ERRORS = (anthropic.CredentialsError, anthropic.WorkloadIdentityError)
 
 
@@ -62,7 +63,7 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
     def generate_beat_prose(
         self,
         brief: BeatBrief,
-        preceding_context: str,
+        preceding_chapters: Sequence[GeneratedChapter],
         corrective_note: Optional[str] = None,
     ) -> str:
         call = _Call(
@@ -72,7 +73,7 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
             self._config.prose_max_tokens,
             brief.index,
         )
-        request = self._prose_request(brief, preceding_context, corrective_note)
+        request = self._prose_request(brief, preceding_chapters, corrective_note)
         message, request_id = self._stream_message(request, call)
         return "".join(_text_blocks(message, call, request_id))
 
@@ -123,12 +124,12 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
                 "effort": self._config.effort,
                 "format": {"type": "json_schema", "schema": anthropic.transform_schema(_OutlineSchema)},
             },
-            "system": [_cached_text_block(self._premise_text(specification))],
+            "system": [_text_block(self._premise_text(specification))],
             "messages": [{"role": "user", "content": self._outline_instruction(specification)}],
         }
 
     def _prose_request(
-        self, brief: BeatBrief, preceding_context: str, corrective_note: Optional[str]
+        self, brief: BeatBrief, preceding_chapters: Sequence[GeneratedChapter], corrective_note: Optional[str]
     ) -> MessageCreateParamsBase:
         return {
             "model": self._config.model,
@@ -136,10 +137,22 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
             "thinking": _ADAPTIVE_THINKING,
             "output_config": {"effort": self._config.effort},
             "system": [_cached_text_block(self._bible)],
-            "messages": [
-                {"role": "user", "content": self._prose_instruction(brief, preceding_context, corrective_note)}
-            ],
+            "messages": [{"role": "user", "content": self._prose_blocks(brief, preceding_chapters, corrective_note)}],
         }
+
+    def _prose_blocks(
+        self, brief: BeatBrief, preceding_chapters: Sequence[GeneratedChapter], corrective_note: Optional[str]
+    ) -> List[TextBlockParam]:
+        instruction = _text_block(self._prose_instruction(brief, corrective_note))
+        if not preceding_chapters:
+            return [instruction]
+        *earlier, latest = preceding_chapters
+        return [
+            _text_block(_PRECEDING_CHAPTERS_HEADER),
+            *(_text_block(_chapter_text(chapter)) for chapter in earlier),
+            _cached_text_block(_chapter_text(latest)),
+            instruction,
+        ]
 
     def _premise_text(self, specification: BookSpecification) -> str:
         tone = specification.tone or "unspecified"
@@ -157,14 +170,12 @@ class AnthropicTextGeneratorAdapter(TextGenerator):
         lines.extend(f"{brief.index + 1}. {brief.title}: {brief.synopsis}" for brief in outline)
         return "\n".join(lines)
 
-    def _prose_instruction(self, brief: BeatBrief, preceding_context: str, corrective_note: Optional[str]) -> str:
+    def _prose_instruction(self, brief: BeatBrief, corrective_note: Optional[str]) -> str:
         sections = [
             f'Write chapter {brief.index + 1}, titled "{brief.title}".',
             f"Beat synopsis: {brief.synopsis}",
             f"Write approximately {self._words_per_beat} words of polished prose that continues the book.",
         ]
-        if preceding_context:
-            sections.append(f"PRECEDING CHAPTERS SO FAR:\n{preceding_context}")
         if brief.target_tone is not None:
             tone = brief.target_tone
             sections.append(
@@ -305,6 +316,14 @@ def _sdk_failure(call: _Call, error: anthropic.AnthropicError, request_id: Optio
         return GenerationError(reason)
     reason = f"{call.description} failed: {type(error).__name__}"
     return GenerationError(_with_request_id(reason, request_id), request_id=request_id)
+
+
+def _chapter_text(chapter: GeneratedChapter) -> str:
+    return f"## {chapter.brief.title}\n{chapter.prose}"
+
+
+def _text_block(text: str) -> TextBlockParam:
+    return {"type": "text", "text": text}
 
 
 def _cached_text_block(text: str) -> TextBlockParam:

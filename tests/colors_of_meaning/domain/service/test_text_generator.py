@@ -1,9 +1,9 @@
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from assertpy import assert_that
 
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
-from colors_of_meaning.domain.model.generated_book import TokenUsage
+from colors_of_meaning.domain.model.generated_book import GeneratedChapter, TokenUsage
 from colors_of_meaning.domain.service.text_generator import GenerationError, TextGenerator
 
 
@@ -12,9 +12,9 @@ class _StubTextGenerator(TextGenerator):
         return [BeatBrief(index=0, title="Opening", synopsis="A calm morning.")]
 
     def generate_beat_prose(
-        self, brief: BeatBrief, preceding_context: str, corrective_note: Optional[str] = None
+        self, brief: BeatBrief, preceding_chapters: Sequence[GeneratedChapter], corrective_note: Optional[str] = None
     ) -> str:
-        return "Prose."
+        return f"Prose after {len(preceding_chapters)} chapters."
 
     def consumed_tokens(self) -> TokenUsage:
         return TokenUsage(input_tokens=5, output_tokens=7)
@@ -31,9 +31,11 @@ class TestTextGenerator:
     def test_should_generate_prose_through_the_port(self) -> None:
         generator = _StubTextGenerator()
 
-        prose = generator.generate_beat_prose(BeatBrief(index=0, title="Opening", synopsis="s"), preceding_context="")
+        earlier = GeneratedChapter(brief=BeatBrief(index=0, title="Opening", synopsis="s"), prose="Opening prose.")
 
-        assert_that(prose).is_equal_to("Prose.")
+        prose = generator.generate_beat_prose(BeatBrief(index=1, title="Turn", synopsis="s"), (earlier,))
+
+        assert_that(prose).is_equal_to("Prose after 1 chapters.")
 
     def test_should_report_consumed_tokens_through_the_port(self) -> None:
         generator = _StubTextGenerator()

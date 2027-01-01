@@ -1,5 +1,5 @@
 import logging
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 from unittest.mock import Mock
@@ -11,7 +11,7 @@ from colors_of_meaning.application.use_case.generate_book_use_case import Genera
 from colors_of_meaning.domain.model.book_specification import BeatBrief, BookSpecification
 from colors_of_meaning.domain.model.color_codebook import ColorCodebook
 from colors_of_meaning.domain.model.colored_document import ColoredDocument
-from colors_of_meaning.domain.model.generated_book import TokenUsage
+from colors_of_meaning.domain.model.generated_book import GeneratedChapter, TokenUsage
 from colors_of_meaning.domain.model.lab_color import LabColor
 from colors_of_meaning.domain.model.narrative_arc import ArcPoint, NarrativeArc, NarrativeBeat
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
@@ -36,7 +36,7 @@ class _StubTextGenerator(TextGenerator):
     def __init__(self, outline: List[BeatBrief], prose_fn: Callable[[int, Optional[str]], str]) -> None:
         self._outline = outline
         self._prose_fn = prose_fn
-        self.prose_calls: List[Tuple[int, str, Optional[str]]] = []
+        self.prose_calls: List[Tuple[int, Tuple[GeneratedChapter, ...], Optional[str]]] = []
         self._usage = TokenUsage(input_tokens=0, output_tokens=0)
 
     def generate_outline(self, specification: BookSpecification) -> List[BeatBrief]:
@@ -44,9 +44,9 @@ class _StubTextGenerator(TextGenerator):
         return self._outline
 
     def generate_beat_prose(
-        self, brief: BeatBrief, preceding_context: str, corrective_note: Optional[str] = None
+        self, brief: BeatBrief, preceding_chapters: Sequence[GeneratedChapter], corrective_note: Optional[str] = None
     ) -> str:
-        self.prose_calls.append((brief.index, preceding_context, corrective_note))
+        self.prose_calls.append((brief.index, tuple(preceding_chapters), corrective_note))
         self._usage = self._usage + _PROSE_CALL_USAGE
         return self._prose_fn(brief.index, corrective_note)
 
@@ -124,20 +124,28 @@ def test_should_generate_one_chapter_per_beat_in_reading_order() -> None:
     assert _chapter_indices(book.chapters) == [0, 1, 2]
 
 
-def test_should_not_pass_preceding_context_to_the_first_beat() -> None:
+def test_should_pass_no_earlier_chapters_to_the_first_beat() -> None:
     generator = _StubTextGenerator(_outline(2), _clean_prose)
 
     _use_case(generator).execute(_TWO_BEAT_SPEC)
 
-    assert generator.prose_calls[0][1] == ""
+    assert generator.prose_calls[0][1] == ()
 
 
-def test_should_pass_the_previous_chapter_as_context_to_later_beats() -> None:
-    generator = _StubTextGenerator(_outline(2), _clean_prose)
+def test_should_pass_every_accepted_chapter_to_a_later_beat() -> None:
+    generator = _StubTextGenerator(_outline(3), _clean_prose)
 
-    _use_case(generator).execute(_TWO_BEAT_SPEC)
+    book = _use_case(generator).execute(_SPEC)
 
-    assert "Chapter 0 prose." in generator.prose_calls[1][1]
+    assert generator.prose_calls[2][1] == tuple(book.chapters[:2])
+
+
+def test_should_pass_a_rewrite_the_same_chapters_as_its_first_attempt() -> None:
+    generator = _StubTextGenerator(_outline(2), _drift_until_corrected(target=1))
+
+    book = _use_case(generator).execute(_TWO_BEAT_SPEC)
+
+    assert [chapters for index, chapters, _ in generator.prose_calls if index == 1] == [(book.chapters[0],)] * 2
 
 
 def test_should_regenerate_a_drifting_beat_with_a_corrective_note() -> None:

@@ -13,7 +13,7 @@ from colors_of_meaning.domain.model.book_specification import (
     BookSpecification,
     ToneTarget,
 )
-from colors_of_meaning.domain.model.generated_book import TokenUsage
+from colors_of_meaning.domain.model.generated_book import GeneratedChapter, TokenUsage
 from colors_of_meaning.domain.service.text_generator import GenerationError
 from colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapter import (
     AnthropicTextGeneratorAdapter,
@@ -258,14 +258,45 @@ def _brief(target_tone: Optional[ToneTarget] = None) -> BeatBrief:
 
 
 def _write_prose(
-    adapter: AnthropicTextGeneratorAdapter, brief: BeatBrief, corrective_note: Optional[str] = None
+    adapter: AnthropicTextGeneratorAdapter,
+    brief: BeatBrief,
+    corrective_note: Optional[str] = None,
+    chapters: Sequence[GeneratedChapter] = (),
 ) -> str:
-    return adapter.generate_beat_prose(brief, preceding_context="", corrective_note=corrective_note)
+    return adapter.generate_beat_prose(brief, tuple(chapters), corrective_note)
+
+
+def _chapter(index: int, title: str, prose: str) -> GeneratedChapter:
+    return GeneratedChapter(brief=BeatBrief(index=index, title=title, synopsis="s"), prose=prose)
+
+
+_OPENING = _chapter(0, "Opening", "First prose.")
+_TURN = _chapter(1, "Turn", "Second prose.")
+
+
+def _write_three_chapters(server: _RecordingServer) -> None:
+    adapter = _adapter(server)
+    _write_prose(adapter, BeatBrief(index=0, title="Opening", synopsis="s"))
+    _write_prose(adapter, BeatBrief(index=1, title="Turn", synopsis="s"), chapters=[_OPENING])
+    _write_prose(adapter, BeatBrief(index=2, title="Close", synopsis="s"), chapters=[_OPENING, _TURN])
+
+
+def _content(request: Dict[str, Any]) -> List[Dict[str, Any]]:
+    content: List[Dict[str, Any]] = request["messages"][0]["content"]
+    return content
+
+
+def _without_cache_control(blocks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{key: value for key, value in block.items() if key != "cache_control"} for block in blocks]
+
+
+def _before_instruction(request: Dict[str, Any]) -> str:
+    return json.dumps({**request, "messages": [{**request["messages"][0], "content": _content(request)[:-1]}]})
 
 
 def _user_text(request: Dict[str, Any]) -> str:
-    content: str = request["messages"][0]["content"]
-    return content
+    instruction: str = _content(request)[-1]["text"]
+    return instruction
 
 
 def _system_text(request: Dict[str, Any]) -> str:
@@ -319,12 +350,12 @@ class TestOutlineRequest:
             "schema": anthropic.transform_schema(_OutlineSchema),
         }
 
-    def test_should_prompt_cache_the_premise_system_block(self) -> None:
+    def test_should_send_no_cache_breakpoint_with_the_outline(self) -> None:
         server = _RecordingServer(_outline_reply())
 
         _adapter(server).generate_outline(_SPEC)
 
-        assert server.requests[0]["system"][0]["cache_control"] == {"type": "ephemeral"}
+        assert '"cache_control"' not in json.dumps(server.requests[0])
 
     def test_should_return_beat_briefs_from_the_structured_output(self) -> None:
         server = _RecordingServer(_outline_reply([_beat("Opening", "A calm morning.")]))
@@ -418,6 +449,15 @@ class TestProseRequest:
 
         assert 'Write chapter 1, titled "Opening".' in _user_text(server.requests[0])
 
+    def test_should_ask_for_the_specifications_word_count_once_the_outline_is_planned(self) -> None:
+        server = _RecordingServer(_outline_reply(), _message_reply())
+        adapter = _adapter(server)
+
+        adapter.generate_outline(_SPEC)
+        _write_prose(adapter, _brief())
+
+        assert "Write approximately 300 words" in _user_text(server.requests[1])
+
     def test_should_include_the_corrective_note_in_the_prompt(self) -> None:
         server = _RecordingServer(_message_reply())
 
@@ -425,12 +465,12 @@ class TestProseRequest:
 
         assert "stay sombre" in _user_text(server.requests[0])
 
-    def test_should_include_preceding_context_in_the_prompt(self) -> None:
+    def test_should_send_the_first_chapter_request_as_one_uncached_instruction_block(self) -> None:
         server = _RecordingServer(_message_reply())
 
-        _adapter(server).generate_beat_prose(_brief(), preceding_context="Earlier chapters.")
+        _write_prose(_adapter(server), _brief())
 
-        assert "PRECEDING CHAPTERS SO FAR:\nEarlier chapters." in _user_text(server.requests[0])
+        assert [sorted(block) for block in _content(server.requests[0])] == [["text", "type"]]
 
     def test_should_include_target_tone_guidance_in_the_prompt(self) -> None:
         server = _RecordingServer(_message_reply())
@@ -1049,3 +1089,66 @@ class TestOutlineNumbering:
         assert str(raised.value) == (
             f"the outline did not match the schema (1 error; first at {location}) (request {_REQUEST_ID})"
         )
+
+
+class TestCachedChapters:
+    def test_should_send_the_header_each_earlier_chapter_and_then_the_instruction(self) -> None:
+        server = _RecordingServer(_message_reply(), _message_reply(), _message_reply())
+
+        _write_three_chapters(server)
+
+        assert [block["text"] for block in _content(server.requests[2])][:3] == [
+            "PRECEDING CHAPTERS SO FAR:",
+            "## Opening\nFirst prose.",
+            "## Turn\nSecond prose.",
+        ]
+
+    def test_should_end_the_request_with_the_instruction_for_the_new_chapter(self) -> None:
+        server = _RecordingServer(_message_reply(), _message_reply(), _message_reply())
+
+        _write_three_chapters(server)
+
+        assert _content(server.requests[2])[3]["text"].startswith('Write chapter 3, titled "Close".')
+
+    def test_should_mark_only_the_last_earlier_chapter_for_the_cache(self) -> None:
+        server = _RecordingServer(_message_reply(), _message_reply(), _message_reply())
+
+        _write_three_chapters(server)
+
+        assert [index for index, block in enumerate(_content(server.requests[2])) if "cache_control" in block] == [2]
+
+    def test_should_mark_the_latest_earlier_chapter_as_an_ephemeral_cache_block(self) -> None:
+        server = _RecordingServer(_message_reply(), _message_reply(), _message_reply())
+
+        _write_three_chapters(server)
+
+        assert _content(server.requests[1])[1]["cache_control"] == {"type": "ephemeral"}
+
+    def test_should_keep_every_request_within_two_breakpoints(self) -> None:
+        server = _RecordingServer(_outline_reply(), _message_reply(), _message_reply(), _message_reply())
+        _adapter(server).generate_outline(_SPEC)
+
+        _write_three_chapters(server)
+
+        assert [json.dumps(request).count('"cache_control"') for request in server.requests] == [0, 1, 2, 2]
+
+    def test_should_repeat_the_earlier_blocks_of_the_previous_request_apart_from_their_markers(self) -> None:
+        server = _RecordingServer(_message_reply(), _message_reply(), _message_reply())
+
+        _write_three_chapters(server)
+
+        second, third = server.requests[1], server.requests[2]
+        assert (_without_cache_control(third["system"]), _without_cache_control(_content(third)[:2])) == (
+            _without_cache_control(second["system"]),
+            _without_cache_control(_content(second)[:2]),
+        )
+
+    def test_should_repeat_the_first_attempt_up_to_the_instruction_when_a_chapter_is_rewritten(self) -> None:
+        server = _RecordingServer(_message_reply(), _message_reply())
+        adapter = _adapter(server)
+        brief = BeatBrief(index=2, title="Close", synopsis="s")
+
+        _write_prose(adapter, brief, chapters=[_OPENING, _TURN])
+        _write_prose(adapter, brief, corrective_note="Stay closer to the palette.", chapters=[_OPENING, _TURN])
+
+        assert _before_instruction(server.requests[1]) == _before_instruction(server.requests[0])

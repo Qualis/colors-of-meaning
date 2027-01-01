@@ -33,7 +33,6 @@ class _ChapterAccumulator:
     beats: List[NarrativeBeat]
     flagged_indices: List[int]
     total_retries: int
-    preceding_context: str
 
 
 class GenerateBookUseCase:
@@ -71,11 +70,9 @@ class GenerateBookUseCase:
         return book
 
     def _write_chapters(self, outline: List[BeatBrief], correlation_id: str) -> _ChapterAccumulator:
-        accumulator = _ChapterAccumulator(
-            chapters=[], beats=[], flagged_indices=[], total_retries=0, preceding_context=""
-        )
+        accumulator = _ChapterAccumulator(chapters=[], beats=[], flagged_indices=[], total_retries=0)
         for brief in outline:
-            outcome = self._generate_beat(brief, accumulator.beats, accumulator.preceding_context, correlation_id)
+            outcome = self._generate_beat(brief, accumulator.beats, tuple(accumulator.chapters), correlation_id)
             self._record_beat(accumulator, brief, outcome)
         return accumulator
 
@@ -83,7 +80,6 @@ class GenerateBookUseCase:
     def _record_beat(accumulator: _ChapterAccumulator, brief: BeatBrief, outcome: _BeatOutcome) -> None:
         accumulator.beats.append(outcome.beat)
         accumulator.chapters.append(GeneratedChapter(brief=brief, prose=outcome.beat.text))
-        accumulator.preceding_context = _extend_context(accumulator.preceding_context, brief.title, outcome.beat.text)
         accumulator.total_retries += outcome.retries
         if outcome.flagged:
             accumulator.flagged_indices.append(brief.index)
@@ -92,16 +88,16 @@ class GenerateBookUseCase:
         self,
         brief: BeatBrief,
         prior_beats: List[NarrativeBeat],
-        preceding_context: str,
+        preceding_chapters: Tuple[GeneratedChapter, ...],
         correlation_id: str,
     ) -> _BeatOutcome:
         tokens_before = self._text_generator.consumed_tokens()
-        beat, coherence = self._draft(brief, prior_beats, preceding_context, None)
+        beat, coherence = self._draft(brief, prior_beats, preceding_chapters, None)
         best = (beat, coherence)
         attempt = 0
         while coherence > self._drift_threshold and attempt < self._retry_budget:
             attempt += 1
-            beat, coherence = self._draft(brief, prior_beats, preceding_context, self._corrective_note(coherence))
+            beat, coherence = self._draft(brief, prior_beats, preceding_chapters, self._corrective_note(coherence))
             best = _lower_coherence(best, beat, coherence)
         outcome = self._finalize(best, attempt)
         self._log_beat(correlation_id, brief.index, tokens_before, outcome)
@@ -111,10 +107,10 @@ class GenerateBookUseCase:
         self,
         brief: BeatBrief,
         prior_beats: List[NarrativeBeat],
-        preceding_context: str,
+        preceding_chapters: Tuple[GeneratedChapter, ...],
         corrective_note: Optional[str],
     ) -> Tuple[NarrativeBeat, float]:
-        prose = self._text_generator.generate_beat_prose(brief, preceding_context, corrective_note)
+        prose = self._text_generator.generate_beat_prose(brief, preceding_chapters, corrective_note)
         beat = NarrativeBeat(index=brief.index, title=brief.title, text=prose)
         beats_so_far = [*prior_beats, beat]
         arc = self._narrative_arc_analyzer.execute(beats_so_far)
@@ -193,10 +189,3 @@ def _lower_coherence(
     if coherence < best[1]:
         return (beat, coherence)
     return best
-
-
-def _extend_context(preceding_context: str, title: str, prose: str) -> str:
-    chapter = f"## {title}\n{prose}"
-    if not preceding_context:
-        return chapter
-    return f"{preceding_context}\n\n{chapter}"
