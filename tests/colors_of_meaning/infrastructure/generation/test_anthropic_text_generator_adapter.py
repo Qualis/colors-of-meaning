@@ -1,8 +1,10 @@
+import inspect
 import json
 import logging
+import os
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
-from unittest.mock import MagicMock, patch
 
 import anthropic
 import httpx2
@@ -18,6 +20,7 @@ from colors_of_meaning.domain.service.text_generator import GenerationError
 from colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapter import (
     AnthropicTextGeneratorAdapter,
     _OutlineSchema,
+    create_anthropic_text_generator,
 )
 from colors_of_meaning.shared.correlation_id import correlation_id_scope
 from colors_of_meaning.shared.synesthetic_config import GenerationConfig
@@ -244,9 +247,28 @@ def _adapter_with_credentials(
     return AnthropicTextGeneratorAdapter(_CONFIG, client=client)
 
 
+def _anthropic_variables() -> List[str]:
+    return [name for name in os.environ if name.startswith("ANTHROPIC_")]
+
+
 def _without_anthropic_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_CUSTOM_HEADERS"):
-        monkeypatch.delenv(name, raising=False)
+    for name in _anthropic_variables():
+        monkeypatch.delenv(name)
+
+
+def _isolated_from_credentials(monkeypatch: pytest.MonkeyPatch, home: Path, **variables: str) -> None:
+    _without_anthropic_environment(monkeypatch)
+    monkeypatch.setenv("HOME", str(home))
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+
+def _credential_failures(caplog: pytest.LogCaptureFixture) -> List[Tuple[str, str, str]]:
+    return [
+        (record.levelname, vars(record)["correlation_id"], vars(record)["reason"])
+        for record in caplog.records
+        if record.getMessage() == "Anthropic credentials unavailable"
+    ]
 
 
 def _call_records(caplog: pytest.LogCaptureFixture) -> List[logging.LogRecord]:
@@ -555,12 +577,107 @@ class TestRefusalAndErrors:
             _write_prose(_adapter(server), _brief())
 
 
-class TestClientConstruction:
-    @patch(f"{_MODULE}.anthropic.Anthropic")
-    def test_should_build_the_client_from_environment_when_none_is_injected(self, mock_anthropic: MagicMock) -> None:
-        adapter = AnthropicTextGeneratorAdapter(GenerationConfig())
+_NO_CREDENTIALS = "no Anthropic credentials: run `ant auth login`, or set ANTHROPIC_API_KEY"
+_UNLOADABLE_PROFILE = (
+    r"^Anthropic credentials could not be loaded: Config file not found at .*[^.]; "
+    r"run `ant auth login`, or set ANTHROPIC_API_KEY$"
+)
+_FEDERATION = {
+    "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_fixture",
+    "ANTHROPIC_ORGANIZATION_ID": "org_fixture",
+    "ANTHROPIC_IDENTITY_TOKEN": "header.payload.signature",
+}
 
-        assert adapter._client is mock_anthropic.return_value
+
+class TestClientConstruction:
+    def test_should_require_an_injected_client(self) -> None:
+        client = inspect.signature(AnthropicTextGeneratorAdapter).parameters["client"]
+
+        assert client.default is inspect.Parameter.empty
+
+    @pytest.mark.parametrize(
+        "variables",
+        [
+            {"ANTHROPIC_API_KEY": "test-key"},
+            {"ANTHROPIC_AUTH_TOKEN": "test-token"},
+            {"ANTHROPIC_CUSTOM_HEADERS": "X-Api-Key: gateway-key"},
+            {"ANTHROPIC_CUSTOM_HEADERS": "authorization: Bearer gateway-token"},
+            _FEDERATION,
+        ],
+        ids=["api_key", "auth_token", "gateway_key_header", "gateway_authorization_header", "workload_identity"],
+    )
+    def test_should_build_an_adapter_when_a_credential_is_present(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, variables: Dict[str, str]
+    ) -> None:
+        _isolated_from_credentials(monkeypatch, tmp_path, **variables)
+
+        assert isinstance(create_anthropic_text_generator(_CONFIG), AnthropicTextGeneratorAdapter)
+
+    @pytest.mark.parametrize(
+        "variables",
+        [{}, {"ANTHROPIC_API_KEY": ""}, {"ANTHROPIC_CUSTOM_HEADERS": "X-Api-Key:"}],
+        ids=["nothing", "empty_api_key", "empty_gateway_key_header"],
+    )
+    def test_should_fail_with_the_sign_in_hint_when_no_credential_is_present(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, variables: Dict[str, str]
+    ) -> None:
+        _isolated_from_credentials(monkeypatch, tmp_path, **variables)
+
+        with pytest.raises(GenerationError) as raised:
+            create_anthropic_text_generator(_CONFIG)
+
+        assert str(raised.value) == _NO_CREDENTIALS
+
+    def test_should_keep_the_sdks_reason_when_the_profile_cannot_be_loaded(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _isolated_from_credentials(monkeypatch, tmp_path, ANTHROPIC_PROFILE="missing")
+
+        with pytest.raises(GenerationError, match=_UNLOADABLE_PROFILE):
+            create_anthropic_text_generator(_CONFIG)
+
+    @pytest.mark.parametrize(
+        "variables", [{}, {"ANTHROPIC_PROFILE": "missing"}], ids=["no_credentials", "unloadable_profile"]
+    )
+    def test_should_log_one_error_with_the_correlation_id_and_the_reason_when_the_credentials_are_unavailable(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        variables: Dict[str, str],
+    ) -> None:
+        _isolated_from_credentials(monkeypatch, tmp_path, **variables)
+
+        with caplog.at_level(logging.ERROR, logger=_MODULE), correlation_id_scope("fixture-correlation-id"):
+            with pytest.raises(GenerationError) as raised:
+                create_anthropic_text_generator(_CONFIG)
+
+        assert _credential_failures(caplog) == [("ERROR", "fixture-correlation-id", str(raised.value))]
+
+    def test_should_build_the_adapter_on_the_client_it_checked_with_the_config_it_was_given(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _isolated_from_credentials(monkeypatch, tmp_path)
+        checked, unchecked = _RecordingServer(_outline_reply()), _RecordingServer(_outline_reply())
+        clients = iter([_client(checked), _client(unchecked)])
+        monkeypatch.setattr(f"{_MODULE}.anthropic.Anthropic", lambda: next(clients))
+
+        create_anthropic_text_generator(GenerationConfig(model="claude-factory-model")).generate_outline(_SPEC)
+
+        assert ([request["model"] for request in checked.requests], unchecked.requests) == (
+            ["claude-factory-model"],
+            [],
+        )
+
+    def test_should_not_log_a_failure_when_a_credential_is_present(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _isolated_from_credentials(monkeypatch, tmp_path, ANTHROPIC_API_KEY="test-key")
+
+        with caplog.at_level(logging.ERROR, logger=_MODULE):
+            create_anthropic_text_generator(_CONFIG)
+
+        assert _credential_failures(caplog) == []
 
 
 _CAPPED_CONFIG = GenerationConfig(model=_FIXTURE_MODEL, outline_max_tokens=999, prose_max_tokens=1234)
@@ -898,7 +1015,7 @@ class TestRequestIds:
 
 
 _CREDENTIAL_ERRORS: Dict[str, Callable[[], anthropic.AnthropicError]] = {
-    "credentials": lambda: anthropic.CredentialsError("Config file not found at /fixture/config.json"),
+    "credentials": lambda: anthropic.CredentialsError("Config file not found at /fixture/config.json."),
     "workload_identity": lambda: anthropic.WorkloadIdentityError(
         "token exchange refused", status_code=401, request_id="req_token_endpoint"
     ),
@@ -918,7 +1035,7 @@ class TestCredentialErrorsAtRequestTime:
             _write_prose(_adapter_with_credentials(server, error), _brief())
 
         assert str(raised.value) == (
-            f"chapter 1 failed: Anthropic credentials could not be loaded: {error}; "
+            f"chapter 1 failed: Anthropic credentials could not be loaded: {str(error).rstrip('.')}; "
             "run `ant auth login`, or set ANTHROPIC_API_KEY"
         )
 

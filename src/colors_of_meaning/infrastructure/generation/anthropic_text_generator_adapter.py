@@ -23,6 +23,7 @@ _STREAM_ERROR_STATUS = 200
 _SIGN_IN_HINT = "run `ant auth login`, or set ANTHROPIC_API_KEY"
 _PRECEDING_CHAPTERS_HEADER = "PRECEDING CHAPTERS SO FAR:"
 _CREDENTIAL_ERRORS = (anthropic.CredentialsError, anthropic.WorkloadIdentityError)
+_CREDENTIAL_HEADERS = frozenset({"authorization", "x-api-key"})
 
 
 class _BeatBriefSchema(BaseModel):
@@ -44,9 +45,9 @@ class _Call:
 
 
 class AnthropicTextGeneratorAdapter(TextGenerator):
-    def __init__(self, config: GenerationConfig, client: Optional[anthropic.Anthropic] = None) -> None:
+    def __init__(self, config: GenerationConfig, client: anthropic.Anthropic) -> None:
         self._config = config
-        self._client = client if client is not None else anthropic.Anthropic()
+        self._client = client
         self._consumed = TokenUsage(input_tokens=0, output_tokens=0)
         self._bible = ""
         self._words_per_beat = config.words_per_beat
@@ -312,10 +313,37 @@ def _status_failure(call: _Call, error: anthropic.APIStatusError, stream_request
 
 def _sdk_failure(call: _Call, error: anthropic.AnthropicError, request_id: Optional[str]) -> GenerationError:
     if isinstance(error, _CREDENTIAL_ERRORS):
-        reason = f"{call.description} failed: Anthropic credentials could not be loaded: {error}; {_SIGN_IN_HINT}"
-        return GenerationError(reason)
+        return GenerationError(f"{call.description} failed: {_unloadable_credentials_reason(error)}")
     reason = f"{call.description} failed: {type(error).__name__}"
     return GenerationError(_with_request_id(reason, request_id), request_id=request_id)
+
+
+def _unloadable_credentials_reason(error: anthropic.AnthropicError) -> str:
+    return f"Anthropic credentials could not be loaded: {str(error).rstrip('.')}; {_SIGN_IN_HINT}"
+
+
+def _holds_credential(client: anthropic.Anthropic) -> bool:
+    if client.credentials is not None:
+        return True
+    return any(name.lower() in _CREDENTIAL_HEADERS and bool(value) for name, value in client.default_headers.items())
+
+
+def _credentials_unavailable(reason: str) -> GenerationError:
+    logger.error(
+        "Anthropic credentials unavailable",
+        extra={"correlation_id": current_correlation_id(), "reason": reason},
+    )
+    return GenerationError(reason)
+
+
+def create_anthropic_text_generator(config: GenerationConfig) -> AnthropicTextGeneratorAdapter:
+    try:
+        client = anthropic.Anthropic()
+    except anthropic.CredentialsError as error:
+        raise _credentials_unavailable(_unloadable_credentials_reason(error)) from error
+    if not _holds_credential(client):
+        raise _credentials_unavailable(f"no Anthropic credentials: {_SIGN_IN_HINT}")
+    return AnthropicTextGeneratorAdapter(config, client)
 
 
 def _chapter_text(chapter: GeneratedChapter) -> str:

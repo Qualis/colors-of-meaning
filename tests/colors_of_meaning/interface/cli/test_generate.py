@@ -1,7 +1,9 @@
+import configparser
+import logging
 import re
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -18,6 +20,7 @@ from colors_of_meaning.domain.model.generated_book import (
     TokenUsage,
 )
 from colors_of_meaning.domain.model.lab_color import LabColor
+from colors_of_meaning.domain.service.text_generator import GenerationError
 from colors_of_meaning.domain.model.narrative_arc import ArcPoint, NarrativeArc, NarrativeBeat
 from colors_of_meaning.interface.cli.generate import (
     GenerateArgs,
@@ -36,6 +39,22 @@ from colors_of_meaning.interface.cli.generate import (
 from colors_of_meaning.shared.synesthetic_config import SynestheticConfig
 
 MODULE = "colors_of_meaning.interface.cli.generate"
+TOX_FILE = Path(__file__).resolve().parents[4] / "tox.ini"
+SDK_CREDENTIAL_VARIABLES = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_CONFIG_DIR",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "ANTHROPIC_IDENTITY_TOKEN",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_ORGANIZATION_ID",
+    "ANTHROPIC_SERVICE_ACCOUNT_ID",
+    "ANTHROPIC_WORKSPACE_ID",
+    "ANTHROPIC_SCOPE",
+)
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
 
@@ -56,6 +75,7 @@ def _arc(beat_count: int) -> NarrativeArc:
 
 
 _SMALL_USAGE = TokenUsage(10, 20)
+_NO_CREDENTIALS_REASON = "no Anthropic credentials: run `ant auth login`, or set ANTHROPIC_API_KEY"
 
 
 def _book(flagged: Optional[List[int]] = None, tokens: TokenUsage = _SMALL_USAGE) -> GeneratedBook:
@@ -156,12 +176,33 @@ class TestBuildUseCase:
 
     def test_should_assemble_the_generate_book_use_case(self) -> None:
         with ExitStack() as stack:
-            stack.enter_context(patch(f"{MODULE}.AnthropicTextGeneratorAdapter"))
+            stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator"))
             stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
             use_case_class = stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
             use_case = _build_use_case(GenerateArgs(), _config())
 
         assert use_case is use_case_class.return_value
+
+    def test_should_check_the_credentials_before_loading_the_projector_when_building_the_use_case(self) -> None:
+        build_order = Mock()
+        with ExitStack() as stack:
+            text_generator = stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator"))
+            analyzer = stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+            build_order.attach_mock(text_generator, "text_generator")
+            build_order.attach_mock(analyzer, "analyzer")
+            stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
+            _build_use_case(GenerateArgs(), _config())
+
+        assert [name for name, _, _ in build_order.mock_calls] == ["text_generator", "analyzer"]
+
+    def test_should_not_load_the_projector_when_the_credentials_are_missing(self) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator", side_effect=_no_credentials()))
+            analyzer = stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+            with pytest.raises(GenerationError):
+                _build_use_case(GenerateArgs(), _config())
+
+        analyzer.assert_not_called()
 
 
 class TestReporting:
@@ -255,7 +296,7 @@ class TestReporting:
 def _distance_factory_under_main(args: GenerateArgs, config: SynestheticConfig) -> Mock:
     with ExitStack() as stack:
         stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
-        for collaborator in ("AnthropicTextGeneratorAdapter", "SentenceEmbeddingAdapter", "_build_mapper"):
+        for collaborator in ("create_anthropic_text_generator", "SentenceEmbeddingAdapter", "_build_mapper"):
             stack.enter_context(patch(f"{MODULE}.{collaborator}"))
         stack.enter_context(patch(f"{MODULE}.load_codebook"))
         stack.enter_context(patch(f"{MODULE}.AnalyzeNarrativeArcUseCase"))
@@ -340,7 +381,7 @@ class GenerateRun(NamedTuple):
 def _generate_run(args: GenerateArgs, config: SynestheticConfig) -> GenerateRun:
     with ExitStack() as stack:
         stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = config
-        text_generator = stack.enter_context(patch(f"{MODULE}.AnthropicTextGeneratorAdapter"))
+        text_generator = stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator"))
         stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
         use_case_class = stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
         use_case_class.return_value.execute.return_value = _book()
@@ -464,3 +505,92 @@ class TestGenerationConfigSection:
         run = _generate_run(args, SynestheticConfig.from_yaml(str(REPOSITORY_ROOT / args.config)))
 
         assert _use_case_drift_threshold(run) == 25.0
+
+
+@contextmanager
+def _failing_generation(failure: GenerationError, failing_collaborator: str) -> Iterator[None]:
+    with ExitStack() as stack:
+        stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = _config()
+        text_generator = stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator"))
+        stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+        use_case_class = stack.enter_context(patch(f"{MODULE}.GenerateBookUseCase"))
+        failing = {"text_generator": text_generator, "execute": use_case_class.return_value.execute}
+        failing[failing_collaborator].side_effect = failure
+        stack.enter_context(patch(f"{MODULE}.MatplotlibFigureRenderer"))
+        stack.enter_context(patch("builtins.print"))
+        yield
+
+
+def _no_credentials() -> GenerationError:
+    return GenerationError(_NO_CREDENTIALS_REASON)
+
+
+class TestGenerationFailure:
+    def test_should_exit_with_one_line_when_the_credentials_are_missing(self, tmp_path: Path) -> None:
+        with _failing_generation(_no_credentials(), "text_generator"), pytest.raises(SystemExit) as raised:
+            main(_summary_args(tmp_path))
+
+        assert raised.value.code == (
+            f"Book generation failed: {_NO_CREDENTIALS_REASON}. "
+            f"Nothing was written; {tmp_path / 'book'} still holds any earlier book."
+        )
+
+    def test_should_exit_with_one_line_when_the_book_fails_before_any_chapter(self, tmp_path: Path) -> None:
+        failure = GenerationError("the outline failed: HTTP 500 api_error: Internal server error (request req_x)")
+
+        with _failing_generation(failure, "execute"), pytest.raises(SystemExit) as raised:
+            main(_summary_args(tmp_path))
+
+        assert raised.value.code == (
+            "Book generation failed: the outline failed: HTTP 500 api_error: Internal server error (request req_x). "
+            f"Nothing was written; {tmp_path / 'book'} still holds any earlier book."
+        )
+
+    def test_should_not_double_the_full_stop_when_the_reason_ends_with_one(self, tmp_path: Path) -> None:
+        failure = GenerationError("the outline failed: APIConnectionError.")
+
+        with _failing_generation(failure, "execute"), pytest.raises(SystemExit) as raised:
+            main(_summary_args(tmp_path))
+
+        assert raised.value.code == (
+            "Book generation failed: the outline failed: APIConnectionError. "
+            f"Nothing was written; {tmp_path / 'book'} still holds any earlier book."
+        )
+
+    @pytest.mark.parametrize("failing_collaborator", ["text_generator", "execute"])
+    def test_should_write_nothing_when_the_book_fails_before_any_chapter(
+        self, tmp_path: Path, failing_collaborator: str
+    ) -> None:
+        with _failing_generation(_no_credentials(), failing_collaborator), pytest.raises(SystemExit):
+            main(_summary_args(tmp_path))
+
+        assert not (tmp_path / "book").exists()
+
+    @pytest.mark.parametrize("failing_collaborator", ["text_generator", "execute"])
+    def test_should_log_no_warning_or_error_of_its_own_when_the_book_fails_before_any_chapter(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, failing_collaborator: str
+    ) -> None:
+        with caplog.at_level(logging.DEBUG), _failing_generation(_no_credentials(), failing_collaborator):
+            with pytest.raises(SystemExit):
+                main(_summary_args(tmp_path))
+
+        assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+    def test_should_keep_the_traceback_of_an_error_that_is_not_a_generation_error(self, tmp_path: Path) -> None:
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{MODULE}.SynestheticConfig")).from_yaml.return_value = _config()
+            stack.enter_context(patch(f"{MODULE}.create_anthropic_text_generator", side_effect=KeyError("bug")))
+            stack.enter_context(patch(f"{MODULE}._build_narrative_arc_analyzer"))
+            with pytest.raises(KeyError):
+                main(_summary_args(tmp_path))
+
+
+def _generate_environment_passenv() -> List[str]:
+    tox_configuration = configparser.ConfigParser(interpolation=None)
+    tox_configuration.read_string(TOX_FILE.read_text(encoding="utf-8"))
+    return tox_configuration["testenv:generate"]["passenv"].split()
+
+
+class TestGenerateToxEnvironment:
+    def test_should_pass_every_anthropic_credential_variable_the_sdk_reads(self) -> None:
+        assert sorted(set(SDK_CREDENTIAL_VARIABLES) - set(_generate_environment_passenv())) == []

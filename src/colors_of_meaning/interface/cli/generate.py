@@ -10,11 +10,12 @@ from colors_of_meaning.application.use_case.generate_book_use_case import Genera
 from colors_of_meaning.domain.model.book_specification import BookSpecification
 from colors_of_meaning.domain.model.generated_book import GeneratedBook, GeneratedChapter
 from colors_of_meaning.domain.service.color_mapper import ColorMapper
+from colors_of_meaning.domain.service.text_generator import GenerationError
 from colors_of_meaning.infrastructure.embedding.sentence_embedding_adapter import (
     SentenceEmbeddingAdapter,
 )
 from colors_of_meaning.infrastructure.generation.anthropic_text_generator_adapter import (
-    AnthropicTextGeneratorAdapter,
+    create_anthropic_text_generator,
 )
 from colors_of_meaning.infrastructure.ml.color_mapper_factory import load_color_mapper
 from colors_of_meaning.infrastructure.ml.distance_calculator_factory import create_distance_calculator
@@ -83,8 +84,9 @@ def _build_narrative_arc_analyzer(args: GenerateArgs, config: SynestheticConfig)
 
 
 def _build_use_case(args: GenerateArgs, config: SynestheticConfig) -> GenerateBookUseCase:
+    text_generator = create_anthropic_text_generator(config.generation)
     return GenerateBookUseCase(
-        text_generator=AnthropicTextGeneratorAdapter(config.generation),
+        text_generator=text_generator,
         narrative_arc_analyzer=_build_narrative_arc_analyzer(args, config),
         drift_threshold=config.generation.drift_threshold,
         retry_budget=config.generation.retry_budget,
@@ -167,6 +169,11 @@ def _print_summary(book: GeneratedBook) -> None:
     print(f"Retries: {book.metadata.total_retries}. Flagged beats: {book.metadata.flagged_beat_indices}.")
 
 
+def _failure_line(args: GenerateArgs, error: GenerationError) -> str:
+    reason = str(error).rstrip(".")
+    return f"Book generation failed: {reason}. Nothing was written; {args.output_dir} still holds any earlier book."
+
+
 def _log_startup(args: GenerateArgs, correlation_id: str) -> None:
     logger.info(
         "Starting book generation",
@@ -191,7 +198,10 @@ def _generate_book(args: GenerateArgs, config: SynestheticConfig) -> None:
     correlation_id = current_correlation_id()
     specification = _build_specification(args)
     _log_startup(args, correlation_id)
-    book = _build_use_case(args, config).execute(specification)
+    try:
+        book = _build_use_case(args, config).execute(specification)
+    except GenerationError as error:
+        raise SystemExit(_failure_line(args, error)) from error
     _write_book(args, book)
     _render_figure(book, args.figure_path)
     _print_summary(book)
