@@ -409,6 +409,7 @@ testing = [
     { name = "assertpy" },
     { name = "bandit" },
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "hypothesis" },
     { name = "mypy" },
     { name = "pip-audit" },
@@ -440,7 +441,7 @@ publish = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic" },
+    { name = "anthropic", specifier = ">=2.19" },
     { name = "assertpy", marker = "extra == 'testing'" },
     { name = "bandit", marker = "extra == 'testing'" },
     { name = "datasets" },
@@ -448,6 +449,7 @@ requires-dist = [
     { name = "fastapi-health" },
     { name = "hnswlib" },
     { name = "httpx", marker = "extra == 'testing'" },
+    { name = "httpx2", marker = "extra == 'testing'" },
     { name = "hypothesis", marker = "extra == 'testing'", specifier = ">=6.177" },
     { name = "lagom" },
     { name = "matplotlib" },
