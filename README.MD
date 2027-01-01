@@ -530,9 +530,30 @@ and runs `./bin/smoke-service <image>` on each image before it is pushed: the im
 `GET /health/live` with `{"status":"up"}`, answer `GET /health/ready` with 503 (the image carries
 no artifacts), echo the `X-Correlation-ID` sent with it and log that ID in the JSON line its
 unhealthy-readiness warning writes, run PID 1 as non-root, start without the
-uvicorn reloader, and exit cleanly on `docker stop`. On `main`, CI pushes the `<version>-amd64`
-and `<version>-arm64` tags, then publishes `<version>` and `latest` as multi-arch manifest lists
-over them. `artifacts/` is not part of the image, so
+uvicorn reloader, and exit cleanly on `docker stop`.
+
+Every image push waits for the whole test suite, which runs once per workflow run before either
+architecture is built. What a run publishes depends on why it ran, and `bin/release-channel`
+decides it:
+
+| Run | Images and multi-arch manifest lists | Moving tag | GitHub |
+|---|---|---|---|
+| a push to `main` | `<version>-amd64`, `<version>-arm64` and the `<version>` list, for a development version such as `0.1.0.post1.dev3.g1a2b3c4` | `main` | nothing |
+| an annotated tag `vX.Y.Z` on `main`'s first-parent line | `X.Y.Z-amd64`, `X.Y.Z-arm64` and the `X.Y.Z` list | `latest`, unless a higher release exists | a release with the wheel and the sdist |
+| an annotated tag `vX.Y.Z-rc.N` on `main`'s first-parent line | `X.Y.ZrcN-amd64`, `X.Y.ZrcN-arm64` and the `X.Y.ZrcN` list | none | a pre-release with the wheel and the sdist |
+| a schedule, a manual run or a re-run | nothing | none | nothing, except that re-running a failed `release` job creates its release |
+
+From the first release on, `latest` is always the newest release, and `main` is the newest build
+of the `main` branch. The image is the release artifact. The wheel and the sdist are attached for
+provenance: their metadata lists the project's unpinned requirements, so a reproducible install
+is the source at the tag plus `uv sync --locked`. CI pushes a version's tags once. A re-run
+pushes no image, even when it turns green, so a release tag whose run failed is left as it is and
+the next version is tagged instead, unless only its `release` job failed: re-running that job
+creates the GitHub release for the images the first attempt pushed. A `main` build whose
+publishing failed stays unpublished until the next merge. A base-image or dependency fix reaches
+users in a new patch release. Docker Hub tags stay writable to anyone who holds the Docker token.
+
+`artifacts/` is not part of the image, so
 `GET /health/ready` answers 503 until the codebook and projector exist under
 `/home/runner/artifacts/`, and `POST /query/palette` answers 503 unless the encoded corpus is
 there when the container starts. The default experiment config ships inside the package; set

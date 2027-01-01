@@ -2,6 +2,7 @@
 
 image=$1
 version=${2:-}
+moving_tag=${3:-}
 
 publish_manifest_list() {
   local manifest_list="svanosselaer/colors-of-meaning-${image}:$1"
@@ -16,7 +17,7 @@ publish_manifest_list() {
 }
 
 if [ -n "$version" ]; then
-  publish_manifest_list "$version" && publish_manifest_list latest
+  publish_manifest_list "$version" && { [ -z "$moving_tag" ] || publish_manifest_list "$moving_tag"; }
   exit
 fi
 

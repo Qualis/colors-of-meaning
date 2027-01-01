@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, List, Set, Tuple
 import pytest
 import yaml  # type: ignore
 from assertpy import assert_that
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SETTINGS_DIRECTORY = REPOSITORY_ROOT / ".github" / "settings"
@@ -17,7 +19,9 @@ TAG_RULESET_PATH = SETTINGS_DIRECTORY / "ruleset-tags.json"
 WORKFLOW_PERMISSIONS_PATH = SETTINGS_DIRECTORY / "actions-workflow-permissions.json"
 WORKFLOWS_DIRECTORY = REPOSITORY_ROOT / ".github" / "workflows"
 GATE_WORKFLOW_PATH = WORKFLOWS_DIRECTORY / "pr-gate.yml"
+SERVICE_WORKFLOW_PATH = WORKFLOWS_DIRECTORY / "service.yml"
 GITHUB_SETTINGS_SCRIPT = REPOSITORY_ROOT / "bin" / "github-settings"
+RELEASE_CHANNEL_SCRIPT = REPOSITORY_ROOT / "bin" / "release-channel"
 
 GATE_JOB = "gate"
 GATE_STEP_IDS = ("ansible-lint", "shellcheck", "tox")
@@ -50,9 +54,61 @@ TIME_LIMITS_IN_MINUTES = {
     "development.yml:matrix": 30,
     "development.yml:latest": 10,
     "pr-gate.yml:gate": 20,
+    "service.yml:test": 30,
     "service.yml:build": 45,
-    "service.yml:service-latest": 10,
+    "service.yml:service-manifests": 10,
+    "service.yml:release": 10,
 }
+TEST_JOB_STEP_IDS = ["checkout", "first-parent-check", "free-disk-space", "docker-login", "test", "pytest-upload"]
+BUILD_JOB_STEP_IDS = [
+    "checkout",
+    "free-disk-space",
+    "docker-login",
+    "docker-build",
+    "channel",
+    "image-smoke",
+    "dist-upload",
+    "image-push",
+]
+FULL_HISTORY_JOBS = ("test", "build")
+ON_A_TAG = "startsWith(github.ref, 'refs/tags/')"
+FIRST_PARENT_CHECK = (
+    'commit=$(git rev-parse "${GITHUB_SHA}^{commit}")\n'
+    'git rev-list --first-parent origin/main | grep -Fx "$commit" >/dev/null'
+)
+CHANNEL_COMMAND = (
+    "git for-each-ref --format='%(refname:short) %(objecttype)' 'refs/tags/v*'"
+    ' | ./bin/release-channel "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_RUN_ATTEMPT" "$VERSION"'
+    ' >> "$GITHUB_OUTPUT"'
+)
+PUBLISHING_CHANNELS = 'contains(fromJSON(\'["main","release","prerelease"]\'), steps.channel.outputs.CHANNEL)'
+MANIFEST_JOB_CONDITION = (
+    'github.run_attempt == 1 && contains(fromJSON(\'["main","release","prerelease"]\'), needs.build.outputs.CHANNEL)'
+)
+MANIFEST_COMMAND = './create-latest.sh service "$VERSION" "$MOVING_TAG"'
+RELEASE_JOB_CONDITION = 'contains(fromJSON(\'["release","prerelease"]\'), needs.build.outputs.CHANNEL)'
+DIST_UPLOAD_CONDITION = (
+    "matrix.configuration.platform == 'amd64'"
+    ' && contains(fromJSON(\'["release","prerelease"]\'), steps.channel.outputs.CHANNEL)'
+)
+RELEASE_CREATION = (
+    'gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes'
+    ' --title "$GITHUB_REF_NAME" "$release_kind" dist/*.whl dist/*.tar.gz'
+)
+RELEASE_ASSETS = "dist/*.whl\ndist/*.tar.gz"
+RELEASED_TAG = "v0.1.0"
+RELEASED_DISTRIBUTIONS = ("colors_of_meaning-0.1.0-py3-none-any.whl", "colors_of_meaning-0.1.0.tar.gz")
+RELEASE_KINDS = [
+    pytest.param("prerelease", "", "--prerelease", id="pre-release"),
+    pytest.param("release", "latest", "--latest=true", id="release-moving-latest"),
+    pytest.param("release", "", "--latest=false", id="release-below-a-higher-one"),
+]
+DEVELOPMENT_VERSION = "0.1.0.post1.dev3.g1a2b3c4"
+PIPE_FLOODING_LINES = 100_000
+RELEASE_NUMBERS = st.integers(min_value=0, max_value=999)
+RELEASE_CANDIDATE_NUMBERS = st.one_of(st.none(), st.integers(min_value=1, max_value=99))
+RELEASE_NUMBER_TRIPLES = st.tuples(RELEASE_NUMBERS, RELEASE_NUMBERS, RELEASE_NUMBERS)
+VERSION_SUFFIXES = st.sampled_from(["", "rc1", "rc2", ".post1", ".dev1", ".post1.dev3.g1a2b3c4"])
 READ_ONLY_WORKFLOW_PERMISSIONS = {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False}
 
 TEST_REPOSITORY = "example/settings-under-test"
@@ -158,6 +214,209 @@ def _toolchain_workflow(name: str) -> Dict[Any, Any]:
 def _toolchain_push_step(name: str) -> Dict[str, Any]:
     steps = _toolchain_workflow(name)["jobs"]["matrix"]["steps"]
     return next(step for step in steps if step.get("id") == "docker-push")
+
+
+@dataclass(frozen=True)
+class ChannelCase:
+    event: str
+    ref: str
+    attempt: str
+    version: str
+    tags: str = ""
+
+
+@dataclass(frozen=True)
+class ChannelRun:
+    exit_status: int
+    output: str
+    reason: str
+
+
+def _decision(channel: str, moving_tag: str = "") -> Tuple[int, str]:
+    return (0, f"CHANNEL={channel}\nMOVING_TAG={moving_tag}\n")
+
+
+REFUSED = (1, "")
+PUBLISHING_NOTHING = _decision("none")
+NEVER_PUBLISHING_CASES = [
+    pytest.param(ChannelCase("schedule", "refs/heads/main", "1", DEVELOPMENT_VERSION), id="row-1-schedule"),
+    pytest.param(
+        ChannelCase("workflow_dispatch", "refs/tags/v0.1.0", "1", "0.1.0", "v0.1.0 tag"), id="row-1-manual-run-on-a-tag"
+    ),
+    pytest.param(ChannelCase("push", "refs/tags/v0.1.0", "2", "0.1.0", "v0.1.0 tag"), id="row-2-re-run-of-a-tag"),
+    pytest.param(ChannelCase("push", "refs/heads/main", "2", DEVELOPMENT_VERSION), id="row-2-re-run-on-main"),
+    pytest.param(ChannelCase("push", "refs/heads/main", "1", "0.1.0"), id="row-4-main-at-a-release"),
+    pytest.param(ChannelCase("push", "refs/heads/feature", "1", DEVELOPMENT_VERSION), id="row-5-another-branch"),
+]
+PUBLISHING_CASES = [
+    pytest.param(
+        ChannelCase("push", "refs/heads/main", "1", DEVELOPMENT_VERSION), _decision("main", "main"), id="row-3-main"
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0-rc.1", "1", "0.1.0rc1", "v0.1.0-rc.1 tag"),
+        _decision("prerelease"),
+        id="row-10-pre-release",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.2.0-rc.1", "1", "0.2.0rc1", "v0.1.0 tag\nv0.2.0-rc.1 tag"),
+        _decision("prerelease"),
+        id="row-10-pre-release-of-the-next-version",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.0", "v0.1.0-rc.1 tag\nv0.1.0 tag"),
+        _decision("release", "latest"),
+        id="row-11-first-release",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.10.0", "1", "0.10.0", "v0.9.0 tag\nv0.10.0 tag"),
+        _decision("release", "latest"),
+        id="row-11-numeric-order",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.0", "v0.1.0 tag\nv0.2.0-rc.1 tag"),
+        _decision("release", "latest"),
+        id="row-11-above-a-newer-pre-release",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.1", "1", "0.1.1", "v0.1.1 tag\nv0.2.0 tag"),
+        _decision("release"),
+        id="row-12-below-a-newer-release",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.0", "v0.1.0 tag\nv9 tag"),
+        _decision("release", "latest"),
+        id="stray-malformed-higher-tag",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.0", "v0.1.0 tag\nv9.0.0 commit"),
+        _decision("release", "latest"),
+        id="stray-lightweight-higher-tag",
+    ),
+]
+DECIDED_WITHOUT_THE_TAGS_CASES = [
+    pytest.param(never_publishing.values[0], PUBLISHING_NOTHING, id=never_publishing.id)
+    for never_publishing in NEVER_PUBLISHING_CASES
+] + PUBLISHING_CASES[:1]
+REFUSED_CASES = [
+    pytest.param(ChannelCase("push", f"refs/tags/{tag}", "1", "0.1.0", f"{tag} tag"), id=f"row-6-{tag}")
+    for tag in ("v0.1", "v01.0.0", "0.1.0", "v0.1.0-rc.0", "v0.1.0-beta.1")
+] + [
+    pytest.param(ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.1", "v0.1.0 tag"), id="row-7-another-version"),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0-rc.1", "1", "0.1.0", "v0.1.0-rc.1 tag"), id="row-7-the-final-version"
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0", "1", DEVELOPMENT_VERSION, "v0.1.0 tag"),
+        id="row-7-a-development-version",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0-rc.1", "1", "0.1.0rc2", "v0.1.0-rc.1 tag"),
+        id="row-7-another-release-candidate",
+    ),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.0rc1", "v0.1.0 tag"), id="row-7-a-pre-release-version"
+    ),
+    pytest.param(ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.0", "v0.1.0 commit"), id="row-8-lightweight-tag"),
+    pytest.param(ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.0", "v0.0.9 tag"), id="row-8-absent-tag"),
+    pytest.param(
+        ChannelCase("push", "refs/tags/v0.1.0-rc.2", "1", "0.1.0rc2", "v0.1.0 tag\nv0.1.0-rc.2 tag"),
+        id="row-9-pre-release-after-its-release",
+    ),
+]
+
+
+def _run_release_channel(case: ChannelCase) -> ChannelRun:
+    completed = subprocess.run(
+        [str(RELEASE_CHANNEL_SCRIPT), case.event, case.ref, case.attempt, case.version],
+        input=case.tags,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return ChannelRun(completed.returncode, completed.stdout, completed.stderr)
+
+
+def _channel_outcome(case: ChannelCase) -> Tuple[int, str]:
+    run = _run_release_channel(case)
+    return (run.exit_status, run.output)
+
+
+def _channel_outcome_through_a_flooded_pipe(case: ChannelCase, scratch: Path) -> Tuple[int, str]:
+    flood = scratch / "tags"
+    flood.write_text("".join(f"v0.0.{patch} tag\n" for patch in range(PIPE_FLOODING_LINES)), encoding="utf-8")
+    completed = subprocess.run(
+        ["bash", "-o", "pipefail", "-c", 'cat "$1" | "${@:2}"', "flood", str(flood), str(RELEASE_CHANNEL_SCRIPT)]
+        + [case.event, case.ref, case.attempt, case.version],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return (completed.returncode, completed.stdout)
+
+
+def _release(major: int, minor: int, patch: int, candidate: Any) -> Tuple[str, str]:
+    suffix_of_tag = f"-rc.{candidate}" if candidate else ""
+    suffix_of_version = f"rc{candidate}" if candidate else ""
+    return (f"v{major}.{minor}.{patch}{suffix_of_tag}", f"{major}.{minor}.{patch}{suffix_of_version}")
+
+
+def _version(major: int, minor: int, patch: int, suffix: str) -> str:
+    return f"{major}.{minor}.{patch}{suffix}"
+
+
+RELEASES = st.builds(_release, RELEASE_NUMBERS, RELEASE_NUMBERS, RELEASE_NUMBERS, RELEASE_CANDIDATE_NUMBERS)
+VERSIONS = st.builds(_version, RELEASE_NUMBERS, RELEASE_NUMBERS, RELEASE_NUMBERS, VERSION_SUFFIXES)
+
+
+def _tag_push(tag: str, version: str) -> ChannelCase:
+    return ChannelCase("push", f"refs/tags/{tag}", "1", version, f"{tag} tag")
+
+
+def _service_workflow() -> Dict[Any, Any]:
+    return yaml.safe_load(SERVICE_WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+
+def _service_job(name: str) -> Dict[str, Any]:
+    return _service_workflow()["jobs"][name]
+
+
+def _step_ids(job_name: str) -> List[str]:
+    return [step["id"] for step in _service_job(job_name)["steps"]]
+
+
+def _service_step(job_name: str, step_id: str) -> Dict[str, Any]:
+    return next(step for step in _service_job(job_name)["steps"] if step["id"] == step_id)
+
+
+def _run_script(step: Dict[str, Any]) -> str:
+    return step["run"].strip()
+
+
+def _release_creation(release_kind: str) -> str:
+    return (
+        f"release create {RELEASED_TAG} --repo {TEST_REPOSITORY} --verify-tag --generate-notes"
+        f" --title {RELEASED_TAG} {release_kind} dist/{RELEASED_DISTRIBUTIONS[0]} dist/{RELEASED_DISTRIBUTIONS[1]}"
+    )
+
+
+def _run_release_step(scratch: Path, channel: str, moving_tag: str) -> List[str]:
+    environment = _isolated_gh_environment(scratch, "")
+    environment.update(
+        CHANNEL=channel, MOVING_TAG=moving_tag, GITHUB_REF_NAME=RELEASED_TAG, GITHUB_REPOSITORY=TEST_REPOSITORY
+    )
+    (scratch / "dist").mkdir()
+    for distribution in RELEASED_DISTRIBUTIONS:
+        (scratch / "dist" / distribution).write_text("", encoding="utf-8")
+    release_script = _run_script(_service_step("release", "github-release"))
+    subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", release_script],
+        env=environment,
+        cwd=scratch,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return _recorded_calls(scratch)
 
 
 def _gate_job() -> Dict[str, Any]:
@@ -503,6 +762,146 @@ class TestToolchainImagesPublishOnlyFromMain:
     @pytest.mark.parametrize("workflow_name", TOOLCHAIN_WORKFLOWS)
     def test_should_move_latest_only_from_main_when_reading_a_toolchain_workflow(self, workflow_name: str) -> None:
         assert_that(_toolchain_workflow(workflow_name)["jobs"]["latest"].get("if")).is_equal_to(MAIN_BRANCH_ONLY)
+
+
+class TestReleaseChannelDecidesWhatARunPublishes:
+    @pytest.mark.parametrize("case", NEVER_PUBLISHING_CASES)
+    def test_should_publish_nothing_when_the_run_is_not_a_first_push_of_main_or_a_tag(self, case: ChannelCase) -> None:
+        assert_that(_channel_outcome(case)).is_equal_to(PUBLISHING_NOTHING)
+
+    @pytest.mark.parametrize("case, decision", PUBLISHING_CASES)
+    def test_should_name_the_channel_and_moving_tag_when_the_run_publishes(
+        self, case: ChannelCase, decision: Tuple[int, str]
+    ) -> None:
+        assert_that(_channel_outcome(case)).is_equal_to(decision)
+
+    @pytest.mark.parametrize("case", REFUSED_CASES)
+    def test_should_fail_without_a_decision_when_the_tag_cannot_be_released(self, case: ChannelCase) -> None:
+        assert_that(_channel_outcome(case)).is_equal_to(REFUSED)
+
+    def test_should_give_the_reason_when_refusing_a_tag(self) -> None:
+        run = _run_release_channel(ChannelCase("push", "refs/tags/v0.1.0", "1", "0.1.1", "v0.1.0 tag"))
+
+        assert_that(run.reason).contains("0.1.1", "v0.1.0")
+
+    def test_should_give_the_reason_when_publishing(self) -> None:
+        run = _run_release_channel(ChannelCase("push", "refs/heads/main", "1", DEVELOPMENT_VERSION))
+
+        assert_that(run.reason).contains(DEVELOPMENT_VERSION)
+
+    @pytest.mark.parametrize("case, decision", DECIDED_WITHOUT_THE_TAGS_CASES)
+    def test_should_drain_its_input_when_it_decides_without_reading_the_tags(
+        self, case: ChannelCase, decision: Tuple[int, str], tmp_path: Path
+    ) -> None:
+        assert_that(_channel_outcome_through_a_flooded_pipe(case, tmp_path)).is_equal_to(decision)
+
+    @pytest.mark.parametrize("arguments", [(), ("push", "refs/heads/main", "1")])
+    def test_should_exit_two_when_the_arguments_are_wrong(self, arguments: Tuple[str, ...]) -> None:
+        completed = subprocess.run(
+            [str(RELEASE_CHANNEL_SCRIPT), *arguments], input="", check=False, capture_output=True, text=True
+        )
+
+        assert_that((completed.returncode, completed.stdout)).is_equal_to((2, ""))
+
+    def test_should_be_executable_when_reading_the_script(self) -> None:
+        assert_that(os.access(RELEASE_CHANNEL_SCRIPT, os.X_OK)).is_true()
+
+    @settings(max_examples=25)
+    @given(release=RELEASES)
+    def test_should_accept_the_version_of_any_valid_release_tag(self, release: Tuple[str, str]) -> None:
+        tag, version = release
+
+        assert_that(_run_release_channel(_tag_push(tag, version)).exit_status).is_equal_to(0)
+
+    @settings(max_examples=25)
+    @given(release=RELEASES, other_version=VERSIONS)
+    def test_should_refuse_every_other_version_for_a_valid_release_tag(
+        self, release: Tuple[str, str], other_version: str
+    ) -> None:
+        tag, version = release
+        assume(other_version != version)
+
+        assert_that(_run_release_channel(_tag_push(tag, other_version)).exit_status).is_equal_to(1)
+
+    @settings(max_examples=25)
+    @given(release_numbers=RELEASE_NUMBER_TRIPLES, candidate=RELEASE_CANDIDATE_NUMBERS, suffix=VERSION_SUFFIXES)
+    def test_should_refuse_every_other_version_of_the_same_release_for_a_valid_release_tag(
+        self, release_numbers: Tuple[int, int, int], candidate: Any, suffix: str
+    ) -> None:
+        tag, version = _release(*release_numbers, candidate)
+        other_version = _version(*release_numbers, suffix)
+        assume(other_version != version)
+
+        assert_that(_run_release_channel(_tag_push(tag, other_version)).exit_status).is_equal_to(1)
+
+
+class TestServiceWorkflowReleasesFromTags:
+    def test_should_run_on_release_tags_when_reading_the_service_trigger(self) -> None:
+        assert_that(_workflow_triggers(_service_workflow())["push"]["tags"]).is_equal_to(["v*"])
+
+    def test_should_build_only_after_the_tests_pass_when_reading_the_service_workflow(self) -> None:
+        assert_that(_service_job("build")["needs"]).is_equal_to("test")
+
+    def test_should_run_the_test_script_in_the_test_job_when_reading_the_service_workflow(self) -> None:
+        assert_that(_run_script(_service_step("test", "test"))).is_equal_to("./test.sh")
+
+    def test_should_check_the_tag_and_then_test_in_order_when_reading_the_test_job(self) -> None:
+        assert_that(_step_ids("test")).is_equal_to(TEST_JOB_STEP_IDS)
+
+    def test_should_decide_smoke_and_upload_before_any_push_when_reading_the_build_job(self) -> None:
+        assert_that(_step_ids("build")).is_equal_to(BUILD_JOB_STEP_IDS)
+
+    @pytest.mark.parametrize("job_name", FULL_HISTORY_JOBS)
+    def test_should_fetch_the_full_history_when_checking_out(self, job_name: str) -> None:
+        assert_that(_service_step(job_name, "checkout")["with"]["fetch-depth"]).is_equal_to(0)
+
+    def test_should_check_the_first_parent_line_only_for_tags_when_reading_the_test_job(self) -> None:
+        assert_that(_service_step("test", "first-parent-check")["if"]).is_equal_to(ON_A_TAG)
+
+    def test_should_check_the_first_parent_line_without_an_early_exit_when_reading_the_test_job(self) -> None:
+        assert_that(_run_script(_service_step("test", "first-parent-check"))).is_equal_to(FIRST_PARENT_CHECK)
+
+    def test_should_decide_the_channel_with_the_release_channel_script_when_reading_the_build_job(self) -> None:
+        assert_that(_run_script(_service_step("build", "channel"))).is_equal_to(CHANNEL_COMMAND)
+
+    def test_should_push_images_only_for_a_publishing_channel_when_reading_the_build_job(self) -> None:
+        assert_that(_service_step("build", "image-push")["if"]).is_equal_to(PUBLISHING_CHANNELS)
+
+    def test_should_upload_the_distributions_only_for_a_release_when_reading_the_build_job(self) -> None:
+        assert_that(_service_step("build", "dist-upload")["if"]).is_equal_to(DIST_UPLOAD_CONDITION)
+
+    def test_should_fail_the_upload_when_a_distribution_is_missing_when_reading_the_build_job(self) -> None:
+        upload = _service_step("build", "dist-upload")["with"]
+
+        assert_that((upload["path"].strip(), upload["if-no-files-found"])).is_equal_to((RELEASE_ASSETS, "error"))
+
+    def test_should_publish_manifest_lists_only_on_a_first_attempt_when_reading_the_manifest_job(self) -> None:
+        assert_that(_service_job("service-manifests")["if"]).is_equal_to(MANIFEST_JOB_CONDITION)
+
+    def test_should_pass_the_version_and_moving_tag_when_reading_the_manifest_job(self) -> None:
+        assert_that(_run_script(_service_step("service-manifests", "docker-create-manifests"))).is_equal_to(
+            MANIFEST_COMMAND
+        )
+
+    def test_should_release_only_releases_and_pre_releases_when_reading_the_release_job(self) -> None:
+        assert_that(_service_job("release")["if"]).is_equal_to(RELEASE_JOB_CONDITION)
+
+    def test_should_let_only_the_release_job_write_contents_when_reading_it(self) -> None:
+        assert_that(_service_job("release")["permissions"]).is_equal_to({"contents": "write"})
+
+    def test_should_download_the_distributions_into_dist_when_reading_the_release_job(self) -> None:
+        assert_that(_service_step("release", "download-dist")["with"]).is_equal_to({"name": "dist", "path": "dist"})
+
+    def test_should_create_the_release_only_from_an_existing_tag_when_reading_the_release_job(self) -> None:
+        assert_that(_run_script(_service_step("release", "github-release"))).contains(RELEASE_CREATION)
+
+    @pytest.mark.parametrize("channel, moving_tag, release_kind", RELEASE_KINDS)
+    def test_should_mark_the_github_release_as_the_docker_tags_do_when_running_the_release_step(
+        self, channel: str, moving_tag: str, release_kind: str, tmp_path: Path
+    ) -> None:
+        calls = _run_release_step(tmp_path, channel, moving_tag)
+
+        assert_that(calls).is_equal_to([_release_creation(release_kind)])
 
 
 class TestGitHubSettingsApply:
