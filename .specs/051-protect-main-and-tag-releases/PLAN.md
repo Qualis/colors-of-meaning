@@ -62,10 +62,20 @@ None.
 | 2 | `chore(ci): remove the disabled mock and documentation image jobs and the artifact only they read` |
 | 3 | `ci: declare read-only permissions and time limits, and publish toolchain images only from main` |
 | 4 | `feat(release): test before any push, and publish versioned images and a GitHub release from a release tag` |
-| 5 | `fix(version): report the package version in the API and in source archives` |
+| 5 | `fix(version): report the package version in the API and in source archives, and check it before any push` |
 | 6 | `docs: describe the protected main and the release process` |
 
 No commit carries a Co-Authored-By trailer.
+
+Two changes from the task list below were made during implementation:
+- The smoke test's version check (`bin/smoke-service IMAGE [VERSION]`, the workflow passing
+  `$VERSION`, its pin and the README lines) is in commit 5, not commit 4. Until commit 5 the
+  API reports the hard-coded `1.0.0`, so commit 4's workflow would have failed its own smoke
+  step.
+- The new service workflow pins are in `test_release_pipeline.py`, beside the workflow policy
+  tests, not in `test_docs_claims_consistency.py`. That file keeps its existing service workflow
+  and `create-latest.sh` tests, rewritten as task 4 says, and gains the README, CONTRIBUTING
+  and CHANGELOG guards.
 
 ## Task List
 

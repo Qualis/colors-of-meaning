@@ -144,6 +144,8 @@ also_copy = [
     ".git_archival.txt",
     ".gitignore",
     ".github/",
+    "CHANGELOG.rst",
+    "CONTRIBUTING.rst",
     "MANIFEST.in",
     "README.MD",
     "bin/",

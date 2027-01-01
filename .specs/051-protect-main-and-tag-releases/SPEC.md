@@ -893,3 +893,61 @@ option. The answers are recorded in Decisions 7, 13 and 18:
     publishes nothing (channel `none`);
   - Build Builder: it builds and does not publish.
 - **V8. After the merge:** the steps of Decision 18, each approved at the time.
+
+## Verification of the implementation
+
+Run on 2027-01-01 against the six commit trees, locally and in scratch repositories only. V7 and
+V8 wait for the owner's approval.
+
+- **V1.** Every commit passed shellcheck, actionlint and the full `tox` gate in a clean worktree
+  without `artifacts/` and `documents/`, with the CI toolchain and coverage at 100%. The final
+  tree runs 4422 tests, with 4 skipped.
+- **V2.** `./bin/test` passed in the arm64 builder image on the final tree: ansible-lint with no
+  failure, and 4422 tests with coverage at 100%.
+- **V3.** In a scratch clone whose `origin/main` was a local merge of the final tree, every
+  decision matched the table:
+  - annotated `v0.1.0-rc.1` on the merge: version `0.1.0rc1`; the tag push is `prerelease`, and
+    a `main` push, a re-run and a schedule are `none`;
+  - annotated `v0.1.0` on the same commit: version `0.1.0`; the tag push is `release` and moves
+    `latest`, the rc's push is now refused, and a `main` push, a re-run and a manual run are
+    `none`;
+  - one more first-parent commit: version `0.1.0.post1.dev1.g<sha>`; a `main` push is `main`,
+    and a re-run and a schedule are `none`;
+  - a lightweight `v0.2.0` alone is refused as not annotated. With a malformed annotated `v0.1`
+    on `main`'s head, `main`'s version becomes `0.1` and its push publishes nothing until the tag
+    is deleted, as `CONTRIBUTING.rst` tells an admin to do.
+
+  The first-parent check passed `main`'s head, `v0.1.0` and an old first-parent commit, and
+  refused a commit reachable only through a merge's second parent.
+- **V4.** `git archive v0.1.0`, extracted without `.git`, built `0.1.0` wheel and sdist. The
+  rc's archive also built `0.1.0`, because `git describe` names `v0.1.0` once both tags are on
+  the same commit; the rc's release assets were built before that and stay `0.1.0rc1`. `tox -e
+  build` printed no setuptools_scm warning, and its sdist holds neither `.git_archival.txt` nor
+  `.gitattributes`. When it builds the wheel from that sdist, setuptools notes that no file
+  matches the two excludes. Without the excludes, setuptools_scm warns instead that the archival
+  file was not expanded, which is the warning the excludes are for.
+- **V5.** actionlint reports nothing on commits 2 to 6. On commit 1 it reports only the five
+  errors already on `main`, in the disabled jobs and an unquoted `$GITHUB_OUTPUT`, which commit
+  2 removes.
+- **V6.** Against the recording `gh`, the first `apply` created both rulesets and the second
+  updated each by id, and `check` made four `GET` calls. The real `gh`, with the credential
+  variables removed and an empty `GH_CONFIG_DIR`, exited 4, asking for `gh auth login`, and made
+  no request.
+- **Review.** Four reviewers, each checked by a second agent that tried to refute them, read the
+  implementation. They confirmed thirteen findings and left two plausible, none against the
+  design. Each is fixed in the commit it belongs to:
+  - `check` passed over an organization ruleset, or any ruleset, that shared a committed name. It
+    now compares by id, and names the owner of a ruleset that is not committed.
+  - The tests missed five breakages, each now caught by a test that fails against the reviewer's
+    mutation: a version with the tag's numbers but another rc number; a ruleset left `disabled`,
+    retargeted or with narrowed conditions; a renamed or removed gate step; a write that `check`
+    sends with `--method` or `-f`; and swapped `--latest` flags.
+  - `bin/smoke-service` accepted the build version only with `+` written as `.`; it now compares
+    both in that form.
+  - The docs said a re-run publishes nothing on GitHub, but a re-run of a failed `release` job
+    creates the release. They now say a re-run pushes no image. `CONTRIBUTING.rst` now says to
+    wait for a commit's `main` run before tagging it, because a tag pushed while that run tests
+    changes what it publishes; to re-run a failed `release` job before the next tag, because the
+    re-run keeps its first attempt's `--latest`; when the settings are applied; which settings
+    `check` compares; and the release consequences the README states. `CHANGELOG.rst` no longer
+    promises a release for every tag, since an abandoned tag has none.

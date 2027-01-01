@@ -28,6 +28,23 @@ TOX_CONFIGURATION_PATH = REPOSITORY_ROOT / "tox.ini"
 SERVICE_TEMPLATE_PATH = REPOSITORY_ROOT / "infrastructure" / "packer" / "service.pkr.hcl"
 SERVICE_WORKFLOW_PATH = REPOSITORY_ROOT / ".github" / "workflows" / "service.yml"
 CREATE_LATEST_SCRIPT_PATH = REPOSITORY_ROOT / "create-latest.sh"
+CONTRIBUTING_PATH = REPOSITORY_ROOT / "CONTRIBUTING.rst"
+CHANGELOG_PATH = REPOSITORY_ROOT / "CHANGELOG.rst"
+CONTRIBUTING_REQUIRED_PHRASES = (
+    "``gate``",
+    "bin/github-settings apply",
+    "bin/github-settings check",
+    "disabled",
+    "git tag -a vX.Y.Z -m vX.Y.Z origin/main",
+    "git push origin vX.Y.Z",
+    "CI never applies them",
+    "Build Service** run of the ``main`` commit",
+    "Docker token",
+    "patch release",
+    "until the next merge",
+)
+CONTRIBUTING_RETIRED_PHRASES = ("``pr-gate``", "git push upstream", "--repository pypi")
+CHANGELOG_RETIRED_PHRASE = "Initial project structure"
 
 
 def _read_readme() -> str:
@@ -716,6 +733,26 @@ class TestDocsDescribeTheContractTestsThatExist:
 
     def test_should_not_claim_consumer_driven_contract_tests_when_reading_cli_doc(self) -> None:
         assert_that(_mentions_consumer_driven_contracts(_read_cli_doc())).is_false()
+
+
+class TestContributingDescribesTheProtectedMainAndReleases:
+    @pytest.mark.parametrize("phrase", CONTRIBUTING_REQUIRED_PHRASES)
+    def test_should_describe_the_gate_settings_and_release_steps_when_reading_contributing(self, phrase: str) -> None:
+        assert_that(CONTRIBUTING_PATH.read_text(encoding="utf-8")).contains(phrase)
+
+    @pytest.mark.parametrize("phrase", CONTRIBUTING_RETIRED_PHRASES)
+    def test_should_not_describe_the_retired_check_or_release_steps_when_reading_contributing(
+        self, phrase: str
+    ) -> None:
+        assert_that(CONTRIBUTING_PATH.read_text(encoding="utf-8")).does_not_contain(phrase)
+
+
+class TestChangelogPointsToTheGitHubReleases:
+    def test_should_not_keep_the_stub_entry_when_reading_the_changelog(self) -> None:
+        assert_that(CHANGELOG_PATH.read_text(encoding="utf-8")).does_not_contain(CHANGELOG_RETIRED_PHRASE)
+
+    def test_should_point_to_the_github_releases_when_reading_the_changelog(self) -> None:
+        assert_that(CHANGELOG_PATH.read_text(encoding="utf-8")).contains("GitHub releases")
 
 
 class TestReadmeNamesTheCorrelationHeader:
