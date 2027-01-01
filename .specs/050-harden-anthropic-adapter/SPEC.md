@@ -178,8 +178,9 @@ against both SDK versions (V3).
   - It gains `cache_creation_input_tokens` and `cache_read_input_tokens`, both defaulting to 0
     and validated non-negative, so `TokenUsage(10, 20)` still means 10 in and 20 out.
   - `input_tokens` keeps the API's meaning: input neither read from nor written to the cache.
-    That equals the tokens after the last breakpoint only when every breakpoint's prefix
-    reaches the cache minimum.
+    That equals the tokens after the last breakpoint when the last breakpoint's prefix reaches
+    the cache minimum. A shorter, earlier prefix that misses the minimum is cached as part of
+    the later one.
   - A new `total_input_tokens` is the sum of the three input fields.
   - `total_tokens` becomes `total_input_tokens + output_tokens`.
   - `TokenUsage` supports `+` and `-`, which the adapter's totals and the use case's per-beat
@@ -189,8 +190,8 @@ against both SDK versions (V3).
   beside uncached input and output:
   - the per-beat log, "Generated book beat";
   - the summary log, "Completed book generation";
-  - `arc.md`, for example: "Tokens: 1200 uncached input + 1500 cache writes + 30000 cache
-    reads = 32700 input / 7000 output."
+  - `arc.md`, as in V9: "Tokens: 1760 uncached input + 4049 cache writes + 3673 cache reads =
+    9482 input / 5650 output."
 
 ### Earlier chapters are cached (Decision 3)
 
@@ -254,8 +255,9 @@ against both SDK versions (V3).
   - or the client holds no credential: no credentials provider, and no `Authorization` or
     `X-Api-Key` header among its default headers. That is where `api_key`, `auth_token` and
     `ANTHROPIC_CUSTOM_HEADERS` land, so a gateway key passed as a custom header counts.
-    `tox -e generate` gains `ANTHROPIC_CUSTOM_HEADERS` in its `passenv`, so that route works
-    through tox too. The message is "no Anthropic credentials: run `ant auth login`, or set
+    `tox -e generate` gains `ANTHROPIC_CUSTOM_HEADERS` and the seven workload identity
+    federation variables in its `passenv`, so those routes work through tox too, and a test
+    checks the list. The message is "no Anthropic credentials: run `ant auth login`, or set
     ANTHROPIC_API_KEY".
 
   The factory checks presence only. A sign-in that is present but broken, expired or revoked
@@ -320,14 +322,20 @@ against both SDK versions (V3).
   - It gains the correlation id and a status line: "Status: complete", or "Status: incomplete
     — chapter 5 of 8 failed: <reason>".
   - The chapter count reads "4 of 8".
+  - Its table numbers chapters from 1, in a `chapter` column, as the file names and the status
+    line do, and the printed summary lists "Flagged chapters" the same way. Before this spec
+    both used the 0-based beat index.
 
 ### Earlier output is replaced (Decision 12)
 
 - [ ] **Only the command's own files are removed.** When `generate` writes at least one
   chapter, it first removes the files it would itself write from the output directory:
-  regular files whose names match `[0-9]{2,}_.+\.md` (ASCII digits, so chapter 100 and up are
-  covered, and names with other digits are not), and `arc.md`. It does not recurse. It logs
-  how many it removed. Other files are left alone.
+  `arc.md`, and the regular files named as it names a chapter. Such a name is, in full, the
+  chapter number from `01` (`0[1-9]` or `[1-9][0-9]+`, ASCII digits, so chapter 100 and up are
+  covered and names with other digits are not), an underscore, a slug that the command's own
+  slug rule returns unchanged, and `.md`. It does not recurse. It logs how many it removed.
+  Other files are left alone, among them `00_readme.md`, `007_x.md`, `01_Notes.md`,
+  `01_notes.v2.md` and `01_draft.md.orig`.
 - [ ] **A run with nothing to write removes nothing.** When there is no chapter to write, the
   earlier book survives, and the failure line says so.
 
@@ -377,9 +385,10 @@ against both SDK versions (V3).
   - that the development VM and image install `ant`, and that the VM, which has no browser,
     signs in with `ant auth login --no-browser`;
   - what is cached, and when caching cannot help:
-    - below 1,024 tokens on `claude-opus-4-8`;
+    - a marked prefix below 1,024 tokens on `claude-opus-4-8`;
     - after the 5-minute cache lifetime, when a chapter and its colour analysis take longer
-      than that, which is likely at `xhigh` or `max` with large caps;
+      than that: about 15,000 output tokens at V9's rate, which `xhigh` or `max` can reach
+      near the default 16,000-token cap;
   - what is counted, with `input_tokens` defined as input neither read from nor written to
     the cache;
   - fail-closed stop reasons and the config fields to raise;
@@ -552,8 +561,10 @@ the generator, and the factory builds the client and checks it. No interface mod
 - **Factory:** ERROR "Anthropic credentials unavailable".
 - **CLI:** INFO "Removed earlier book files" with the count.
 
-Every event carries the correlation id (spec 046's JSON lines). No event holds a credential, a
-prompt or prose.
+Every event carries the correlation id (spec 046's JSON lines). No event this spec adds holds a
+credential, a prompt or prose. The adapter logs nothing at WARNING or above, and `generate`
+logs no failure of its own; tests check both. `cli_started`, from spec 046, logs every argument,
+`--summary` among them, and this spec leaves it as it is (a recorded follow-up).
 
 ## Evidence from the investigation
 
@@ -643,7 +654,8 @@ version, decides it.
 - **Lifetime.** The default lifetime is 5 minutes, measured from the start of the request that
   writes or reads the entry, so generation time counts against it.
 - **Accounting.** `usage.input_tokens` is input neither read from nor written to the cache. It
-  equals the tokens after the last breakpoint only when every marked prefix was cached.
+  equals the tokens after the last breakpoint when the last marked prefix reaches the minimum,
+  since that prefix contains every earlier one.
 - **What the new layout saves.** Earlier chapters are about 75% of a default book's input
   (INFERRED from the captured request sizes). With the new layout, about 78-80% of input
   becomes cache reads, saving roughly $0.06-0.12 per default book at Opus 4.8 prices. That
@@ -686,8 +698,8 @@ Spec 024 is not edited. These claims stop holding, or never held:
 - **A spend ceiling.** There is no total-token ceiling or dollar line. The worst case is
   `1 + num_beats × (1 + retry_budget)` paid calls, 25 at the defaults.
 - **Resuming a failed book.**
-- **Usage from a stream that fails after `message_start`.** Its input tokens are billed but not
-  counted. Reading them needs `current_message_snapshot`, which asserts when no
+- **Usage from a stream that fails after `message_start`.** Its input tokens may be billed but
+  are not counted. Reading them needs `current_message_snapshot`, which asserts when no
   `message_start` arrived. This is documented as a known undercount.
 - **An `AssertionError` from a malformed stream** (no `message_start`). It is a protocol
   violation that only a fake server produced. It stays unwrapped.
@@ -701,8 +713,15 @@ Spec 024 is not edited. These claims stop holding, or never held:
 - **Adapter state.** One adapter still serves one book: `generate_outline` sets the bible, and
   the counters never reset.
 - **Moving to a newer Opus** (Open Question 2).
+- **`cli_started` logs `generate`'s `--summary`.** Spec 046's start event records every
+  argument. A summary is the user's own text, not a credential, but it is book material in the
+  logs.
 - **Keeping `ant` current.** The role pins 2.24.0 and Dependabot cannot see the pin. A bump
   changes the version and both checksums, which the release's checksums file gives.
+- **`arc.md`'s coherence column.** It shows each chapter's coherence within the finished book,
+  while flagging used the coherence when the chapter was written. In V9 chapter 1 reads 8.2320
+  in the table and was 0.0 when written. This predates the spec: main builds the table the same
+  way.
 - **The roughly 200 fictional "Coconut" examples in `.claude/skills`** (a separate rewrite).
 
 ## Decisions
@@ -740,13 +759,18 @@ nothing is cached for chapter 3 to read, and the run proves nothing. So V9 uses 
 800 words with retry budget 0: 4 paid calls.
 
 - **Estimate.** About $0.35 (INFERRED from the README run's 16.1k in / 7.2k out at Opus 4.8's
-  $5/$25 per million tokens).
-- **Worst case.** About $0.85. A scratchpad config caps each call at 8,000 output tokens, so
-  4 × 8,000 × $25/M = $0.80, plus under $0.05 of input.
+  $5/$25 per million tokens). That basis gives $0.26 for the README run itself, so the estimate
+  was high. V9 measured about $0.18 at list prices ("Verification of the implementation").
+- **Worst case.** About $0.85 as approved, but the input term was undercounted. A scratchpad
+  config caps each call at 8,000 output tokens, so 4 × 8,000 × $25/M = $0.80. If chapters 1 and
+  2 end just under the cap as text, writing them to the cache at $6.25/M and reading chapter 1
+  back at $0.50/M adds about $0.12 of input, so the true worst case was about $0.92, still under
+  the $1 the owner approved.
 
-V9 runs on commit 6's tree, where the code is complete, before commit 8's docs are written, so
-the docs describe a cache that has been seen working. Open Question 1 asks the owner to confirm
-the size.
+V9 was planned for commit 6's tree, before commit 8's docs. It ran after them instead, on a tree
+whose `src` and `tox.ini` equal commit 8's, which are also commit 6's. The docs' cache paragraph
+was then checked against V9's usage and corrected. Open Question 1 asks the owner to confirm the
+size.
 
 ### Decision 4: number beats by position and check the outline before any prose (owner)
 
@@ -783,7 +807,9 @@ and `max`.
 
 ### Decision 7: the cache split is counted, and `input_tokens` keeps the API's meaning
 
-The fields mirror the API's names, so a log line can be matched to a Console usage record.
+The fields mirror the API's names, so an "Anthropic call finished" line, which also holds the
+request id, can be matched to a Console usage record. The per-beat log uses shorter names:
+`tokens_in`, `tokens_out`, `cache_write_tokens` and `cache_read_tokens`.
 Folding cache tokens into `input_tokens` would hide whether caching works.
 
 `total_tokens` must include cache tokens. Otherwise restructuring for the cache would make the
@@ -892,13 +918,23 @@ credentials. So the stage runs, and a missing credential fails it with the CLI's
 The `bin/generate` test stops injecting a placeholder key, so it proves the stage no longer
 depends on one.
 
-### Decision 17: the `CLAUDE.md` secrets line (needs the owner's approval)
+### Decision 17: the `CLAUDE.md` secrets line (approved by the owner)
 
-Proposed wording for `.claude/CLAUDE.md:448`:
+The owner approved this wording for `.claude/CLAUDE.md:448`:
 
 > - Load secrets from the environment. Today the only one is the Anthropic credential that book
 >   generation uses, which the SDK resolves from `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
 >   an `ant auth login` profile. Nothing reads `.env` into the environment.
+
+The second review found it incomplete. The factory and `tox -e generate` also accept a gateway
+key in `ANTHROPIC_CUSTOM_HEADERS` and workload identity federation, and tox passes two other
+secrets. The owner approved the line as it now stands:
+
+> - Load secrets from the environment: the Anthropic credential that book generation uses
+>   (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, a gateway key in `ANTHROPIC_CUSTOM_HEADERS`,
+>   workload identity federation variables, or an `ant auth login` profile),
+>   `HUGGING_FACE_HUB_TOKEN` for downloads, and `TWINE_PASSWORD` for `tox -e publish`. Nothing
+>   reads `.env` into the environment.
 
 ### Decision 18: install `ant` in the development environment with a pinned, checked role (the owner's request)
 
@@ -966,8 +1002,10 @@ under a new heading, "Verification of the implementation".
 - **V6.** Under `env -i`, with `--model-path /nonexistent`, in two runs: one with no
   credentials, and one with `ANTHROPIC_PROFILE=missing`. The first fails with "no Anthropic
   credentials" and the hint; the second with "Anthropic credentials could not be loaded:
-  Config file not found ..." and the hint. At 46ee4df both fail with `FileNotFoundError` from
-  loading the projector, which shows the check now runs first.
+  Config file not found ..." and the hint. At 46ee4df the first fails with `FileNotFoundError`
+  from loading the projector, which shows the check now runs first. The second already failed
+  before the projector there, with a `CredentialsError` traceback from building the client, so
+  what changes for it is the one-line message and the hint.
 - **V7.** The four mutants each fail at least one test.
 - **V8.** With `cache_control` removed, beat 3's system block, header and chapter 1 block
   equal beat 2's. Beat 3's drift retry is byte-identical to its first attempt up to the
@@ -999,3 +1037,167 @@ under a new heading, "Verification of the implementation".
   - fails on a wrong checksum, and on an architecture it pins no release for, installing
     nothing;
   - installs the amd64 release, checked against its pin and run under emulation.
+
+## Verification of the implementation
+
+The implementation was verified on the development VM (aarch64) on 2027-01-01, with the tox
+environments from `uv.lock` and the CI toolchain (tox 4.71.1, tox-uv 1.40.1, uv 0.14.0, Python
+3.11). Each commit was written test first on its parent's tree and snapshotted from the working
+tree. Commits 1 to 6 were then reviewed adversarially from three angles (the adapter and the SDK,
+the use case and the CLI, the tests), and each finding went to a separate refuter, who confirmed
+it. Each fix went into the commit that introduced the problem, commits 2 to 8 were rebuilt, and
+every step below was run again on the rebuilt trees. A second review then covered the fixes, the
+`ant` role and the docs.
+
+- **What the first review found.**
+  - A regression against `main`: the SDK passes an error body's `error.type` and
+    `error.message` through unchecked, so a gateway that sends a number, a list or an object
+    there made the adapter raise `TypeError`, over HTTP and mid-stream, instead of a
+    `GenerationError`. The adapter now uses each only when it is a string (commit 2).
+  - Gaps that let a broken implementation pass, each shown by a mutant that survived:
+    - the factory could drop its config or build the adapter on a client it never checked
+      (commit 5);
+    - the outline's stop reason could be checked after its JSON was parsed (commit 2);
+    - the two `max_tokens` messages were tested with equal caps (commit 2);
+    - a failed drift retry could keep the first draft instead of the best one, and a book with
+      one accepted chapter could be discarded (commit 6);
+    - the adapter or `generate` could log a failure that only the use case should (commits 2,
+      5 and 6).
+
+    Each now has a test, and each of those tests fails against its mutant.
+  - `generate`'s cleanup matched names it never writes, such as `00_readme.md`, `007_x.md`,
+    `01_Notes.md` and `01_notes.v2.md`. It now matches only its own (commit 6).
+  - The arc table and the printed summary numbered chapters from 0, beside a status line and
+    file names that number them from 1. Both now number from 1 (commit 6).
+  - `tox -e generate` did not pass the workload identity federation variables, which the
+    factory counts as a credential (commit 5).
+  - Smaller test fixes: exact messages for the 429, 500 and 529 tests, a served model distinct
+    from the requested one, a duration test that a constant cannot pass, a fresh credential
+    error per test, a test name that claimed more than it checked, and a test of the word
+    target (commits 2 and 4).
+  - The SPEC itself: V6's claim about the baseline and the Observability section's "no event
+    holds a prompt" were wrong. Both are corrected above.
+- **Gate after every commit (V1).** Each commit, and `main` for comparison, was read into a
+  clean worktree without `artifacts/` and `documents/`, as in CI. Each passed
+  `shellcheck -x ./*.sh bin/*` and the full `tox` gate, with every static gate green, coverage at
+  100.00% and 4 skipped:
+
+  | Commit | Passed | | Commit | Passed |
+  |---|---|---|---|---|
+  | `main` | 4,064 | | 5 | 4,203 |
+  | 1 | 4,073 | | 6 | 4,260 |
+  | 2 | 4,152 | | 7 | 4,260 |
+  | 3 | 4,169 | | 8 | 4,269 |
+  | 4 | 4,178 | | | |
+
+  Commit 1 needed no fix, so its tree and its gate are those of the first build.
+
+- **CI's own script (V2).** Commit 6's tree, before the second review's two test changes, and
+  commit 8's ran `./bin/test` (ansible-lint, shellcheck, `tox`) in the arm64 builder image from a
+  clean clone, with `--pull never`. ansible-lint passed with 0 failures on 20 and 23 files, and
+  `tox` passed 4,260 and 4,269 tests, with 4 skipped, at 100%. Commit 8's run came before this
+  record was added, and no test reads it.
+- **Both SDK versions (V3).** `mypy src` found no issues on the rebuilt code against anthropic
+  2.25.0 and 2.19.0.
+- **The failure table (V4).** On 46ee4df's adapter (the `src` of 174fca3 is identical), each of
+  the twelve rows behaves as its "Today" column says. On commit 6's, ten end in a
+  `GenerationError` with the recorded message, and the two that the SPEC accepts (a beat index
+  of -1 from the model, which position numbering ignores, and an `outline_max_tokens` of
+  21,334, which streaming allows) are accepted. This ran before the rebuild, which changed the
+  adapter only where it reads an error field that is not a string. After it, three new tests
+  fail against an adapter that parses the outline before checking its stop reason, and no
+  other test does.
+- **Through the CLI (V5).** Against a local fake server, on both SDKs, the rebuilt commit 6
+  passes all three scenarios:
+  - a third-chapter HTTP 400 saves chapters 1 and 2 and `arc.md` marked incomplete;
+  - a truncated outline writes nothing;
+  - a whitespace-only chapter 2 ends like the HTTP 400.
+
+  Each exits 1 with no traceback and logs one ERROR event. The CLI writes one line to stderr.
+  Hugging Face's own progress lines reach stderr too. The stop line names the failing chapter
+  twice ("stopped at chapter 3 of 3: chapter 3 failed: HTTP 400 …"), as the SPEC's two formats
+  combine. 174fca3 fails every scenario with a traceback.
+- **Credentials (V6).** On both SDKs, the rebuilt code stops with the one-line "no Anthropic
+  credentials" and "Anthropic credentials could not be loaded: Config file not found …"
+  messages and the hint, before the codebook or the projector is opened. At 174fca3, the run
+  without credentials fails with `FileNotFoundError` from loading the projector. The run with
+  the missing profile fails with a `CredentialsError` traceback when the client is built.
+- **Mutants (V7).** The four mutants, with the cap mutant in two forms, each fail 1 to 3 of the
+  rebuilt adapter tests on both SDKs, and the unmutated tests pass (130).
+- **Cache layout (V8).** V5's recorded request bodies, identical byte for byte between the two
+  SDKs, have the layout the criteria describe. V5 runs with a retry budget of 0, so it sends
+  no drift retry. The retry clause is held by
+  `test_should_repeat_the_first_attempt_up_to_the_instruction_when_a_chapter_is_rewritten`,
+  which compares the two requests as the real SDK serialises them.
+- **The live check (V9).** Run once on 2027-01-01 with the owner's approval and their
+  `ant auth login` profile, through `tox -e generate` (SDK 2.25.0), on a tree whose `src` and
+  `tox.ini` equal commits 6, 7 and 8: 3 chapters of 800 words, retry budget 0, both caps 8,000,
+  `claude-opus-4-8` at `high`. It exited 0 after 122 s with 0 retries, 0 flags and no WARNING or
+  ERROR event. Every call stopped with `end_turn`:
+
+  | call | request id | seconds | uncached | cache writes | cache reads | output |
+  |---|---|---|---|---|---|---|
+  | outline | `req_011Cib2V2VMSXD5r4MTu6a92` | 22.4 | 586 | 0 | 0 | 1,090 |
+  | chapter 1 | `req_011Cib2WgHiua9iCfu5e6XH7` | 27.8 | 403 | 1,121 | 0 | 1,400 |
+  | chapter 2 | `req_011Cib2YwM9ME1G1LCDhdSug` | 30.0 | 380 | 1,431 | 1,121 | 1,488 |
+  | chapter 3 | `req_011Cib2bBRnUUfuJdCpYMUeL` | 34.6 | 391 | 1,497 | 2,552 | 1,672 |
+
+  It passes every criterion in "One live run confirms the hits":
+  - chapter 2's call wrote 1,431 tokens to the cache;
+  - chapter 3's call read 2,552 = 1,121 + 1,431, the whole prefix through chapter 1;
+  - chapter 3's call sent 391 tokens uncached;
+  - `arc.md`'s line, "Tokens: 1760 uncached input + 4049 cache writes + 3673 cache reads =
+    9482 input / 5650 output.", equals the sums of the four events.
+
+  Each write is the block after the last hit: chapter 2's 1,431 is 31 more than chapter 1's
+  1,400 output tokens, and chapter 3's 1,497 is 9 more than chapter 2's 1,488 (INFERRED: the
+  title line and the header, with almost no thinking in the output).
+  The bible, 1,121 tokens, cleared the 1,024 minimum by 97, so a terser outline would leave the
+  first chapter's call uncached and move the bible's write to chapter 2's call. Chapter calls
+  started 30.7 s and 30.4 s apart, far inside the 5-minute lifetime. At list prices the run cost
+  about $0.18; output was 80% of it. A workflow's measurement agent reproduced every figure from
+  the log, and a docs audit against the run, with a refuter, corrected "What is cached", "What is
+  counted", the README's token note, the ROADMAP entry and this spec's accounting lines. The
+  run's output stays in the scratchpad; nothing from it is committed.
+- **The `ant` role (V10).** `ansible-lint` passed on every playbook (production profile, 23
+  files). In `dockette/vagrant:debian-12` containers, as `vagrant` with sudo, under
+  ansible-core 2.14.18, 2.18.20 and 2.19.15, the role:
+  - under `--check`, reported "A real run would install ant 2.24.0 as /usr/local/bin/ant" as a
+    change and downloaded nothing, and reported no change once `ant` was installed;
+  - installed `ant` 2.24.0 as root, mode 0755, with no download directory left behind;
+  - changed nothing when run again;
+  - replaced an `ant` that reported 2.23.0;
+  - stopped at an Apache Ant launcher script and at a directory in its place ("… is another
+    program, not the Anthropic CLI, so nothing was installed"), leaving each as it was;
+  - stopped on a wrong checksum with the SHA-256 it found, and on an architecture it pins no
+    release for, installing nothing;
+  - installed the amd64 release when the architecture map was overridden, an x86-64 program
+    that reported the pinned version under emulation.
+- **The second review** covered the fixes, the role and the docs, with a refuter for each
+  finding. It confirmed all twelve, and each was fixed in the commit it belongs to:
+  - The role aborted under `ansible-playbook --check`, because `tempfile` does nothing in check
+    mode and the download then had no directory. It now reports the install instead (commit 7).
+  - Decision 18 said the role differs from the official installer in two ways. It also
+    overwrote another program named `ant`, which the installer refuses to do, and its message
+    said the release has no build for 32-bit machines, which it has. The role now refuses
+    another program, and the message and Decision 18 say what the role pins (commit 7).
+  - The README said only `tox -e generate` passes the Anthropic credentials, though an
+    `ant auth login` profile reaches `generate` through `tox -e cli`. The docs and the roadmap
+    said every call is logged and counted, though a call that raises is neither. The retry
+    paragraph left out the SDK's one 401 retry with a fresh token. The roadmap said a chapter
+    reads the book so far from the cache, though the latest chapter is a cache write. The beat
+    count check's failure has no request id. The doc guard missed spec 024's own word order,
+    "only pay for the delta". All are corrected (commit 8).
+  - The best-draft test could not tell the least drifting draft from the latest, and the
+    removal fixture held no slug with `__` or of 60 characters. Both now fail against the
+    mutants that survived them (commit 6).
+  - The PLAN named the removal event's field `removed`. It is `removed_files` (commit 8).
+  - `CLAUDE.md`'s secrets line left out workload identity federation, a gateway key in
+    `ANTHROPIC_CUSTOM_HEADERS`, and the other secrets tox passes. The owner approved a fuller
+    line (Decision 17, commit 8).
+- **Departures from the PLAN.**
+  - The PLAN's `_prose_messages` is `_prose_blocks`, because it returns the user message's
+    content blocks.
+  - A drift retry that fails counts in `total_retries`. It was sent and billed.
+  - Commit 7 installs `ant` in the development environment (Decision 18, the owner's request),
+    and the docs moved to commit 8.

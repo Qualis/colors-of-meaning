@@ -544,6 +544,23 @@ class TestDocsDiscloseTheEvaluationRanking:
         assert_that(_normalised(RANKING_DOCUMENTS[document]()).lower()).does_not_contain(retired_phrase)
 
 
+RETIRED_GENERATION_CLAIMS = [
+    "pay only for the delta",
+    "only pay for the delta",
+    "caching the summary-and-outline context",
+]
+GENERATION_DOCUMENTS = {"readme": _read_readme, "design_doc": _read_design_doc, "cli_doc": _read_cli_doc}
+
+
+class TestDocsDescribeWhatBookGenerationCaches:
+    @pytest.mark.parametrize("document", GENERATION_DOCUMENTS, ids=list(GENERATION_DOCUMENTS))
+    @pytest.mark.parametrize("retired_claim", RETIRED_GENERATION_CLAIMS)
+    def test_should_not_repeat_the_retired_caching_claims_when_reading_each_document(
+        self, document: str, retired_claim: str
+    ) -> None:
+        assert_that(_normalised(GENERATION_DOCUMENTS[document]()).lower()).does_not_contain(retired_claim)
+
+
 class TestDocsStateWhatEachColorAxisCarries:
     def test_should_not_repeat_the_retired_axis_claims_when_reading_readme(self) -> None:
         assert_that(_retired_axis_claims_in(_read_readme())).is_empty()

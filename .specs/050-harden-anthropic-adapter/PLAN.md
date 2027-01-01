@@ -442,8 +442,9 @@ Line numbers are at 46ee4df.
      - CLI:
        - after `_write_book`, `_render_figure` and `_print_summary`, an incomplete book raises
          `SystemExit` with the stop line;
-       - `_remove_earlier_book(output_dir)` matches `re.fullmatch(r"[0-9]{2,}_.+\.md", name)`
-         on regular files, plus `arc.md`;
+       - `_remove_earlier_book(output_dir)` removes `arc.md` and the regular files whose whole
+         name is `(?:0[1-9]|[1-9][0-9]+)_<slug>.md` with a slug `_slugify` returns unchanged;
+       - the arc table's `chapter` column and the summary's "Flagged chapters" count from 1;
        - `_arc_report_lines` adds the correlation id and the status line, with chapters as
          "n of N".
      - Keep each function at xenon grade A by splitting the report lines, the removal and the
@@ -574,7 +575,9 @@ Line numbers are at 46ee4df.
     `ANTHROPIC_PROFILE=missing`:
     - commit 6's tree ends with "no Anthropic credentials", then with "Anthropic credentials
       could not be loaded: Config file not found ...", each with the hint;
-    - 46ee4df ends with `FileNotFoundError` from loading the projector both times.
+    - 46ee4df ends with `FileNotFoundError` from loading the projector without credentials,
+      and with a `CredentialsError` traceback from building the client under the missing
+      profile.
   - **V7.** The four mutants, applied to commit 6's tree in a scratch copy, each fail at
     least one test.
   - **V8.** Task 4's two stability tests, plus a manual diff of the recorded bodies.
@@ -606,7 +609,7 @@ Line numbers are at 46ee4df.
   - "Completed book generation" gains the four token fields and `is_complete`;
   - a new WARNING, "Drift retry failed";
   - a new ERROR, "Book generation failed" (fields in the SPEC).
-- **CLI:** INFO "Removed earlier book files", with `removed` and `output_dir`.
+- **CLI:** INFO "Removed earlier book files", with `removed_files` and the correlation id.
 - No credential, prompt or prose text is logged. No new metrics or tracing.
 
 ## Risks and Mitigations
