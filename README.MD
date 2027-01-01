@@ -498,7 +498,7 @@ the lock.
 | `tox -e watch` | Re-run affected tests on change |
 | `tox -e mutation` | Mutation-test the numeric core with mutmut; opt-in, never part of the gate ([how to run and read it](docs/cli.md#mutation)) |
 | `./bin/run-local -c` | Run the API locally |
-| `./bin/smoke-service <image>` | Start a service image and check it is live, non-root, echoes and logs a request's correlation ID, and stops cleanly |
+| `./bin/smoke-service <image> [version]` | Start a service image and check it is live, non-root, echoes and logs a request's correlation ID, stops cleanly and, given a version, reports it in `/openapi.json` |
 | `./bin/generate` | Regenerate every artifact under `reports/` |
 | `tox -e cli -- <command> [flags]` | Run any CLI command but `generate` through the `colors-of-meaning-cli` dispatcher; `<command>` is its tox environment name, and `tox -e cli -- --help` lists them. Under tox, run `generate` with `tox -e generate`, the only environment that passes the Anthropic credential variables; `tox -e cli` passes `HOME`, so only an `ant auth login` profile reaches `generate` through it ([details](docs/cli.md#cli)) |
 
@@ -526,8 +526,9 @@ virtual environment, and the API runs as the unprivileged `runner` user (uid 100
 `/home/runner` on port 8000.
 
 CI builds each architecture natively, amd64 on `ubuntu-latest` and arm64 on `ubuntu-24.04-arm`,
-and runs `./bin/smoke-service <image>` on each image before it is pushed: the image must answer
-`GET /health/live` with `{"status":"up"}`, answer `GET /health/ready` with 503 (the image carries
+and runs `./bin/smoke-service <image> <version>` on each image before it is pushed: the image
+must report the build's version in `GET /openapi.json`, answer `GET /health/live` with
+`{"status":"up"}`, answer `GET /health/ready` with 503 (the image carries
 no artifacts), echo the `X-Correlation-ID` sent with it and log that ID in the JSON line its
 unhealthy-readiness warning writes, run PID 1 as non-root, start without the
 uvicorn reloader, and exit cleanly on `docker stop`.

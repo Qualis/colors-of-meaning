@@ -4,6 +4,7 @@ import sys
 import os
 import json
 import math
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Type, Union
 
@@ -331,8 +332,8 @@ class TestMainApp:
     def test_should_have_application_title(self):
         assert_that(app.title).is_equal_to("Colors of Meaning API")
 
-    def test_should_have_application_version(self):
-        assert_that(app.version).is_equal_to("1.0.0")
+    def test_should_report_the_installed_package_version_when_reading_the_application_version(self):
+        assert_that(app.version).is_equal_to(installed_version("colors-of-meaning"))
 
     def test_should_have_container(self):
         container = get_container()

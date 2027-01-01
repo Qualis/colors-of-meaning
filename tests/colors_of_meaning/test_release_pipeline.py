@@ -22,6 +22,18 @@ GATE_WORKFLOW_PATH = WORKFLOWS_DIRECTORY / "pr-gate.yml"
 SERVICE_WORKFLOW_PATH = WORKFLOWS_DIRECTORY / "service.yml"
 GITHUB_SETTINGS_SCRIPT = REPOSITORY_ROOT / "bin" / "github-settings"
 RELEASE_CHANNEL_SCRIPT = REPOSITORY_ROOT / "bin" / "release-channel"
+GIT_ARCHIVAL_PATH = REPOSITORY_ROOT / ".git_archival.txt"
+GIT_ATTRIBUTES_PATH = REPOSITORY_ROOT / ".gitattributes"
+SOURCE_MANIFEST_PATH = REPOSITORY_ROOT / "MANIFEST.in"
+STABLE_ARCHIVAL_TEMPLATE = [
+    "node: $Format:%H$",
+    "node-date: $Format:%cI$",
+    "describe-name: $Format:%(describe:tags=true,match=*[0-9]*)$",
+]
+ARCHIVAL_SUBSTITUTION = [".git_archival.txt", "export-subst"]
+ARCHIVAL_FILES_KEPT_OUT_OF_THE_SDIST = {"exclude .git_archival.txt", "exclude .gitattributes"}
+SMOKE_WITH_THE_BUILD_VERSION = './bin/smoke-service "$SERVICE_IMAGE" "$VERSION"'
+BUILD_VERSION = "${{ steps.docker-build.outputs.VERSION }}"
 
 GATE_JOB = "gate"
 GATE_STEP_IDS = ("ansible-lint", "shellcheck", "tox")
@@ -902,6 +914,29 @@ class TestServiceWorkflowReleasesFromTags:
         calls = _run_release_step(tmp_path, channel, moving_tag)
 
         assert_that(calls).is_equal_to([_release_creation(release_kind)])
+
+
+class TestSourceArchivesCarryTheVersion:
+    def test_should_hold_the_stable_archival_template_when_reading_the_archival_file(self) -> None:
+        assert_that(GIT_ARCHIVAL_PATH.read_text(encoding="utf-8").splitlines()).is_equal_to(STABLE_ARCHIVAL_TEMPLATE)
+
+    def test_should_expand_the_archival_template_in_archives_when_reading_the_git_attributes(self) -> None:
+        attributes = [line.split() for line in GIT_ATTRIBUTES_PATH.read_text(encoding="utf-8").splitlines()]
+
+        assert_that(attributes).contains(ARCHIVAL_SUBSTITUTION)
+
+    def test_should_keep_the_archival_files_out_of_the_sdist_when_reading_the_source_manifest(self) -> None:
+        lines = set(SOURCE_MANIFEST_PATH.read_text(encoding="utf-8").splitlines())
+
+        assert_that(ARCHIVAL_FILES_KEPT_OUT_OF_THE_SDIST - lines).is_empty()
+
+
+class TestImagesProveTheirVersionBeforeAPush:
+    def test_should_smoke_test_each_image_against_the_build_version_when_reading_the_build_job(self) -> None:
+        assert_that(_run_script(_service_step("build", "image-smoke"))).is_equal_to(SMOKE_WITH_THE_BUILD_VERSION)
+
+    def test_should_give_the_smoke_test_the_build_version_when_reading_the_build_job(self) -> None:
+        assert_that(_service_step("build", "image-smoke")["env"]["VERSION"]).is_equal_to(BUILD_VERSION)
 
 
 class TestGitHubSettingsApply:

@@ -1,2 +1,4 @@
 graft src/colors_of_meaning/resources
 include src/colors_of_meaning/py.typed
+exclude .git_archival.txt
+exclude .gitattributes

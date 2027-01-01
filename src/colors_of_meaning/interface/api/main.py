@@ -44,11 +44,12 @@ from colors_of_meaning.shared.synesthetic_config import (
     SynestheticConfig,
 )
 from colors_of_meaning.shared.correlation_id import bind_correlation_id, current_correlation_id
+from colors_of_meaning import __version__
 
 logger = logging.getLogger(__name__)
 
 APPLICATION_TITLE = "Colors of Meaning API"
-APPLICATION_VERSION = "1.0.0"
+APPLICATION_VERSION = __version__
 CORPUS_ARTIFACT_PATH = DEFAULT_CORPUS_PATH
 CORPUS_UNAVAILABLE_DETAIL = "Color retrieval is unavailable: encoded corpus artifact is missing"
 

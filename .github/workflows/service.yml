@@ -158,8 +158,9 @@ jobs:
         timeout-minutes: 10
         env:
           SERVICE_IMAGE: svanosselaer/colors-of-meaning-service:${{ steps.docker-build.outputs.VERSION }}-${{ matrix.configuration.platform }}
+          VERSION: ${{ steps.docker-build.outputs.VERSION }}
         run: |
-          ./bin/smoke-service "$SERVICE_IMAGE"
+          ./bin/smoke-service "$SERVICE_IMAGE" "$VERSION"
 
       - id: dist-upload
         name: Dist:Upload
