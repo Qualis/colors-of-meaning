@@ -52,7 +52,6 @@ REQUIRED_RULE_PARAMETERS = {
         "required_review_thread_resolution",
     },
     "required_status_checks": {"strict_required_status_checks_policy", "required_status_checks"},
-    "update": {"update_allows_fetch_and_merge"},
 }
 TAG_RULE_TYPES = {"creation", "update", "deletion", "non_fast_forward"}
 ORGANIZATION_ADMIN_BYPASS = [{"actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "always"}]
@@ -737,6 +736,11 @@ class TestTagRulesetKeepsTagsToAdmins:
 
     def test_should_let_only_organization_admins_bypass_when_reading_the_tag_ruleset(self) -> None:
         assert_that(_tag_ruleset()["bypass_actors"]).is_equal_to(ORGANIZATION_ADMIN_BYPASS)
+
+    def test_should_write_the_tag_rules_without_parameters_when_reading_the_tag_ruleset(self) -> None:
+        rules_with_parameters = [rule["type"] for rule in _tag_ruleset()["rules"] if "parameters" in rule]
+
+        assert_that(rules_with_parameters).is_empty()
 
     def test_should_require_no_status_check_on_tags_when_reading_the_tag_ruleset(self) -> None:
         rule_types = {rule["type"] for rule in _tag_ruleset()["rules"]}
