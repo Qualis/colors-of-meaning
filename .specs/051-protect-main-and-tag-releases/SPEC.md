@@ -192,7 +192,9 @@ the owner's approval at the time (Decision 18).
   `tags: admins only`, with `target: tag`, `enforcement: active`, and `conditions.ref_name` set to
   `include: ["~ALL"]` and `exclude: []`. Its rules are:
   - `creation`;
-  - `update`, with `parameters: {"update_allows_fetch_and_merge": false}`;
+  - `update`, with no parameters. GitHub stores a tag ruleset's `update` rule without
+    `update_allows_fetch_and_merge`, which only branch syncs use, so a committed value would
+    only make `check` report a difference (found at rollout step 3);
   - `deletion`;
   - `non_fast_forward`.
 
@@ -933,6 +935,12 @@ V8 wait for the owner's approval.
   updated each by id, and `check` made four `GET` calls. The real `gh`, with the credential
   variables removed and an empty `GH_CONFIG_DIR`, exited 4, asking for `gh auth login`, and made
   no request.
+- **V8, step 3.** After the first `apply`, `check` reported one difference: GitHub had stored
+  the tag ruleset's `update` rule without its `update_allows_fetch_and_merge: false`. The
+  protection was as committed, and the committed rule now has no parameters. GitHub also stores
+  `require_extra_approval_for_unattributed_changes: true` on the `pull_request` rule, a default
+  that adds an approval only to Copilot's own pull requests and has no effect at zero required
+  approvals.
 - **Review.** Four reviewers, each checked by a second agent that tried to refute them, read the
   implementation. They confirmed thirteen findings and left two plausible, none against the
   design. Each is fixed in the commit it belongs to:
