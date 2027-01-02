@@ -849,8 +849,10 @@ If step 6 or 7 fails, stop, and do not move, delete or re-push the tag.
 - If only the `release` job failed, use "Re-run failed jobs".
 - Otherwise the tag is abandoned: tag the next number on the same commit if the cause was
   transient, or after a fixing pull request if it was not.
-- Do not use "Re-run all jobs" on a tag run. It publishes nothing. Between the merge and `v0.1.0`, `latest` still points at the last `main`
-build from before this spec. Steps 6 and 7 are meant to follow the merge in one session, to keep
+- Do not use "Re-run all jobs" on a tag run. It publishes nothing.
+
+Between the merge and `v0.1.0`, `latest` still points at the last `main` build from before this
+spec. Steps 6 and 7 are meant to follow the merge in one session, to keep
 that window short.
 
 ## Open Questions
@@ -898,8 +900,11 @@ option. The answers are recorded in Decisions 7, 13 and 18:
 
 ## Verification of the implementation
 
-Run on 2027-01-01 against the six commit trees, locally and in scratch repositories only. V7 and
-V8 wait for the owner's approval.
+V1 to V6 ran on 2027-01-01 against the six commit trees, locally and in scratch repositories
+only. V7 ran on this branch the same day. V8's steps 1 to 7 ran on 2027-01-01 and 2027-01-02,
+step 5 through a substitute, and step 8 waits for the next Dependabot run. Each step that ran
+was approved by the owner at the time. Times are UTC, and digests are shortened to their first
+12 hex digits.
 
 - **V1.** Every commit passed shellcheck, actionlint and the full `tox` gate in a clean worktree
   without `artifacts/` and `documents/`, with the CI toolchain and coverage at 100%. The final
@@ -935,12 +940,62 @@ V8 wait for the owner's approval.
   updated each by id, and `check` made four `GET` calls. The real `gh`, with the credential
   variables removed and an empty `GH_CONFIG_DIR`, exited 4, asking for `gh auth login`, and made
   no request.
-- **V8, step 3.** After the first `apply`, `check` reported one difference: GitHub had stored
-  the tag ruleset's `update` rule without its `update_allows_fetch_and_merge: false`. The
-  protection was as committed, and the committed rule now has no parameters. GitHub also stores
-  `require_extra_approval_for_unattributed_changes: true` on the `pull_request` rule, a default
-  that adds an approval only to Copilot's own pull requests and has no effect at zero required
-  approvals.
+- **V7.** On this branch at `d6cd533`:
+  - Build Service run 53121145299 passed 4422 tests in its `test` job before either build
+    started. Both legs decided "a workflow_dispatch run publishes nothing", and both images
+    reported `0.0.post1.dev266.gd6cd533c9` in the smoke step. The upload, the push,
+    `service-manifests` and `release` were skipped, and so was the first-parent check, which
+    runs only for a tag.
+  - Build Builder run 53121148643 built both images and skipped the push and the `latest` job.
+- **V8.** The steps of Decision 18:
+  1. `latest`'s digest was not recorded before the merge. It was read afterwards from the last
+     `main` run before the merge, Build Service run 53092040326, which pushed `latest` as
+     `sha256:f2b667059c22`. No step queried the registry: steps 4 to 7 show from each run's log
+     which service manifest lists it created.
+  2. PR #47 merged as the merge commit `512322b`, after its `gate` passed with 4422 tests (run
+     53117409882).
+  3. `apply` created both rulesets and made the default token read-only, without the right to
+     approve pull requests. `check` then reported one difference: GitHub had stored the tag
+     ruleset's `update` rule without its `update_allows_fetch_and_merge: false`. Tags were
+     protected as committed. PR #48 removed the parameter from the committed rule. GitHub
+     already stored that form, so `apply` was not run again, and after PR #48's merge `check`
+     reports that GitHub matches. `GET rules/branches/main` returns `deletion`,
+     `non_fast_forward`, `pull_request` (no approval, merge and squash) and
+     `required_status_checks` (strict, `gate` from app 15368). GitHub also stores
+     `require_extra_approval_for_unattributed_changes: true` on the `pull_request` rule, a
+     default that adds an approval only to Copilot's own pull requests and has no effect at
+     zero required approvals. The five branches other than `main` at the time, each merged,
+     were deleted after checking that each head was on `main`. PR #48's branch was deleted the
+     same way after its merge.
+  4. The merge's Build Builder, Build Development and Build Service runs succeeded. Build
+     Service run 53208807968 published `0.0.post1.dev267.g512322b9b` and `main`, both
+     `sha256:1bbc963a0ce1`, and both images reported that version. Its moving tag was `main`,
+     and `colors-of-meaning-service:latest` appears nowhere in its log. Its `test` job pulled
+     the previous `builder:latest`, `sha256:1831b8bd06de`, at 22:25, before Build Builder
+     pushed the rebuilt one at 22:27, so this run could not prove the new builder.
+  5. Not run manually: PR #48's merge run, Build Service run 53239045951, proved the builder
+     instead. Its `test` job and both builds pulled the rebuilt `builder:latest`,
+     `sha256:caa8bf4ca2c1`, pushed by Build Builder run 53208807906, and it passed 4423 tests.
+     Unlike a manual run, it published its development version and `main`, as every `main`
+     push does, and `colors-of-meaning-service:latest` appears nowhere in its log.
+  6. Annotated `v0.1.0-rc.1` was pushed on `5993075` after that commit's `main` run finished.
+     Build Service run 53246143704 passed the first-parent check and 4423 tests. Both legs
+     decided "v0.1.0-rc.1 publishes the pre-release 0.1.0rc1", and both images reported
+     `0.1.0rc1`. It created the `0.1.0rc1` manifest list, `sha256:8428ba7d6015`, and a
+     pre-release with the `0.1.0rc1` wheel and sdist. Its moving tag was empty, and neither
+     `colors-of-meaning-service:latest` nor `colors-of-meaning-service:main` appears in its log.
+  7. Annotated `v0.1.0` was pushed on the same commit on a Saturday, away from the Monday
+     builder rebuild. Build Service run 53264387787 passed the first-parent check and 4423
+     tests. Both legs decided "v0.1.0 publishes 0.1.0 and moves latest", and both images
+     reported `0.1.0`. It pointed the `0.1.0` and `latest` manifest lists at
+     `sha256:2e041a29bd69`, and `colors-of-meaning-service:main` appears nowhere in its log.
+     GitHub marks `v0.1.0` as the latest release, with the `0.1.0` wheel and sdist, and its
+     generated notes list all 35 merged pull requests, from #1 to #48. The release's "Source
+     code" archive has the content of `git archive` of the commit, with
+     `describe-name: v0.1.0`; `uv build` made `0.1.0` from it, and its wheel's `RECORD` equals
+     the released wheel's.
+  8. Waiting for the next weekly "Dependabot Updates" run, the first since the default token
+     became read-only.
 - **Review.** Four reviewers, each checked by a second agent that tried to refute them, read the
   implementation. They confirmed thirteen findings and left two plausible, none against the
   design. Each is fixed in the commit it belongs to:
